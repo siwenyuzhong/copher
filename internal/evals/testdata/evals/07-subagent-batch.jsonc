@@ -1,0 +1,87 @@
+{
+  // A batch of subagents is one call that comes back with every answer, and the
+  // children run at the same time against the same provider. A detached one is the
+  // opposite: the parent is told it started and carries on without waiting.
+  //
+  // Every step here is gated. A parent quotes its child's prompt back in the call
+  // that spawns it, so a child's steps are named by a token only the child's own
+  // request carries and refuse the parent's marker — otherwise whichever goroutine
+  // asked first would take the other's answer, and the test would pass by luck.
+  //
+  // What a regression looks like: one child's file never appears, a detached child
+  // never finishes, or the parent reports a batch it only ran once.
+  "name": "subagent-batch-and-detached-run",
+  "workspace": {
+    "seed.txt": "seed\n"
+  },
+  "config": {
+    "context": 8000
+  },
+  "turns": [
+    {
+      "prompt": "BATCH-76: delegate to two explorers, have them each write their own note file, then tell me.",
+      "script": [
+        {
+          "when": "BATCH-76",
+          "tools": [{
+            "name": "subagent",
+            "args": {
+              "agent": "general",
+              "tasks": [
+                { "agent": "general", "prompt": "TASK-A: write a.txt containing alpha-note." },
+                { "agent": "general", "prompt": "TASK-B: write b.txt containing bravo-note." }
+              ]
+            }
+          }]
+        },
+        { "when": "BATCH-76", "text": "Both explorers finished: a.txt and b.txt." },
+        {
+          "when": "TASK-A", "whenNot": "BATCH-76",
+          "tools": [{ "name": "write", "args": { "path": "a.txt", "content": "alpha-note\n" } }]
+        },
+        { "when": "TASK-A", "whenNot": "BATCH-76", "text": "Wrote a.txt." },
+        {
+          "when": "TASK-B", "whenNot": "BATCH-76",
+          "tools": [{ "name": "write", "args": { "path": "b.txt", "content": "bravo-note\n" } }]
+        },
+        { "when": "TASK-B", "whenNot": "BATCH-76", "text": "Wrote b.txt." }
+      ]
+    },
+    {
+      "prompt": "DETACHED-77: delegate a third explorer in the background and tell me what you did.",
+      "script": [
+        {
+          "when": "DETACHED-77",
+          "tools": [{
+            "name": "subagent",
+            "args": {
+              "agent": "general",
+              "background": true,
+              "prompt": "TASK-C: write c.txt containing charlie-note."
+            }
+          }]
+        },
+        {
+          "when": "DETACHED-77",
+          "text": "The third explorer is running detached; a.txt and b.txt are done and c.txt will follow."
+        },
+        {
+          "when": "TASK-C", "whenNot": "DETACHED-77",
+          "tools": [{ "name": "write", "args": { "path": "c.txt", "content": "charlie-note\n" } }]
+        },
+        { "when": "TASK-C", "whenNot": "DETACHED-77", "text": "Wrote c.txt." }
+      ]
+    }
+  ],
+  "assert": {
+    "toolSequence": ["subagent", "subagent"],
+    "maxSteps": 10,
+    "requestContains": ["started in the background"],
+    "waitFor": ["c.txt"],
+    "fileEquals": {
+      "a.txt": "alpha-note\n",
+      "b.txt": "bravo-note\n",
+      "c.txt": "charlie-note\n"
+    }
+  }
+}

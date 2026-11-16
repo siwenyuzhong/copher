@@ -1,0 +1,49 @@
+{
+  // Three edits to three different files belong in one assistant message, and one
+  // undo has to take the whole turn back. The wave itself is asserted indirectly
+  // and rigorously: maxSteps is 2 — the call and the closing reply — so three
+  // round trips would show up as four steps. What the turn is worth is that the
+  // journal groups them: undo reports all three files and the bytes come back.
+  // How many files one turn writes and what one undo takes back is what is measured
+  // here, so the two per-turn gates are switched off: the acceptance gate and the
+  // reviewer would each buy a step this scenario has no interest in scripting, and the
+  // path where they stay on is covered by the quest scenario.
+  "name": "edit-wave-one-undo",
+  "workspace": {
+    "a.txt": "one\n",
+    "b.txt": "two\n",
+    "c.txt": "three\n"
+  },
+  "config": {
+    "tools": ["edit", "read", "write"],
+    "context": 8000,
+    "gates": false
+  },
+  "turns": [
+    {
+      "prompt": "Capitalise the first word of a.txt, b.txt and c.txt.",
+      "script": [
+        {
+          "text": "Three files, three independent replacements, one batch.",
+          "tools": [
+            { "name": "edit", "args": { "path": "a.txt", "oldString": "one", "newString": "ONE" } },
+            { "name": "edit", "args": { "path": "b.txt", "oldString": "two", "newString": "TWO" } },
+            { "name": "edit", "args": { "path": "c.txt", "oldString": "three", "newString": "THREE" } }
+          ]
+        },
+        { "text": "All three files updated." }
+      ]
+    }
+  ],
+  "assert": {
+    "toolSequence": ["edit", "edit", "edit"],
+    "maxSteps": 2,
+    "undo": ["a.txt", "b.txt", "c.txt"],
+    "fileEquals": {
+      "a.txt": "one\n",
+      "b.txt": "two\n",
+      "c.txt": "three\n"
+    },
+    "finalContains": ["All three files updated."]
+  }
+}

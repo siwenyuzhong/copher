@@ -1,0 +1,28 @@
+{
+  // A rate limit is the clock's fault. The turn waits and asks again rather than
+  // summarising a conversation that fits or reporting the question as answerable,
+  // and the ladder it walks is the configured one — the scenario sets its first
+  // pause to milliseconds so a retry does not cost a test run ten seconds.
+  "name": "rate-limit-waits-and-retries",
+  "workspace": {
+    "keep.txt": "x\n"
+  },
+  "config": {
+    "context": 8000
+  },
+  "turns": [
+    {
+      "prompt": "Say the word.",
+      "script": [
+        { "status": 429, "error": "Rate limit reached for requests per minute." },
+        { "status": 429, "error": "Rate limit reached for requests per minute." },
+        { "text": "Word." }
+      ]
+    }
+  ],
+  "assert": {
+    "maxSteps": 3,
+    "finalContains": ["Word."],
+    "toolSequence": []
+  }
+}

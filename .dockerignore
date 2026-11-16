@@ -1,0 +1,46 @@
+# `docker build` 只需要编译 copher 的那几个目录：go.mod/go.sum 与 Go 源码，加上两处
+# //go:embed 的产物（internal/skills/builtin/skills、internal/httpapi/ui）。
+#
+# 这个工作区里有 6.5GB 不属于它们：desktop/ 是桌面端构建目录（5.5GB），web/ 是前端源码、
+# node_modules 和它的 .next（合计约 920MB）——真正被嵌进二进制的前端产物是已签入的
+# internal/httpapi/ui，不是 web/out。没有这个文件时实测一次构建要先传 6.9GB 上下文，
+# 之后才轮到编译；那不只是慢，而是把一个「几秒出镜像」的步骤变成十分钟，并且会把源码
+# 连同构建缓存一起复制进镜像层。
+#
+# 反过来说，这里列的东西都是**不需要**的，删掉任何一行都可能让构建变慢或变大，而不是
+# 让它失败。
+
+# 前端源码与产物（构建镜像时不需要，嵌进二进制的是 internal/httpapi/ui）
+web/
+desktop/
+
+# 本地构建出来的二进制：镜像里的是编译阶段产出的那一个，不是这台机器上的
+bin/
+
+# 文档、编辑器配置、IDE 缓存、CI 定义，以及任何平台的杂项
+docs/
+editors/
+scripts/
+reverse-engineering/
+deploy/
+.github/
+.gitlab/
+.idea/
+.qoder/
+.vscode/
+.git/
+.gitignore
+.DS_Store
+**/.DS_Store
+*.log
+
+# 兜底：即便将来有人在子目录里装了 node_modules，也不进上下文
+**/node_modules/
+**/.next/
+**/target/
+**/dist/
+
+# Go 的测试数据与临时产物不该进镜像层
+**/testdata/
+*.test
+coverage.out

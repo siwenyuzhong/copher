@@ -1,0 +1,183 @@
+# CI：把 README「已实现与未实现」里那些"未经实机验证"逐面变成有证据的断言。
+#
+# 分工：
+#   vet-cross        —— 格式/静态检查 + 三平台交叉编译（Windows 分支的"至少编译得通"底线）
+#   test             —— ubuntu-22.04 / 24.04 / macOS 全量 -race + 行为回归 evals
+#   test-windows     —— Windows 分支第一次真机运行；continue-on-error（基线建立期，红不挡门）
+#   sandbox-acceptance —— 两种内核上跑 scripts/sandbox_acceptance.sh + 反"静默跳过"严格测试
+#   daemon-smoke     —— 服务管理器语义：macOS 的 launchd 与 Linux 的 systemd user（装/起/kill -9/卸载）
+#   tenant-e2e       —— 对真实 serve 进程的多租户端到端（scripts/tenant_e2e.sh）
+#
+# 已实机（2026-11-04，本机 Lima VM 与 macOS）：Landlock/rlimit/seccomp/网络闸门矩阵在**两台**真内核
+# （24.04/ABI 4 与 22.04/ABI 1，namespace 腿端到端）、systemd user、launchd。CI 补的是"每次发版都跑"
+# 的回归身份，矩阵照这两档开；仍欠的写在 README「未实现」与 docs/verification-plan.md §3、§4
+# （<5.13 的硬拒绝、`--target system`、SIGTERM 归还租约）。
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vet-cross:
+    name: vet + cross-compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l $(git ls-files '*.go'))"
+          if [ -n "$unformatted" ]; then
+            echo "需要 gofmt:"; echo "$unformatted"; exit 1
+          fi
+      - run: go vet ./...
+      - run: go build -o bin/copher ./cmd/copher
+      - name: cross-compile checks
+        run: |
+          GOOS=windows GOARCH=amd64 go build ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=darwin GOARCH=amd64 go build ./...
+          GOOS=linux GOARCH=arm64 go build ./...
+          GOOS=linux go test -c -o /dev/null ./internal/shell   # Linux 沙箱用例至少编译得通
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      COPHER_KEYCHAIN: off        # CI 不碰钥匙串（README 承诺的降级路径）
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o bin/copher ./cmd/copher
+      - run: go test -race ./...
+      - name: dangerous-command corpus (FN/FP 指标进日志)
+        run: go test -count=1 -v -run TestDangerousCommandCorpus ./internal/policy
+      - name: behavior evals (scripted provider, real engine)
+        run: go test -tags evals -count=1 ./internal/evals
+
+  test-windows:
+    # Windows 分支的第一次真机运行。基线建立期允许红——红了就是产出，不是失败。
+    name: test (windows-latest) [baseline]
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    env:
+      COPHER_KEYCHAIN: off
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o bin/copher.exe ./cmd/copher
+      - run: go test ./internal/shell ./internal/tool -v -run 'TestSession|TestPersistent|TestShellSession|Start'
+      - run: go test -race ./...
+
+  sandbox-acceptance:
+    # 真内核矩阵：5.15（Landlock ABI 1..3，strict 走 namespace 那条腿）对 6.8（ABI 4 + Ubuntu 24.04
+    # 收紧非特权 userns，strict 走 Landlock 的 TCP 规则，连回环一起拒）。
+    # 两档的断言不共用：已实测 Lima 两台——6.8 给 PASS=23 FAIL=0 SKIP=2（namespace 的正向腿被本机
+    # 策略如实挡住时记 SKIP），5.15 给 PASS=26 FAIL=0 SKIP=0（namespace 腿端到端全绿，见
+    # docs/verification-plan.md §3）。CI 跑的是同一脚本，价值在"每次发版都跑"。
+    name: sandbox acceptance (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      COPHER_KEYCHAIN: off
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o bin/copher ./cmd/copher
+      - run: bash scripts/sandbox_acceptance.sh
+        env:
+          COPHER_BIN: ./bin/copher
+      - name: 反“静默跳过”严格测试
+        run: COPHER_REQUIRE_TESTED=1 go test -count=1 -race ./internal/shell ./internal/tool
+
+  daemon-smoke:
+    # 服务管理器这一面：本机 macOS 走 launchd，Linux 走 systemd user 实例。
+    # 两个脚本都会真装单元、真起进程、真 kill -9，结尾无条件卸载。
+    #
+    # Linux 这一腿基线建立期允许红：GitHub 的 runner 是 SSH 会话，默认没有用户级 systemd bus，
+    # 脚本要先把 linger 打开才连得上；连不上时它 exit 2 并说清原因，而不是假装通过。
+    # （已在 Lima Ubuntu 24.04 的真 systemd 上跑绿：PASS=18 FAIL=0，见 docs/verification-plan.md §4。）
+    name: daemon smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.os != 'macos-latest' }}
+    env:
+      COPHER_KEYCHAIN: off
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o bin/copher ./cmd/copher
+      - name: launchd (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/daemon_launchd_smoke.sh
+        env:
+          COPHER_BIN: ./bin/copher
+      - name: systemd user instance (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$(id -un)" || true
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          bash scripts/daemon_systemd_smoke.sh
+        env:
+          COPHER_BIN: ./bin/copher
+
+  tenant-e2e:
+    # 对真 serve 进程 + 真 curl 的租户边界/配额/审计端到端。
+    name: tenant e2e (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      COPHER_KEYCHAIN: off
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: ensure jq (ubuntu)
+        if: runner.os == 'Linux'
+        run: command -v jq || sudo apt-get install -y jq
+      - run: go build -o bin/copher ./cmd/copher
+      - run: bash scripts/tenant_e2e.sh
+        env:
+          COPHER_BIN: ./bin/copher

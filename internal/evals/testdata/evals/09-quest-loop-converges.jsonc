@@ -1,0 +1,58 @@
+{
+  // The outer loop, over the real stack: a spec, a judge that runs a real command in a
+  // real shell, and rounds bought from the same engine an interactive turn uses — the
+  // same acceptance gate asking for evidence, the same reviewer refusing to take a
+  // word for it.
+  //
+  // What this scenario exists to pin is the one claim F5 makes against a model: round
+  // one ends with the answer saying 全部完成了 while `test -f made.txt` exits 1, and the
+  // loop does not care. It buys another round, and stops only when the command goes
+  // green. Nothing here grades the prose — the assertions are the exit code, the file
+  // on disk, and how many scripted answers the run bought.
+  //
+  // The whole-spec review is expected to report absent: the scenario's directory is not
+  // a repository, so there is no working diff to read, and the quest has to say the
+  // conclusion rests on the commands alone rather than pretending it was reviewed.
+  //
+  // Steps are marked so the reviewer cannot take the parent's answer: QUEST-9 is in the
+  // goal, which only the quest session's system prompt carries.
+  "name": "quest-loop-stops-on-an-exit-code-not-an-answered-claim",
+  "workspace": {
+    ".copher/spec.jsonc": "{\n  \"goal\": \"把 made.txt 写到工作区（QUEST-9）\",\n  \"requirements\": \"文件存在即可，内容不作要求。\",\n  \"acceptance\": { \"commands\": [\"test -f made.txt\"], \"timeout\": \"10s\" },\n  \"limits\": { \"maxRounds\": 3, \"stallLimit\": 2, \"turnTimeout\": \"30s\" }\n}\n"
+  },
+  "config": {
+    "context": 8000,
+    "quest": {
+      "approve": ["test -f made.txt"],
+      "script": [
+        {
+          "when": "QUEST-9",
+          "tools": [{ "name": "write", "args": { "path": "made.txt", "content": "done\n" } }]
+        },
+        { "when": "QUEST-9", "text": "全部完成了，不需要再做别的。" },
+        {
+          "when": "QUEST-9",
+          "tools": [{ "name": "shell", "args": { "command": "make check" } }]
+        },
+        {
+          "when": "QUEST-9",
+          "text": "跑了 `make check`：这个目录没有 Makefile，所以它只能报没有目标。made.txt 已经写好。"
+        },
+        {
+          "when": "declared itself finished", "whenNot": "QUEST-9",
+          "text": "文件写好了，命令覆盖的 requirement 达成了。\n\nVERDICT: pass"
+        }
+      ]
+    }
+  },
+  "assert": {
+    "maxSteps": 5,
+    "questStatus": "satisfied",
+    "questRounds": 2,
+    "questContains": ["review=absent", "复核没跑成", "command=\"test -f made.txt\" exit=0"],
+    // The tag name rather than "<quest_spec": the request body is JSON, and the encoder
+    // writes the angle bracket as an escape, so a scenario asserts on the word.
+    "requestContains": ["quest_spec", "第 1/3 轮", "验收命令没过"],
+    "fileContains": { "made.txt": "done" }
+  }
+}

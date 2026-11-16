@@ -1,0 +1,59 @@
+{
+  "name": "copher-mcp",
+  "displayName": "Copher MCP",
+  "description": "Launch the local copher binary as a Model Context Protocol server over stdio (scaffold only).",
+  "version": "0.0.1",
+  "publisher": "copher",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Copher MCP",
+      "properties": {
+        "copher.path": {
+          "type": "string",
+          "default": "copher",
+          "description": "Path to the copher binary."
+        },
+        "copher.args": {
+          "type": "array",
+          "default": [
+            "mcp"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments passed to the copher binary to start the MCP stdio server."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "copher.listTools",
+        "title": "Copher: List MCP Tools"
+      },
+      {
+        "command": "copher.callTool",
+        "title": "Copher: Call MCP Tool"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -w -p ./"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0",
+    "@types/vscode": "^1.90.0",
+    "@types/node": "^20.0.0"
+  }
+}

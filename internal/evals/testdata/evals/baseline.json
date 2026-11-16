@@ -1,0 +1,94 @@
+{
+  "scenarios": [
+    {
+      "name": "agents-md-reaches-the-request",
+      "pass": true,
+      "steps": 1,
+      "peakInputTokens": 2188,
+      "inputTokens": 2188,
+      "outputTokens": 20,
+      "tools": 0
+    },
+    {
+      "name": "denied-write-never-runs",
+      "pass": true,
+      "steps": 2,
+      "peakInputTokens": 2120,
+      "inputTokens": 4160,
+      "outputTokens": 40,
+      "tools": 1
+    },
+    {
+      "name": "edit-wave-one-undo",
+      "pass": true,
+      "steps": 2,
+      "peakInputTokens": 2385,
+      "inputTokens": 4576,
+      "outputTokens": 65,
+      "tools": 3
+    },
+    {
+      "name": "overflow-compacts-at-a-turn-boundary",
+      "pass": true,
+      "steps": 4,
+      "peakInputTokens": 1991,
+      "inputTokens": 7863,
+      "outputTokens": 40,
+      "tools": 1
+    },
+    {
+      "name": "quest-loop-stops-on-an-exit-code-not-an-answered-claim",
+      "pass": true,
+      "steps": 5,
+      "peakInputTokens": 8497,
+      "inputTokens": 35982,
+      "outputTokens": 76,
+      "tools": 0
+    },
+    {
+      "name": "quest-unapproved-command-buys-no-round",
+      "pass": true,
+      "steps": 0,
+      "peakInputTokens": 0,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "tools": 0
+    },
+    {
+      "name": "rate-limit-waits-and-retries",
+      "pass": true,
+      "steps": 3,
+      "peakInputTokens": 7964,
+      "inputTokens": 23892,
+      "outputTokens": 10,
+      "tools": 0
+    },
+    {
+      "name": "scheduled-prompt-fires-and-reports-arrears",
+      "pass": true,
+      "steps": 1,
+      "peakInputTokens": 7942,
+      "inputTokens": 7942,
+      "outputTokens": 13,
+      "tools": 0
+    },
+    {
+      "name": "subagent-batch-and-detached-run",
+      "pass": true,
+      "steps": 10,
+      "peakInputTokens": 8225,
+      "inputTokens": 71559,
+      "outputTokens": 151,
+      "tools": 2
+    },
+    {
+      "name": "truncated-tool-call-dropped-and-reasked",
+      "pass": true,
+      "steps": 3,
+      "peakInputTokens": 2295,
+      "inputTokens": 6600,
+      "outputTokens": 42,
+      "tools": 2
+    }
+  ]
+}

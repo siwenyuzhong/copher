@@ -1,0 +1,454 @@
+// Package app wires configuration, storage, providers, tools and HTTP together.
+package app
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"copher/internal/agent"
+	"copher/internal/blob"
+	"copher/internal/commands"
+	"copher/internal/config"
+	"copher/internal/core"
+	"copher/internal/hooks"
+	"copher/internal/httpapi"
+	"copher/internal/job"
+	"copher/internal/lsp"
+	"copher/internal/mcp"
+	"copher/internal/metrics"
+	"copher/internal/plugin"
+	"copher/internal/provider"
+	"copher/internal/sandbox"
+	"copher/internal/secret"
+	"copher/internal/session"
+	"copher/internal/shell"
+	"copher/internal/skills"
+	"copher/internal/store"
+	"copher/internal/tool"
+	"copher/internal/trigger"
+	"copher/internal/undo"
+	"copher/internal/vcs"
+)
+
+// App is a fully wired copher instance.
+type App struct {
+	Cfg       *config.Config
+	Store     *store.SQLite
+	Secrets   *secret.Store
+	Providers *provider.Registry
+	Tools     *tool.Registry
+	Skills    *skills.Catalog
+	Commands  *commands.Catalog
+	Hooks     *hooks.Runner
+	MCP       *mcp.Manager
+	Plugins   *plugin.Manager
+	LSP       *lsp.Manager
+	Undo      *undo.Journal
+	Engine    *agent.Engine
+	Sessions  *session.Manager
+	Jobs      *job.Scheduler
+	// Triggers is the event intake, built only when the configuration enables it;
+	// nil means the HTTP layer never registers /api/triggers.
+	Triggers *trigger.Router
+	// Blobs is the spill store the engine writes tool output to; retention needs it
+	// to age out files nobody will ask for again.
+	Blobs *blob.Store
+	// RemoteSnaps holds the copies taken of what a remote write was about to change. It
+	// is a store of its own rather than a share of Blobs because Blobs is a spill: the
+	// retention schedule ages out output nobody will ask for again, and an undo copy is
+	// something somebody asked to be kept until they said otherwise.
+	RemoteSnaps *blob.Store
+	Log         *slog.Logger
+	// Metrics is the process counter set, rendered at /metrics.
+	Metrics   *metrics.Metrics
+	Shells    *shell.Sessions
+	Terminals *shell.Terminals
+	// Background holds the detached commands a turn started and walked away from.
+	Background *shell.Backgrounds
+	// Sandbox holds the containers model-written commands run in. It is not nil when
+	// the configuration turns them off: the tools ask it, and a manager that says no
+	// is the same answer as no manager at all.
+	Sandbox *sandbox.Manager
+	VCS     *vcs.Repo
+	HTTP    *httpapi.Server
+
+	closeOnce sync.Once
+	// retentionCancel is how Close reaches the pruning goroutine, and retentionWG is
+	// the promise that it has arrived. The TUI starts retention with
+	// context.Background(), so the caller's context is not a channel that anyone
+	// could use, and a pass still reading the store has to be waited for rather than
+	// closed past.
+	retentionMu     sync.Mutex
+	retentionCancel context.CancelFunc
+	retentionWG     sync.WaitGroup
+}
+
+// DBPath resolves the SQLite path. COPHER_DB overrides the default.
+func DBPath() string {
+	if p := strings.TrimSpace(os.Getenv("COPHER_DB")); p != "" {
+		return p
+	}
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		return filepath.Join(xdg, "copher", "copher.db")
+	}
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "copher", "copher.db")
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".copher", "copher.db")
+	}
+	return "copher.db"
+}
+
+// StateDir is the directory beside the database, where blobs and other spilled
+// state live.
+func StateDir() string { return filepath.Dir(DBPath()) }
+
+// repairDefaults drops model references this project's providers cannot serve.
+//
+// The session database is shared across projects, so changing workspace inherits the
+// previous project's model names, and a configured default that is not in this
+// catalog turns 新建会话 into a 400 and the first turn into a provider error. An
+// unusable default is not a default, so it is cleared where the catalog is known and
+// replaced by a model this project actually has.
+func repairDefaults(cfg *config.Config, providers *provider.Registry, log *slog.Logger) {
+	if cfg.Model != "" {
+		if _, ok := providers.Model(cfg.Model); !ok {
+			log.Warn("配置的默认模型在本项目没有可用的 provider，已忽略", "model", cfg.Model)
+			cfg.Model = ""
+		}
+	}
+	if cfg.Model == "" {
+		if ref, ok := fallbackModel(cfg, providers); ok {
+			cfg.Model = ref
+			log.Info("默认模型回退到本项目可用的模型", "model", ref)
+		}
+	}
+	for name, a := range cfg.Agents {
+		if a.Model == "" || a.Model == cfg.Model {
+			continue
+		}
+		if _, ok := providers.Model(a.Model); ok {
+			continue
+		}
+		log.Warn("agent 的模型在本项目没有可用的 provider，已回落到默认模型",
+			"agent", name, "model", a.Model, "fallback", cfg.Model)
+		a.Model = cfg.Model
+		cfg.Agents[name] = a
+	}
+}
+
+// fallbackModel picks a catalog entry to stand in as the default. Catalog order is map
+// iteration order, so the choice is made by sorting, and the offline echo provider
+// loses to a real one: it answers nothing, so it is a last resort rather than a pick.
+func fallbackModel(cfg *config.Config, providers *provider.Registry) (string, bool) {
+	var real, offline []string
+	for _, m := range providers.Models() {
+		if pid, _ := cfg.ModelRef(m.Ref); pid == config.OfflineProviderID {
+			offline = append(offline, m.Ref)
+		} else {
+			real = append(real, m.Ref)
+		}
+	}
+	for _, refs := range [][]string{real, offline} {
+		if len(refs) > 0 {
+			slices.Sort(refs)
+			return refs[0], true
+		}
+	}
+	return "", false
+}
+
+// New constructs an application. The caller owns cfg and must call Close.
+func New(cfg *config.Config, log *slog.Logger) (*App, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	st, err := store.OpenSQLite(DBPath())
+	if err != nil {
+		return nil, err
+	}
+	a := &App{Cfg: cfg, Store: st, Log: log}
+
+	// A key the configuration file keeps sealed has to be unlocked before anything
+	// reads it as a key, and the only place that knows both the state directory and
+	// the config is here. One that will not unlock is a warning rather than a failed
+	// start: a configuration copied without its state directory is a normal thing to
+	// have, and the person needs to know which key to re-enter, not to be left with a
+	// program that exits. The value was already emptied where it was read, so nothing
+	// sealed reaches a provider.
+	a.Secrets = secret.New(StateDir(), log)
+	cfg.OpenSecrets(a.Secrets)
+	for _, problem := range cfg.SecretProblems {
+		log.Warn("a sealed secret cannot be unlocked with this machine's key; it is treated as not configured",
+			"problem", problem)
+	}
+	// The merge that dropped a hand-authored value happened in Load and decided
+	// something the person cannot see from the effective config, so it is said here:
+	// every interface that runs an App passes this point, and the TUI's log is the
+	// file beside the database rather than the screen it owns.
+	for _, warning := range cfg.Warnings {
+		log.Warn("a configuration value is defined twice and one of the two is ignored",
+			"warning", warning)
+	}
+
+	providers, err := provider.NewRegistry(cfg)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	a.Providers = providers
+	repairDefaults(cfg, providers, log)
+	// The counters are built once and handed to everything that can move a number:
+	// the provider registry, the turn loop, and the endpoint that renders them.
+	a.Metrics = metrics.New()
+	providers.SetMetrics(a.Metrics)
+
+	tools := tool.Catalog(cfg)
+	a.Tools = tools
+
+	sk, err := skills.Load(cfg)
+	if err != nil {
+		log.Warn("skill scan failed", "err", err)
+	}
+	a.Skills = sk
+
+	cd, err := commands.Load(cfg)
+	if err != nil {
+		log.Warn("command scan failed", "err", err)
+	}
+	a.Commands = cd
+	a.Hooks = hooks.New(cfg, log)
+
+	mcpCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	a.MCP = mcp.Start(mcpCtx, cfg, log, StateDir())
+	cancel()
+	a.MCP.Register(tools)
+
+	// Language servers start lazily; this only builds the routing table.
+	a.LSP = lsp.New(cfg)
+	a.Undo = undo.New(st, cfg)
+	// An interpreter nobody can drive is a configuration mistake, and the place to
+	// say so is before anything is served rather than on the first tool call.
+	if _, err := shell.LauncherFor(cfg.Shell.Interpreter); err != nil {
+		st.Close()
+		return nil, err
+	}
+	a.Shells = shell.NewSessions()
+	a.Terminals = shell.NewTerminals()
+	a.Background = shell.NewBackgrounds()
+	// The container is built before the engine, because a configuration that asks
+	// for one and a machine that cannot provide it is a startup failure rather than
+	// a first tool call that quietly runs on the host. Nothing is created here: the
+	// image is only checked for reachability, and a session's container appears when
+	// its first command does.
+	box, err := sandbox.New(sandbox.OptionsOf(cfg.Container), log)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	a.Sandbox = box
+	if box.Enabled() {
+		log.Info("model commands will run in a container", "image", box.Image())
+	}
+	engine := agent.New(cfg, providers, tools, sk, log)
+	engine.SetLSP(a.LSP)
+	engine.SetMetrics(a.Metrics)
+	engine.SetUndo(a.Undo)
+	engine.SetHooks(a.Hooks)
+	a.Blobs = blob.New(filepath.Join(StateDir(), "blobs"))
+	engine.SetBlob(a.Blobs)
+	// The undo copies live in a store of their own, because the schedule that ages
+	// out spilled output has no business deciding how long somebody can still take
+	// back a change they approved on another machine.
+	a.RemoteSnaps = blob.New(filepath.Join(StateDir(), "remote-snapshots"))
+	engine.SetSnapshots(a.RemoteSnaps)
+	engine.SetTasks(st)
+	engine.SetMemory(st)
+	engine.SetWorkflows(st)
+	engine.SetShells(a.Shells)
+	engine.SetTerminals(a.Terminals)
+	engine.SetBackgrounds(a.Background)
+	engine.SetSandbox(box)
+	a.Engine = engine
+
+	mgr := session.NewManager(st, cfg, log)
+	mgr.SetUndo(a.Undo)
+	mgr.SetHooks(a.Hooks)
+	mgr.SetProcessReaper(func(scope string) {
+		a.Shells.RemoveScope(scope)
+		a.Terminals.RemoveScope(scope)
+		a.Background.RemoveScope(scope)
+		a.Sandbox.CloseSession(scope)
+	})
+	a.Sessions = mgr
+	engine.SetSpawner(func(ctx context.Context, parent core.Session, agentName, prompt string, opts core.SpawnOptions) (core.SpawnResult, error) {
+		return mgr.Spawn(ctx, parent, agentName, prompt, opts)
+	})
+	engine.SetFanOut(func(ctx context.Context, parent core.Session, tasks []core.SubagentTask, opts core.SpawnOptions, limit int) ([]core.SpawnOutcome, error) {
+		return mgr.SpawnAll(ctx, parent, tasks, opts, limit), nil
+	})
+	mgr.SetRunner(engine)
+
+	// The schedule is built here but only started by a caller that intends to live
+	// long enough to keep it: a one-shot prompt or an MCP front door that fired jobs
+	// in the background would leave half a run behind when it exited.
+	a.Jobs = job.New(st, mgr, log)
+	a.Jobs.SetInterval(cfg.Jobs.Tick)
+	a.Jobs.SetLease(cfg.Jobs.Lease)
+	a.Jobs.SetLimit(cfg.Jobs.MaxConcurrent)
+	a.Jobs.SetCatchUpPolicy(cfg.Jobs.CatchUpDefault)
+	a.Jobs.SetMaxMissed(cfg.Jobs.MaxMissedDefault)
+	// Jobs created in this process are stamped with its workspace, so a firing runs
+	// the work it was asked for instead of the work of whoever was awake at the cron
+	// minute — and so a schedule listing can say which directory a row belongs to.
+	// The workdir, not the project root: a job made two levels inside a repository
+	// belongs to the repository but runs where it was asked for, the same place an
+	// unstamped job's session lands today.
+	a.Jobs.SetWorkdir(cfg.Workdir)
+	// The schedule goes back into the engine: "每天九点做 X" said in a conversation is
+	// only real once it lands here, and a job is the difference between a promise and
+	// a firing. The engine holds the pointer, not a started scheduler — a one-shot
+	// process can still record the job it was asked for.
+	engine.SetJobs(a.Jobs)
+
+	// The event door is assembled beside the schedule because it shares the worry:
+	// both open conversations with nobody typing. It exists only when the config
+	// turns it on — there is no safe default judge model to pick here.
+	if cfg.Triggers.Enabled {
+		a.Triggers = trigger.NewRouter(st, mgr, trigger.NewModelDecider(providers, cfg), cfg)
+	}
+	// Deps.Triggers is an interface, so a nil *Router assigned to it would not be a
+	// nil interface — the routes would register and answer through nothing. The
+	// conversion happens only when a router actually exists.
+	var triggers httpapi.TriggerIngestor
+	if a.Triggers != nil {
+		triggers = a.Triggers
+	}
+
+	// Plugins are started after the engine exists so what they contribute lands in
+	// the same registries the agent reads, and a helper that cannot start costs one
+	// capability rather than the application.
+	if len(cfg.Plugins) > 0 {
+		pctx, pcancel := context.WithTimeout(context.Background(), 20*time.Second)
+		a.Plugins = plugin.StartAll(pctx, cfg, log, plugin.Target{
+			Registry: tools,
+			Runner:   a.Hooks,
+			Catalog:  a.Commands,
+		})
+		pcancel()
+		for _, peer := range a.Plugins.Peers() {
+			log.Info("plugin ready", "plugin", peer.Name(), "provides", strings.Join(peer.Provides(), ","))
+		}
+	}
+
+	a.VCS = vcs.Open(cfg.Root, cfg.VCS)
+
+	a.HTTP = httpapi.New(httpapi.Deps{
+		Cfg:       cfg,
+		Store:     st,
+		Providers: providers,
+		Tools:     tools,
+		Skills:    sk,
+		MCP:       a.MCP,
+		Engine:    engine,
+		Sessions:  mgr,
+		Jobs:      a.Jobs,
+		Triggers:  triggers,
+		VCS:       a.VCS,
+		Snapshots: a.RemoteSnaps,
+		Blobs:     a.Blobs,
+		Terminals: a.Terminals,
+		Sandbox:   a.Sandbox,
+		Secrets:   a.Secrets,
+		StateDir:  StateDir(),
+		Metrics:   a.Metrics,
+		Log:       log,
+		Started:   time.Now(),
+	})
+	return a, nil
+}
+
+// Handler returns the HTTP handler.
+func (a *App) Handler() http.Handler { return a.HTTP.Handler() }
+
+// StartJobs begins firing the stored schedule. It is a separate call rather than
+// part of New because only a long-lived process should keep a schedule: the jobs
+// themselves survive regardless, since their next firing time is in the database.
+func (a *App) StartJobs(ctx context.Context) {
+	if !a.Cfg.Jobs.Enabled {
+		slog.Info("jobs: the scheduler is switched off in config, nothing will fire", "tick", a.Cfg.Jobs.Tick)
+		return
+	}
+	a.Jobs.Start(ctx)
+}
+
+// SweepWorktrees forgets the private working trees a delegated session was holding
+// when this workspace's previous process ended. It is a call a long-lived door makes
+// rather than something New does: a one-shot prompt started in a workspace where a
+// server is already running would otherwise delete the trees that server's children
+// are editing.
+func (a *App) SweepWorktrees() {
+	session.SweepWorktrees(a.Cfg, a.Log)
+}
+
+// Close shuts everything down.
+func (a *App) Close() {
+	a.closeOnce.Do(func() {
+		// The schedule stops first and waits for the firings it started: a prompt
+		// that is halfway through belongs to a session that is about to be closed,
+		// and closing the sessions underneath it would leave the outcome unwritten.
+		if a.Jobs != nil {
+			a.Jobs.Stop()
+		}
+		// Retention is the other loop that outlives the call that started it, and it
+		// goes the same way: stop, then wait for the pass that was already deleting.
+		a.stopRetention()
+		if a.Sessions != nil {
+			a.Sessions.Close()
+		}
+		// The shells outlive the turn that started them, so they are only stopped
+		// when the program itself is.
+		if a.Terminals != nil {
+			a.Terminals.RemoveAll()
+		}
+		if a.Shells != nil {
+			a.Shells.RemoveAll()
+		}
+		// Same for a browser: a headless Chrome left behind by a CLI that has already
+		// exited is a process nobody can see and nobody asked for.
+		tool.CloseAllBrowsers()
+		// A detached command would otherwise keep running after the process that
+		// started it has gone and no handle to it exists any more.
+		if a.Background != nil {
+			a.Background.RemoveAll()
+		}
+		// The containers go last among the processes: a shell or a terminal killed
+		// above has already let go of its side of the boundary, and what is left is
+		// the machine itself, which no longer has a reason to exist.
+		if a.Sandbox != nil {
+			a.Sandbox.Close()
+		}
+		if a.MCP != nil {
+			a.MCP.Close()
+		}
+		if a.Plugins != nil {
+			if err := a.Plugins.Close(); err != nil {
+				slog.Warn("plugin shutdown", "err", err)
+			}
+		}
+		if a.LSP != nil {
+			a.LSP.Close()
+		}
+		if a.Store != nil {
+			a.Store.Close()
+		}
+	})
+}

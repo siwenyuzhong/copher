@@ -1,0 +1,113 @@
+import type { Message, Part } from "./types";
+
+export type Block = { kind: "user"; key: string; msg: Message } | { kind: "turn"; key: string; msgs: Message[] };
+
+// 一个回合 = 两条 user 消息之间的一切。服务端每个模型步骤新建一条 assistant 消息
+// （internal/agent/engine.go:288），回合中途还会插 compaction（:703），所以断句只看
+// user，不看"连续的 assistant"——否则一次多工具调用就被切成好几条回复。
+export function groupBlocks(msgs: Message[]): Block[] {
+  const out: Block[] = [];
+  let turn: Message[] | null = null;
+  for (const m of msgs) {
+    if (!m) continue;
+    if (m.role === "user") {
+      turn = null;
+      out.push({ kind: "user", key: m.id, msg: m });
+      continue;
+    }
+    if (!turn) {
+      turn = [];
+      out.push({ kind: "turn", key: m.id, msgs: turn });
+    }
+    turn.push(m);
+  }
+  return out;
+}
+
+export function stepsOf(block: Block): Message[] {
+  return block.kind === "turn" ? block.msgs.filter((m) => m.role === "assistant") : [];
+}
+
+export type Turn = Extract<Block, { kind: "turn" }>;
+
+export type TurnNode = { key: string; msg: Message; part: Part };
+
+export type TurnSplit = {
+  process: TurnNode[];
+  answer: TurnNode[];
+  stray: Message[];
+  steps: number;
+  tools: number;
+};
+
+// splitTurn 把一个回合切成"过程"与"回答"：只有最后那段文字是回答，思考、工具调用、
+// 中间步骤的叙述都是过程。切点取"最后一条带文字的消息里最后一个 text part 起"，只看
+// part 自己是什么，不看整块末尾还有什么 —— 流式途中 part 一个个长出来，这样的切点
+// 不会随每个增量来回跳。以工具收尾的回合自然退回到上一段叙述，不会出现只有折叠、
+// 正文空着。compaction 之类的非 assistant 消息是 stray：它们是分隔线，不是过程的一步。
+export function splitTurn(block: Turn): TurnSplit {
+  const steps = stepsOf(block);
+  const process: TurnNode[] = [];
+  const answer: TurnNode[] = [];
+  const stray: Message[] = [];
+  let tools = 0;
+
+  let cut: { msg: Message; index: number } | null = null;
+  for (let i = steps.length - 1; i >= 0 && !cut; i--) {
+    const parts = steps[i].parts || [];
+    for (let j = parts.length - 1; j >= 0; j--) {
+      if (parts[j] && parts[j].type === "text") {
+        cut = { msg: steps[i], index: j };
+        break;
+      }
+    }
+  }
+
+  for (const m of block.msgs) {
+    if (m.role !== "assistant") {
+      stray.push(m);
+      continue;
+    }
+    const parts = m.parts || [];
+    for (let j = 0; j < parts.length; j++) {
+      const p = parts[j];
+      if (!p) continue;
+      if (p.type === "tool") tools++;
+      const isAnswer = !!cut && cut.msg === m && j >= cut.index && p.type === "text";
+      (isAnswer ? answer : process).push({ key: `${m.id}:${p.id || j}`, msg: m, part: p });
+    }
+  }
+
+  return { process, answer, stray, steps: steps.length, tools };
+}
+
+export function turnText(block: Block): string {
+  return stepsOf(block)
+    .map((m) => (m.parts || []).filter((p) => p && p.type === "text").map((p) => p.text || "").join("\n\n"))
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+// findTurn 按 block.key（该轮第一条消息的 id）在消息里找回那一轮：右侧链路面板只拿着
+// 这个 key，消息归谁所有由它自己算。
+export function findTurn(msgs: Message[], key: string | null): Turn | null {
+  if (!key) return null;
+  const b = groupBlocks(msgs).find((x): x is Turn => x.kind === "turn" && x.key === key);
+  return b ?? null;
+}
+
+// 一轮的耗时 = 第一条 assistant 消息开始，到最后一条结束。服务端只在回合结束时写
+// completedAt，没写就退回它最后一条消息的 createdAt（跑动中就是"到目前为止"）。
+export function turnDuration(block: Turn): number {
+  const steps = stepsOf(block);
+  if (!steps.length) return 0;
+  let start = Number.POSITIVE_INFINITY;
+  let end = 0;
+  for (const m of steps) {
+    const from = new Date(m.createdAt).getTime();
+    if (Number.isFinite(from)) start = Math.min(start, from);
+    const to = new Date(m.completedAt || m.createdAt).getTime();
+    if (Number.isFinite(to)) end = Math.max(end, to);
+  }
+  return Number.isFinite(start) && end > start ? end - start : 0;
+}

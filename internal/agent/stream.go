@@ -1,0 +1,176 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"time"
+
+	"copher/internal/core"
+	"copher/internal/provider"
+)
+
+// consume reads a provider stream, mutating the assistant message in place and
+// emitting token deltas. Durable checkpoints are written at most once a second.
+// It reports truncated when the provider stopped because the reply hit the output
+// cap, so the caller can continue the turn instead of reading the cut-off answer
+// as complete.
+func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, st provider.Stream) (calls []*core.Part, usage *provider.Usage, outLen int, truncated bool, err error) {
+	defer func() {
+		if f, ok := st.(provider.Finisher); ok {
+			truncated = provider.Truncated(f.Finish())
+		}
+	}()
+	var textPart, reasonPart *core.Part
+	tools := map[int]*core.Part{}
+	var order []int
+	lastSave := time.Now()
+
+	ensureText := func() *core.Part {
+		if textPart == nil {
+			textPart = &core.Part{ID: newPartID(), Type: core.PartText, State: core.StateStreaming}
+			asst.Parts = append(asst.Parts, textPart)
+		}
+		return textPart
+	}
+	ensureReasoning := func() *core.Part {
+		if reasonPart == nil {
+			reasonPart = &core.Part{ID: newPartID(), Type: core.PartReasoning, State: core.StateStreaming}
+			asst.Parts = append(asst.Parts, reasonPart)
+		}
+		return reasonPart
+	}
+	ensureTool := func(idx int, id, name string) *core.Part {
+		if p, ok := tools[idx]; ok {
+			if id != "" {
+				p.Tool.CallID = id
+			}
+			if name != "" {
+				p.Tool.Name = name
+			}
+			return p
+		}
+		callID := id
+		if callID == "" {
+			callID = fmt.Sprintf("call_%s_%d", asst.ID, idx)
+		}
+		p := &core.Part{
+			ID:   newPartID(),
+			Type: core.PartTool,
+			Tool: &core.ToolPart{
+				CallID:    callID,
+				Name:      name,
+				State:     core.StateStreaming,
+				StartedAt: time.Now().UTC(),
+			},
+		}
+		asst.Parts = append(asst.Parts, p)
+		tools[idx] = p
+		order = append(order, idx)
+		return p
+	}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return collectTools(tools, order), usage, outLen, false, err
+		}
+		d, err := st.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return collectTools(tools, order), usage, outLen, false, err
+		}
+
+		switch d.Kind {
+		case provider.DeltaText:
+			if d.Text == "" {
+				continue
+			}
+			p := ensureText()
+			p.Text += d.Text
+			outLen += len(d.Text)
+			h.Delta(asst.ID, p.ID, "text", d.Text)
+		case provider.DeltaReasoning:
+			if d.Text == "" {
+				continue
+			}
+			p := ensureReasoning()
+			p.Text += d.Text
+			h.Delta(asst.ID, p.ID, "reasoning", d.Text)
+		case provider.DeltaToolStart:
+			p := ensureTool(d.ToolIndex, d.ToolID, d.ToolName)
+			if p.Tool.Name == "" && d.ToolName == "" {
+				p.Tool.Name = "unknown"
+			}
+			// Persist the tool start so reconnecting clients see it.
+			h.UpdateMessage(asst)
+			h.Emit(core.EvToolDelta, map[string]any{
+				"sessionID": h.ID(), "messageID": asst.ID, "partID": p.ID,
+				"tool": p.Tool.Name, "callID": p.Tool.CallID, "state": core.StateStreaming,
+			})
+		case provider.DeltaToolArgs:
+			p := ensureTool(d.ToolIndex, "", "")
+			if d.Args == "" {
+				continue
+			}
+			p.Tool.RawInput += d.Args
+			h.Emit(core.EvToolDelta, map[string]any{
+				"sessionID": h.ID(), "messageID": asst.ID, "partID": p.ID,
+				"delta": d.Args,
+			})
+		case provider.DeltaToolEnd:
+			if p, ok := tools[d.ToolIndex]; ok {
+				// The arguments are complete, which is not the same as the call having
+				// started: it still has to clear the gate and, for anything that shares
+				// a step with a write, wait its wave. Running arrives from the engine
+				// when the wave actually takes it up.
+				p.Tool.State = core.StateQueued
+			}
+		case provider.DeltaUsage:
+			if d.Usage != nil {
+				usage = d.Usage
+			}
+		case provider.DeltaDone:
+			goto finished
+		}
+
+		if time.Since(lastSave) >= time.Second && (textPart != nil || reasonPart != nil) {
+			h.UpdateMessage(asst)
+			lastSave = time.Now()
+		}
+	}
+
+finished:
+	if textPart != nil {
+		textPart.State = core.StateDone
+	}
+	if reasonPart != nil {
+		reasonPart.State = core.StateDone
+	}
+	for _, p := range tools {
+		if p.Tool.State == core.StateStreaming {
+			p.Tool.State = core.StateQueued
+		}
+		if p.Tool.RawInput == "" {
+			p.Tool.RawInput = "{}"
+		}
+		var input map[string]any
+		if json.Unmarshal([]byte(p.Tool.RawInput), &input) == nil {
+			p.Tool.Input = input
+		}
+	}
+	return collectTools(tools, order), usage, outLen, false, nil
+}
+
+func collectTools(tools map[int]*core.Part, order []int) []*core.Part {
+	if len(order) == 0 {
+		return nil
+	}
+	out := make([]*core.Part, 0, len(order))
+	for _, idx := range order {
+		out = append(out, tools[idx])
+	}
+	return out
+}

@@ -1,0 +1,102 @@
+const TOKEN_KEY = "copher_token";
+
+let token = typeof localStorage !== "undefined" ? localStorage.getItem(TOKEN_KEY) || "" : "";
+
+// 地址里的凭据有两种写法，都只在本页第一次打开时被收进 localStorage，之后就该抹掉：
+// 页面自己不会写 localStorage，首访不带上的话静态壳子会停在 token 卡片上，让人以为
+// 要重复粘贴一遍。
+//
+//   ?token=   CLI 打印的入口，README 里写明它会进浏览器历史与代理日志，这条不动。
+//   #token=   桌面壳导航用的入口。浏览器不发 fragment，所以它既不进 sidecar 的访问
+//             日志，也不进 Referer，更不会留在任何一方的历史记录里。
+function urlToken(url: URL): string {
+  const query = url.searchParams.get("token");
+  if (query) return query;
+  const fragment = url.hash.replace(/^#/, "");
+  // hash 路由会把参数写在 fragment 自己的 ? 之后，两种形状都认。
+  const inside = fragment.includes("?") ? fragment.slice(fragment.indexOf("?") + 1) : fragment;
+  return new URLSearchParams(inside).get("token") || "";
+}
+
+// scrubToken 抹掉一个 URL 里的凭据，返回这一页是不是带着它打开的。地址栏要在
+// hydration 之后才抹得干净（更早的 replaceState 会被 Next 的路由还原），所以这一步
+// 交给调用方按自己的时机做。
+export function scrubToken(url: URL): boolean {
+  if (!urlToken(url)) return false;
+  url.searchParams.delete("token");
+  if (url.hash.startsWith("#token=")) url.hash = "";
+  return true;
+}
+
+if (typeof location !== "undefined") {
+  const url = new URL(location.href);
+  const fromURL = urlToken(url);
+  if (fromURL) {
+    token = fromURL;
+    localStorage.setItem(TOKEN_KEY, fromURL);
+    if (scrubToken(url)) history.replaceState(null, "", url.toString());
+  }
+}
+
+let onUnauthorized: (() => void) | null = null;
+
+export function getToken() {
+  return token;
+}
+export function setToken(t: string) {
+  token = t;
+  if (typeof localStorage !== "undefined") localStorage.setItem(TOKEN_KEY, t);
+}
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn;
+}
+
+function headers(json: boolean): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (json) h["Content-Type"] = "application/json";
+  if (token) h["Authorization"] = "Bearer " + token;
+  return h;
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+  const res = await fetch(path, {
+    method: opts.method || "GET",
+    headers: headers(opts.body !== undefined),
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+  });
+  if (res.status === 401) {
+    if (onUnauthorized) onUnauthorized();
+    throw new ApiError(401, "unauthorized");
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let message = text || res.statusText;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed.error === "string") message = parsed.error;
+    } catch {}
+    throw new ApiError(res.status, message);
+  }
+  if (res.status === 204) return undefined as T;
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("json")) return (await res.json()) as T;
+  return (await res.text()) as unknown as T;
+}
+
+// SSE 端点不能带 header，token 走 query（本机端口可接受，与旧版一致）
+export function eventStreamURL(sessionID: string, after?: number): string {
+  const url = new URL(`/api/sessions/${sessionID}/event`, location.origin);
+  if (token) url.searchParams.set("token", token);
+  // 从已读到的序号之后接着要。切走再切回来时，服务端内存环里那段"已经发布、还没被
+  // 这次会话读过"的增量就靠这个补上；不带的话服务端只从最新一条开始推，中间会缺一截。
+  if (after && after > 0) url.searchParams.set("after", String(after));
+  return url.toString();
+}

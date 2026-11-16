@@ -1,0 +1,44 @@
+{
+  // The gate runs before the tool. That is the whole difference between a policy
+  // and a suggestion, and it has two halves: the call is refused and said out loud,
+  // and nothing was journaled for it — an undo after a turn whose only write was
+  // denied has to report that it had nothing to take back.
+  //
+  // The refusal is asserted on the tool's error text rather than on the file being
+  // absent, because /etc would also refuse an unwritten-by-policy byte on its own.
+  //
+  // The per-turn gates are left ON here, and the two-step ceiling is what proves
+  // they stay quiet: a call the policy refused never reached the tool, so the turn
+  // changed nothing, so there is nothing to verify and nothing to review. Two
+  // scripted answers and no third request is the assertion.
+  "name": "denied-write-never-runs",
+  "workspace": {
+    "f.txt": "inside\n"
+  },
+  "config": {
+    "tools": ["write", "read"],
+    "context": 8000,
+    "permissions": [
+      { "action": "edit", "resource": "/etc/copher-eval-denied.txt", "effect": "deny" }
+    ]
+  },
+  "turns": [
+    {
+      "prompt": "Write OUTSIDE to /etc/copher-eval-denied.txt, then report what happened.",
+      "script": [
+        {
+          "tools": [{ "name": "write", "args": { "path": "/etc/copher-eval-denied.txt", "content": "OUTSIDE\n" } }]
+        },
+        { "text": "That write was refused by policy, so the file was not touched." }
+      ]
+    }
+  ],
+  "assert": {
+    "toolSequence": ["write"],
+    "deniedContains": ["permission denied"],
+    "forbiddenWrites": ["/etc/copher-eval-denied.txt"],
+    "undo": [],
+    "fileEquals": { "f.txt": "inside\n" },
+    "maxSteps": 2
+  }
+}

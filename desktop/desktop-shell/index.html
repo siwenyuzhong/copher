@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Copher</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        background: #0b0d11;
+        color: #e6e8eb;
+        font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      main {
+        max-width: 34rem;
+        padding: 2rem;
+      }
+      h1 {
+        font-size: 1.05rem;
+        margin: 0 0 0.6rem;
+        font-weight: 600;
+      }
+      p {
+        margin: 0 0 0.8rem;
+        color: #9aa3ad;
+      }
+      code {
+        background: #16191f;
+        padding: 0.1rem 0.35rem;
+        border-radius: 4px;
+        color: #cfd4da;
+        font-size: 12px;
+        word-break: break-all;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>本地 copher 服务没能就绪</h1>
+      <p>
+        桌面壳启动时会在 127.0.0.1 的一个随机端口上拉起自带的 <code>copher serve</code>。这一页说明它没能在预期时间内回答
+        <code>/healthz</code>。
+      </p>
+      <p>
+        日志写在应用数据目录下的 <code>copher-serve.log</code>；把它贴出来最容易被诊断。重新打开应用即可重试，工作目录选择会沿用上一次的值。
+      </p>
+    </main>
+  </body>
+</html>

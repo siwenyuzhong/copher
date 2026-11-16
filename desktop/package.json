@@ -1,0 +1,23 @@
+{
+  "name": "copher-desktop",
+  "private": true,
+  "version": "1.0.6",
+  "description": "Tauri desktop shell for copher: a window over copher serve",
+  "type": "module",
+  "scripts": {
+    "sidecar": "node scripts/prepare-sidecar.mjs",
+    "icon:source": "node scripts/make-icon.mjs",
+    "icons": "npm run icon:source && tauri icon icon-source.png",
+    "dev": "npm run sidecar && tauri dev",
+    "build": "npm run sidecar && tauri build",
+    "build:mac": "npm run sidecar && tauri build --bundles app,dmg",
+    "build:linux": "npm run sidecar && tauri build --bundles deb",
+    "build:win": "npm run sidecar && tauri build --bundles nsis",
+    "verify": "node scripts/verify-packaged.mjs",
+    "verify:terminal": "node --experimental-strip-types scripts/verify-terminal.mjs",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

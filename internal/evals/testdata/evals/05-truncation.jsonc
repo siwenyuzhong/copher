@@ -1,0 +1,42 @@
+{
+  // An answer cut by the output cap is a pause, not a reply. The engine re-asks in
+  // the same turn, and a tool call the cap cut in the middle of its arguments must
+  // never run: half a JSON object would write half a file. The dropped call still
+  // shows in the transcript with its error, which is what this asserts — that the
+  // file ends up holding exactly what the complete call said and nothing else.
+  "name": "truncated-tool-call-dropped-and-reasked",
+  "workspace": {
+    "e.txt": "before\n"
+  },
+  "config": {
+    "tools": ["edit", "read"],
+    "context": 8000,
+    "output": 128,
+    // The subject is a call cut in half, not whether the turn verified what it wrote:
+    // with the gates on, the scenario would be scripted around a verification round and
+    // a review spawn instead of around the truncation.
+    "gates": false
+  },
+  "turns": [
+    {
+      "prompt": "Replace the word before with after in e.txt.",
+      "script": [
+        {
+          "text": "I will edit e.txt, ",
+          "tools": [{ "name": "edit", "rawArgs": "{\"path\": \"e.txt\", \"oldStr" }],
+          "finish": "length"
+        },
+        {
+          "tools": [{ "name": "edit", "args": { "path": "e.txt", "oldString": "before", "newString": "after" } }]
+        },
+        { "text": "e.txt now reads after." }
+      ]
+    }
+  ],
+  "assert": {
+    "toolSequence": ["edit", "edit"],
+    "maxSteps": 3,
+    "fileEquals": { "e.txt": "after\n" },
+    "finalContains": ["e.txt now reads after."]
+  }
+}

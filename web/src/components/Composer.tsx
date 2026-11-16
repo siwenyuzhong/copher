@@ -1,0 +1,646 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, CircleAlert, Cpu, Loader, Paperclip, Sparkles, Square, Timer, X } from "lucide-react";
+import { cn, inputCls, Pill } from "./ui";
+import { api } from "@/lib/api";
+import { chooseWorkspace, isDesktop } from "@/lib/desktop";
+import { useStore } from "@/store/useStore";
+import type { AttachmentDraft, SkillInfo } from "@/lib/types";
+
+const MODES = ["default", "acceptEdits", "plan", "bypassPermissions"] as const;
+
+// A skill ID is what the server scans after an @: letters, digits, dot, dash and
+// underscore. Keeping the same set here means the popup closes exactly where the
+// server would stop reading a mention.
+const SKILL_ID_CHAR = /[A-Za-z0-9._-]/;
+
+// mentionAt finds the @token the caret is inside. The character before @ must not
+// be an identifier, or an email address would open the popup and a skill nobody
+// asked for would load.
+function mentionAt(text: string, caret: number): { start: number; query: string } | null {
+  let i = caret - 1;
+  while (i >= 0 && SKILL_ID_CHAR.test(text[i])) i--;
+  if (i < 0 || text[i] !== "@") return null;
+  if (i > 0 && SKILL_ID_CHAR.test(text[i - 1])) return null;
+  return { start: i, query: text.slice(i + 1, caret) };
+}
+
+function toBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+export function Composer() {
+  const t = useStore((s) => s.t);
+  const lang = useStore((s) => s.lang);
+  const current = useStore((s) => s.current);
+  const drafting = useStore((s) => s.drafting);
+  const draft = useStore((s) => s.draft);
+  const patchDraft = useStore((s) => s.patchDraft);
+  const models = useStore((s) => s.models);
+  const sendPrompt = useStore((s) => s.sendPrompt);
+  const cancelQueued = useStore((s) => s.cancelQueued);
+  const patchSession = useStore((s) => s.patchSession);
+  const interrupt = useStore((s) => s.interrupt);
+  const wait = useStore((s) => s.wait);
+  const inbox = useStore((s) => s.inbox);
+  const workdir = useStore((s) => s.workdir);
+  const project = useStore((s) => s.project);
+  const serverUp = useStore((s) => s.serverUp);
+  const toast = useStore((s) => s.toast);
+  const setPanel = useStore((s) => s.setPanel);
+
+  // 换工作目录归桌面壳管：命令弹目录选择器、在新目录上重启 sidecar，起来后给本页发一个
+  // workspace-changed，由 page.tsx 重新走一遍 boot() —— 地址不变、不重载，workdir 是
+  // /api/config 带回的新的。浏览器里没这条路，所以不给入口。
+  const [desktop, setDesktop] = useState(false);
+  useEffect(() => setDesktop(isDesktop()), []);
+  const changeWorkspace = () => {
+    void chooseWorkspace().catch((e: unknown) =>
+      toast(String((e as Error)?.message || e), "error"),
+    );
+  };
+
+  const [text, setText] = useState("");
+  const [attachments, setAttachments] = useState<AttachmentDraft[]>([]);
+  const [delivery, setDelivery] = useState<"queue" | "steer">("queue");
+  const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  // 展开的那份待处理清单
+  const [pendingOpen, setPendingOpen] = useState(false);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  // 输入法组合态：WKWebView 里选词的那个回车到时既不带 isComposing 也可能带着
+  // keyCode 229 进来，单靠 nativeEvent.isComposing 拦不住，误发送就是这么来的
+  const composingRef = useRef(false);
+
+  // @ 技能补全：技能清单只在第一次打 @ 时取一次，之后跟着面板一样是内存里的一份。
+  // 索引失败不该拦住发送，所以只记下空表，弹层自己显示"没有匹配"。
+  const [skillList, setSkillList] = useState<SkillInfo[] | null>(null);
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+
+  useEffect(() => {
+    if (!mention || skillList) return;
+    void api<{ skills: SkillInfo[] }>("/api/skills")
+      .then((r) => setSkillList(r.skills || []))
+      .catch(() => setSkillList([]));
+  }, [mention, skillList]);
+
+  // 只在光标落在一个 @token 里时才开弹层。空 @ 也算——那正是"我想看看有什么"的时候。
+  const syncMention = (value: string, caret: number) => {
+    const m = mentionAt(value, caret);
+    setMention(m);
+    setMentionIndex(0);
+  };
+
+  // 排序按"打 @ 的人在找什么"：id 开头最像他要打的字，其次显示名，最后才是描述里
+  // 提到过的词。字母序会把 @hum 的 humanize-zh 埋在二十条第三方技能后面。
+  const filteredSkills = useMemo(() => {
+    const q = (mention?.query || "").toLowerCase();
+    const scored: { s: SkillInfo; rank: number }[] = [];
+    for (const s of skillList || []) {
+      const id = (s.id || s.name).toLowerCase();
+      const name = s.name.toLowerCase();
+      let rank = -1;
+      if (!q) rank = 0;
+      else if (id.startsWith(q)) rank = 0;
+      else if (name.startsWith(q)) rank = 1;
+      else if (id.includes(q) || name.includes(q)) rank = 2;
+      else if ((s.description || "").toLowerCase().includes(q)) rank = 3;
+      if (rank >= 0) scored.push({ s, rank });
+    }
+    scored.sort((a, b) => a.rank - b.rank || (a.s.id || a.s.name).localeCompare(b.s.id || b.s.name));
+    return scored.slice(0, 8).map((x) => x.s);
+  }, [skillList, mention]);
+
+  // 刚装好的技能不在那份缓存里：这一段只在"打了字、一个都不匹配"时回源问一次，
+  // 所以既给新技能一次机会，也不会每敲一个字都发一个请求。
+  const refetchedFor = useRef<number | null>(null);
+  useEffect(() => {
+    if (!mention || !skillList?.length) return;
+    if (!mention.query || filteredSkills.length || refetchedFor.current === mention.start) return;
+    refetchedFor.current = mention.start;
+    void api<{ skills: SkillInfo[] }>("/api/skills")
+      .then((r) => setSkillList(r.skills || []))
+      .catch(() => {});
+  }, [mention, skillList, filteredSkills]);
+
+  // 键盘只在真有候选时接管回车；没候选时回车照旧发送，那才是人想做的事。
+  const mentionOpen = !!mention && !!skillList && filteredSkills.length > 0;
+  const mentionRowOpen = !!mention && skillList !== null;
+
+  function pickSkill(s: SkillInfo) {
+    if (!mention) return;
+    const caret = areaRef.current?.selectionStart ?? mention.start + mention.query.length + 1;
+    const before = text.slice(0, mention.start);
+    const after = text.slice(caret);
+    // mentionAt 已经挡掉了紧贴 ASCII 标识符的 @，所以这里不需要补前导空格：
+    // 能走到这一步，@ 前面一定是空白、标点或中文。
+    const insert = `@${s.id || s.name} `;
+    const next = before + insert + after;
+    setText(next);
+    setMention(null);
+    const pos = before.length + insert.length;
+    requestAnimationFrame(() => {
+      const el = areaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(pos, pos);
+    });
+  }
+
+  // 三个控件在草稿态改的是本地 draft，落库后才是 PATCH 真会话；值的来源也得分两条，
+  // 否则 draft 期 current 为 null，这些 current.xxx 的直接读法会当场崩。
+  //
+  // 这份可选项列表要自己算：服务端的目录是从 map 里遍历出来的，每次重启顺序都可能换，
+  // 而一个 provider 配重了 ref 时同一条会出现两次。选不了的东西不该占一格，跳来跳去的
+  // 顺序也不该让用户重新找一遍模型。
+  const pickable = useMemo(() => {
+    const byRef = new Map<string, (typeof models)[number]>();
+    for (const m of models) if (m.ref && !m.hidden) byRef.set(m.ref, m);
+    return [...byRef.values()].sort((a, b) => a.ref.localeCompare(b.ref));
+  }, [models]);
+
+  // 新建会话不该让人从"—"开始：默认挑下拉的第一项。这一步只能挂在这里，不能挪进
+  // beginDraft() —— 开草稿那一刻 /api/models 常常还没回来，列表是晚到的。
+  useEffect(() => {
+    if (!current && drafting && !draft.model && pickable.length) patchDraft({ model: pickable[0].ref });
+  }, [current, drafting, draft.model, pickable, patchDraft]);
+
+  const modelVal = current ? current.model || "" : draft.model;
+  const modeVal = (current ? current.mode : draft.mode) || "default";
+  // 这条会话有没有一个真能用的模型。服务端不会把测试用的离线模型报进 models，所以
+  // "不在列表里"就是"没配 / 已经删了 / 是老会话留下的假模型"这三种情况的并集 —— 此时
+  // 发送只会让后端拿配置里的默认去回显一段没人写的东西，那比报错更糟，直接拦下来。
+  const modelReady = pickable.some((m) => m.ref === modelVal);
+  const noModelTip = pickable.length ? t("composer.pickModel") : t("composer.noModel");
+  // 下拉里宁可不显示也不漏出列表外的 ref：老会话带着服务端不再报给客户端的模型时，
+  // 原生 select 会把那个值当文字打出来。空值走那个占位选项。
+  const shownModel = modelReady ? modelVal : "";
+  const patch = (body: Partial<{ agent: string; model: string; mode: string }>) => {
+    if (current) void patchSession(current.id, body);
+    else patchDraft(body);
+  };
+
+  // 这条 chip 报的是"话会写进哪个目录"。它过去恒显示 sidecar 的 workdir，于是点开别的工作区
+  // 的历史会话时标签写着 work、消息进了 test。projectID 是服务端的租户键，判归属最准。
+  const foreign = !!current && !!project && current.projectID !== project;
+  // foreign 已经含住"有 current"，但类型上看不出这层关系，所以这里再判一次才收窄
+  const shownDir = current && foreign ? current.location : workdir;
+
+  const running = current?.status === "running" || current?.status === "waiting";
+  // 插话和排队分开数。它们等到的东西不同：插话已经交给当前回合，只等下一个步骤边界
+  // 读入；排队的那条要等这一回合结束、另起一回合。合成一个“排队中”就把插话说成了
+  // 没生效，而那是错的。
+  const steerCount = inbox.reduce((n, i) => (i.delivery === "steer" ? n + 1 : n), 0);
+  const queueCount = inbox.length - steerCount;
+
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 224) + "px";
+  }, [text]);
+
+  useEffect(() => {
+    if (!waiting) return;
+    if (current?.status === "idle" || current?.status === "error") setWaiting(false);
+  }, [current?.status, waiting]);
+
+  // 队列清空后合上清单：留着它，下一轮开始时是展开的一格空位
+  useEffect(() => {
+    if (!inbox.length) setPendingOpen(false);
+  }, [inbox.length]);
+
+  async function submit() {
+    const body = text.trim();
+    if (!body || busy || (!current && !drafting)) return;
+    if (!modelReady) {
+      // 引导一句就够，正文留着：清掉了才叫把用户的输入吞了
+      toast(noModelTip, "error");
+      if (!pickable.length) setPanel("models");
+      return;
+    }
+    setBusy(true);
+    const atts = attachments.map((a) => ({ type: a.kind, name: a.name, mime: a.mime, data: a.data }));
+    const prevAttachments = attachments;
+    setText("");
+    setAttachments([]);
+    setMention(null);
+    try {
+      const sent = await sendPrompt(body, atts, running ? delivery : undefined);
+      // 没发出去（草稿落库失败、服务重启中）就把正文和附件放回输入框：清空只是乐观显示，
+      // 不该变成"你这遍白打了"。
+      if (!sent) {
+        setText(body);
+        setAttachments(prevAttachments);
+      }
+    } finally {
+      setBusy(false);
+      areaRef.current?.focus();
+    }
+  }
+
+  async function pickFiles(files: FileList | null) {
+    if (!files?.length) return;
+    const next: AttachmentDraft[] = [];
+    for (const f of Array.from(files)) {
+      if (f.size > 8 << 20) {
+        useStore.getState().toast(`${f.name}: too large (max 8 MB)`, "error");
+        continue;
+      }
+      const buf = await f.arrayBuffer();
+      next.push({ kind: "file", name: f.name, mime: f.type || "application/octet-stream", data: toBase64(buf), size: f.size });
+    }
+    setAttachments((prev) => [...prev, ...next]);
+    if (fileRef.current) fileRef.current.value = "";
+  }
+
+  if (!current && !drafting) return null;
+
+  return (
+    <div className="relative border-t border-line bg-surface/70 px-3 pb-3 pt-2.5 backdrop-blur">
+      {attachments.length ? (
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {attachments.map((a, i) => (
+            <span
+              key={`${a.name}-${i}`}
+              className="flex items-center gap-1.5 rounded-md border border-line bg-raised px-2 py-1 text-[11.5px] text-muted"
+            >
+              {a.mime.startsWith("image/") ? (
+                // 选完图要给一眼"就是这张"：光一个名字看不出来。base64 已经在草稿里了，
+                // 直接内联，省掉 objectURL 那套 revoke 记账
+                <img
+                  src={`data:${a.mime};base64,${a.data}`}
+                  alt={a.name}
+                  className="h-7 w-7 shrink-0 rounded-[5px] border border-line object-cover"
+                />
+              ) : null}
+              <span className="max-w-[180px] truncate font-mono">{a.name}</span>
+              <span className="text-faint">{(a.size ? (a.size / 1024).toFixed(0) + " KB" : "")}</span>
+              <button
+                onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
+                className="text-faint transition-colors hover:text-err"
+                aria-label={t("composer.removeAttachment")}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {running ? (
+        <div className="mb-1.5 flex items-center gap-2 text-[11px] text-faint">
+          <span>{lang === "zh" ? "本轮进行中，新消息如何送达：" : "Turn running — deliver new input as:"}</span>
+          <div className="flex overflow-hidden rounded-md border border-line">
+            {(["queue", "steer"] as const).map((d) => (
+              <button
+                key={d}
+                onClick={() => setDelivery(d)}
+                className={cn(
+                  "px-2 py-0.5 transition-colors",
+                  delivery === d ? "bg-accent-soft text-accent" : "bg-surface text-muted hover:text-fg",
+                )}
+              >
+                {t(d === "queue" ? "composer.queue" : "composer.steer")}
+              </button>
+            ))}
+          </div>
+          {inbox.length ? (
+            <button
+              onClick={() => setPendingOpen((v) => !v)}
+              title={t("composer.pendingToggle")}
+              className="flex items-center gap-2 font-mono transition-colors hover:text-fg"
+            >
+              {steerCount ? (
+                <span className="text-accent" title={t("composer.steerHint")}>
+                  {t("composer.steerPending", { n: steerCount })}
+                </span>
+              ) : null}
+              {queueCount ? (
+                <span className="text-muted" title={t("composer.queueHint")}>
+                  {t("composer.queuedCount", { n: queueCount })}
+                </span>
+              ) : null}
+              <ChevronDown size={11} className={cn("text-faint transition-transform", pendingOpen && "rotate-180")} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* 那一格计数点开后的清单：只有数字的话，用户无法判断“插话”到底进了当前回合
+          还是排在后面，而这两件事的等待时间差着一整个回合 */}
+      {running && pendingOpen && inbox.length ? (
+        <div className="mb-2 flex flex-col gap-1 rounded-panel border border-line bg-canvas px-2 py-1.5">
+          {inbox.map((i) => (
+            <div key={i.promptID} className="flex items-center gap-2 text-[11.5px]">
+              <Pill tone={i.delivery === "steer" ? "accent" : "muted"} className="shrink-0">
+                {t(i.delivery === "steer" ? "composer.steer" : "composer.queue")}
+              </Pill>
+              {/* 老记录里只有 id、没有文本（收件箱曾只持久 id）：那就报 id，
+                  总好过显示一个空格，看着像渲染坏了 */}
+              <span className="min-w-0 flex-1 truncate text-muted" title={i.text || i.promptID}>
+                {i.text || i.promptID}
+              </span>
+              {/* 只有排队的那条能取消：插话已经交给正在跑的回合，
+                  DELETE .../inbox/:promptID 找不到它 */}
+              {i.delivery === "steer" ? null : (
+                <button
+                  onClick={() => void cancelQueued(i.promptID)}
+                  title={t("composer.cancelQueued")}
+                  className="shrink-0 text-faint transition-colors hover:text-err"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* 输入卡两行：上行是 附件 + 文本 + 发送，下行左边是工作区目录。目录留在框内而不是
+          挂到框外：右栏固定 440px 会把中间列整个挤窄，框外那排带 flex-wrap 的（模型/agent/
+          权限档位）容不下它，被挤到第二行的总是它；框内这行不 wrap，路径只会截断 */}
+      <div className="relative rounded-panel border border-line bg-canvas px-2 py-1.5 transition-colors focus-within:border-line-strong">
+        {/* @ 一打出来就把能选的技能摊在输入框上方：让人看见"有哪些"，而不是
+            记住一串 id。选中后正文由服务端加载，这里只负责把 @id 打进文本 */}
+        {mentionRowOpen ? (
+          <div className="absolute bottom-full left-0 right-0 z-20 mb-1.5 overflow-hidden rounded-panel border border-line bg-canvas shadow-raise">
+            <div className="flex items-center justify-between border-b border-line px-2.5 py-1 text-[10.5px] text-faint">
+              <span className="flex items-center gap-1.5">
+                <Sparkles size={11} className="text-accent" />
+                {t("composer.skills")}
+              </span>
+              <span className="font-mono">{mentionOpen ? t("composer.skillsKeys") : null}</span>
+            </div>
+            {!skillList ? (
+              <div className="flex items-center gap-2 px-2.5 py-2 text-[11.5px] text-faint">
+                <Loader size={12} className="anim-spin" />
+                {t("panel.loading")}
+              </div>
+            ) : filteredSkills.length ? (
+              <div className="max-h-[236px] overflow-y-auto py-1">
+                {filteredSkills.map((s, i) => {
+                  const id = s.id || s.name;
+                  return (
+                    <button
+                      key={`${id}-${s.name}`}
+                      title={s.name === id ? s.description : `${s.name} — ${s.description || ""}`}
+                      // onMouseDown 而不是 onClick：点选项时 textarea 先 blur，
+                      // 而 blur 会关掉弹层，那一击就打在已经卸载的节点上
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        pickSkill(s);
+                      }}
+                      onMouseEnter={() => setMentionIndex(i)}
+                      className={cn(
+                        "flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left transition-colors",
+                        i === mentionIndex ? "bg-accent-soft" : "hover:bg-raised",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "shrink-0 font-mono text-[12px]",
+                          i === mentionIndex ? "text-accent" : "text-fg",
+                        )}
+                      >
+                        @{id}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted">
+                        {s.description || s.name}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              // 没有匹配也要留一行：让人知道是"这个 id 不在目录里"，而不是弹层坏了
+              <div className="px-2.5 py-2 text-[11.5px] text-faint">
+                {mention?.query ? t("composer.skillNoMatch") : t("panel.empty")}
+              </div>
+            )}
+          </div>
+        ) : null}
+        <div className="flex items-end gap-2">
+          <input ref={fileRef} type="file" multiple className="hidden" onChange={(e) => pickFiles(e.target.files)} />
+          <button
+            onClick={() => fileRef.current?.click()}
+            className="mb-1 shrink-0 rounded-lg p-1.5 text-faint transition-colors hover:bg-raised hover:text-fg"
+            title={t("composer.attach")}
+          >
+            <Paperclip size={15} />
+          </button>
+
+          <textarea
+            ref={areaRef}
+            rows={1}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              syncMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
+            }}
+            onClick={(e) => syncMention(text, e.currentTarget.selectionStart ?? text.length)}
+            onKeyUp={(e) => {
+              // 方向键/Home/End 之后光标换了位置，@token 可能已经离开或进入。
+              if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+                syncMention(text, e.currentTarget.selectionStart ?? text.length);
+              }
+            }}
+            onBlur={() => setMention(null)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              // 有些引擎把 compositionend 排在选词 keydown 之前：延迟一帧，
+              // 让那颗回车先看到还在组合的 ref
+              setTimeout(() => {
+                composingRef.current = false;
+              }, 0);
+            }}
+            onKeyDown={(e) => {
+              // Esc 先把弹层收掉：没有候选时它也得管用，否则@ 像卡在那里
+              if (e.key === "Escape" && mention) {
+                e.preventDefault();
+                setMention(null);
+                return;
+              }
+              // 弹层开着时，上下键和回车属于选择，不属于输入或发送。
+              if (mentionOpen) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i + 1) % filteredSkills.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setMentionIndex((i) => (i - 1 + filteredSkills.length) % filteredSkills.length);
+                  return;
+                }
+                // Shift+Enter 还是换行：那颗键的分工在这套输入框里一直是"换行"
+                if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                  if (composingRef.current || e.nativeEvent.isComposing) return;
+                  e.preventDefault();
+                  pickSkill(filteredSkills[Math.min(mentionIndex, filteredSkills.length - 1)]);
+                  return;
+                }
+              }
+              if (e.key === "Enter" && !e.shiftKey) {
+                if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                e.preventDefault();
+                void submit();
+              }
+            }}
+            placeholder={running ? t("composer.placeholderRunning") : t("composer.placeholder")}
+            className="max-h-[224px] min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
+          />
+
+          <div className="mb-0.5 flex shrink-0 items-center gap-1.5">
+            {running ? (
+              <>
+                <button
+                  onClick={async () => {
+                    setWaiting(true);
+                    await wait();
+                  }}
+                  disabled={waiting}
+                  className={cn(inputCls, "h-8 w-auto border-line px-2.5 text-[12px]")}
+                  title={t("composer.wait")}
+                >
+                  {waiting ? <Loader size={13} className="anim-spin" /> : <Timer size={13} />}
+                </button>
+                <button
+                  onClick={() => interrupt()}
+                  className="flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[12.5px] text-err transition-colors hover:bg-err-soft"
+                  title={t("composer.interrupt")}
+                >
+                  <Square size={11} fill="currentColor" />
+                </button>
+              </>
+            ) : null}
+            <button
+              onClick={() => void submit()}
+              disabled={!text.trim() || busy || (!current && !drafting)}
+              className="flex h-8 shrink-0 items-center justify-center rounded-lg bg-accent px-3 text-[12.5px] font-medium text-[#fff] transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-faint disabled:text-[#fff]"
+            >
+              {t("composer.send")}
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-1 flex items-center">
+          <span
+            role={desktop ? "button" : undefined}
+            onClick={desktop ? changeWorkspace : undefined}
+            title={foreign ? `${t("composer.foreignWorkspace")} · ${shownDir}` : desktop ? t("nav.changeWorkspace") : workdir}
+            className={cn(
+              "flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px]",
+              !serverUp ? "border-err/40 text-err" : foreign ? "border-warn/40 text-warn" : "border-line text-faint",
+              desktop && "cursor-pointer transition-colors hover:border-line-strong hover:text-fg",
+            )}
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                !serverUp ? "bg-err" : foreign ? "bg-warn" : running ? "bg-accent animate-pulse" : "bg-ok",
+              )}
+            />
+            <span className="min-w-0 max-w-[520px] truncate font-mono">{shownDir.split("/").filter(Boolean).slice(-2).join("/") || "/"}</span>
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px]">
+        <SelectChip
+          icon={<Cpu size={11} />}
+          value={shownModel}
+          onChange={(v) => patch({ model: v })}
+          title={t("composer.model")}
+          className="max-w-[320px]"
+        >
+          {!shownModel ? <option value="">—</option> : null}
+          {pickable.map((m) => (
+            <option key={m.ref} value={m.ref}>
+              {m.ref}
+            </option>
+          ))}
+        </SelectChip>
+
+        {modelReady ? null : (
+          <button
+            onClick={() => setPanel("models")}
+            title={noModelTip}
+            className="flex items-center gap-1 rounded-md border border-warn/40 px-1.5 py-0.5 text-[11px] text-warn transition-colors hover:border-warn"
+          >
+            <CircleAlert size={11} />
+            <span className="max-w-[260px] truncate">{noModelTip}</span>
+          </button>
+        )}
+
+        {/* 没有 agent 下拉框：谁来干活是模型自己的决定（<subagents> 路由 + subagent
+            工具委派），运行状态由 RunningHint 的智能体条实时展示。会话恒用默认
+            primary agent（build），plan/explore/general/review 由模型按需调用 */}
+
+        <div className="flex items-center gap-0.5 rounded-lg border border-line bg-sunken/70 p-0.5">
+          {MODES.map((m) => (
+            <button
+              key={m}
+              onClick={() => patch({ mode: m })}
+              className={cn(
+                "rounded-md px-2 py-[3px] text-[11px] transition-colors",
+                modeVal === m
+                  ? "bg-raised font-medium text-accent shadow-raise"
+                  : "text-faint hover:text-muted",
+              )}
+              title={t(`mode.${m}` as never)}
+            >
+              {t(`mode.${m}` as never)}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 原生 select 只有一层边框，在一排按钮里看着像没做完：给它一个图标位、一只箭头，
+ * 高度与旁边的分段控件对齐。箭头是画的，所以 select 要 appearance-none。
+ */
+function SelectChip({
+  icon,
+  value,
+  onChange,
+  title,
+  className,
+  children,
+}: {
+  icon: React.ReactNode;
+  value: string;
+  onChange: (v: string) => void;
+  title: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <span className={cn("relative flex h-6 items-center", className)}>
+      <span className="pointer-events-none absolute left-1.5 flex text-faint">{icon}</span>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        title={title}
+        className="h-full w-full appearance-none truncate rounded-md border border-line bg-surface pl-[22px] pr-5 text-[11.5px] text-fg outline-none transition-colors hover:border-line-strong focus:border-accent"
+      >
+        {children}
+      </select>
+      <ChevronDown size={11} className="pointer-events-none absolute right-1.5 text-faint" />
+    </span>
+  );
+}

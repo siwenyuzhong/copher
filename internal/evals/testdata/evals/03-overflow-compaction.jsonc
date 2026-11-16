@@ -1,0 +1,44 @@
+{
+  // A conversation that outgrows the window gets folded, and the fold has to land
+  // on a turn boundary so nothing is cut in the middle of an answer. What a
+  // regression here would look like: the peak request climbing past the window the
+  // configuration vouches for, or no fold at all and the turn dying on a refusal.
+  "name": "overflow-compacts-at-a-turn-boundary",
+  "workspace": {
+    "notes.txt": "notes\n"
+  },
+  "config": {
+    "tools": ["read"],
+    // Tight on purpose: the system prompt and the tool catalog alone are already
+    // the bulk of one request, so a second turn is what pushes past the window.
+    "context": 2600,
+    "compaction": { "auto": true, "keep": 300, "buffer": 400 }
+  },
+  "turns": [
+    {
+      "prompt": "Remember this for later: alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango. ",
+      "script": [
+        { "text": "Held." }
+      ]
+    },
+    {
+      "prompt": "And now this: uniform victor whiskey xray yankee zulu one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four. ",
+      "script": [
+        { "text": "Both held." }
+      ]
+    },
+    {
+      "prompt": "Read notes.txt.",
+      "script": [
+        { "tools": [{ "name": "read", "args": { "path": "notes.txt" } }] },
+        { "text": "The file says notes." }
+      ]
+    }
+  ],
+  "assert": {
+    "minCompactions": 1,
+    "maxInputTokens": 2600,
+    "toolSequence": ["read"],
+    "finalContains": ["The file says notes."]
+  }
+}

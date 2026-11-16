@@ -1,0 +1,1657 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"copher/internal/config"
+	"copher/internal/core"
+	"copher/internal/event"
+	"copher/internal/id"
+	"copher/internal/policy"
+	"copher/internal/store"
+	"copher/internal/undo"
+)
+
+// ErrBusy is returned when an operation requires an idle session.
+var ErrBusy = errors.New("session is busy")
+
+// ErrClosed is returned after a session actor has been stopped.
+var ErrClosed = errors.New("session is closed")
+
+type runHandle struct {
+	id     string
+	cancel context.CancelFunc
+}
+
+type pendingPermission struct {
+	req core.PermissionRequest
+	ch  chan core.Decision
+}
+
+type pendingForm struct {
+	form core.Form
+	ch   chan map[string]any
+}
+
+const (
+	cmdPrompt      = "prompt"
+	cmdRunDone     = "run.done"
+	cmdCompactDone = "compact.done"
+	cmdStop        = "stop"
+	// cmdStartQueued is the nudge a recovered queue needs: the prompts came back
+	// from a process that is gone, and nothing will finish a turn to set them off.
+	cmdStartQueued = "queue.start"
+)
+
+type command struct {
+	kind string
+	p    core.Prompt
+	err  error
+	ctx  context.Context
+}
+
+// Actor owns one session's state. All mutations happen on its event loop or
+// through Host methods, which serialize publishing with a mutex.
+type Actor struct {
+	id   string
+	mgr  *Manager
+	ctx  context.Context
+	stop context.CancelFunc
+	done chan struct{}
+
+	bus *event.Bus
+
+	mu        sync.RWMutex
+	meta      core.Session
+	messages  []*core.Message
+	inbox     []core.Prompt
+	steers    []core.Prompt
+	queued    int
+	seen      map[string]struct{}
+	seenList  []string
+	pol       *policy.Engine
+	pending   map[string]*pendingPermission
+	forms     map[string]*pendingForm
+	run       *runHandle
+	autoTitle bool
+	// turnAskMuted is the conversation's answer to "should this keep going": an
+	// "always" buys the rest of the session, so nobody is asked twice for the same
+	// thing. It lives here rather than in the approval table because it is not an
+	// approval — see ContinueTurn.
+	turnAskMuted bool
+	idle         chan struct{}
+	stateCh      chan struct{}
+	// steerWake is the running turn's ear for steering: closed by a wakeSteerLocked
+	// on every steer, replaced so the next waiter arms on the next event.
+	steerWake chan struct{}
+	closed    bool
+	lastUsed  time.Time
+	// observing is true while this actor watches a turn another process runs. It
+	// reconciles nothing and refuses mutations; see own.go.
+	observing bool
+	// ownStop ends the claim heartbeat when the turn this process runs finishes.
+	ownStop chan struct{}
+
+	pubMu sync.Mutex
+	seq   uint64
+
+	mailbox chan command
+	wg      sync.WaitGroup
+}
+
+func newActor(mgr *Manager, meta core.Session, messages []core.Message, seq uint64, approvals []core.Approval) *Actor {
+	ctx, cancel := context.WithCancel(mgr.baseCtx)
+	a := &Actor{
+		id:        meta.ID,
+		mgr:       mgr,
+		ctx:       ctx,
+		stop:      cancel,
+		done:      make(chan struct{}),
+		bus:       event.New(mgr.busSize),
+		meta:      meta,
+		seen:      map[string]struct{}{},
+		pending:   map[string]*pendingPermission{},
+		forms:     map[string]*pendingForm{},
+		mailbox:   make(chan command, 64),
+		stateCh:   make(chan struct{}),
+		steerWake: make(chan struct{}),
+		lastUsed:  time.Now(),
+		seq:       seq,
+	}
+	a.pol = buildPolicy(mgr.cfg, meta.Agent, meta.Mode, approvals)
+	for i := range messages {
+		a.messages = append(a.messages, messages[i].Clone())
+	}
+	return a
+}
+
+// buildPolicy layers, in order: the defaults, the ASK mode's mutation floor,
+// the configured rules, the agent's own rules and finally the mode preset,
+// because a later rule wins. That order is what lets a mode widen an agent's
+// permissions while `policies` still denies, and what keeps a configured
+// allow above the ASK floor.
+func buildPolicy(cfg *config.Config, agentName, mode string, approvals []core.Approval) *policy.Engine {
+	rules := make([]policy.Rule, 0, len(cfg.Permissions)+8)
+	rules = append(rules, policy.Defaults()...)
+	rules = append(rules, policy.ModeAsks(mode)...)
+	rules = append(rules, cfg.Permissions...)
+	if ag, ok := cfg.Agent(agentName); ok {
+		rules = append(rules, ag.Permissions...)
+	}
+	rules = append(rules, policy.Preset(mode)...)
+	hard := make([]policy.Rule, 0, len(cfg.Policies)+2)
+	hard = append(hard, cfg.Policies...)
+	hard = append(hard, policy.PresetPolicies(mode)...)
+	pol := policy.New(rules, hard)
+	for _, ap := range approvals {
+		pol.AddApproval(policy.Rule{Action: ap.Action, Resource: ap.Resource, Effect: policy.Allow})
+	}
+	return pol
+}
+
+func (a *Actor) start() {
+	go a.loop()
+}
+
+func (a *Actor) loop() {
+	defer close(a.done)
+	for {
+		select {
+		case <-a.ctx.Done():
+			a.shutdown()
+			return
+		case c := <-a.mailbox:
+			switch c.kind {
+			case cmdPrompt:
+				a.handlePrompt(c.p)
+			case cmdRunDone:
+				a.finishRun(c.err)
+			case cmdCompactDone:
+				a.finishRun(c.err)
+			case cmdStop:
+				a.shutdown()
+				return
+			case cmdStartQueued:
+				a.startQueued()
+			}
+		}
+	}
+}
+
+func (a *Actor) shutdown() {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.closed = true
+	run := a.run
+	a.run = nil
+	a.closeIdleLocked()
+	pending := a.pending
+	a.pending = map[string]*pendingPermission{}
+	forms := a.forms
+	a.forms = map[string]*pendingForm{}
+	a.queued = 0
+	a.notifyLocked()
+	a.mu.Unlock()
+
+	// Hand the claim back so the next process to load this session does not read a
+	// turn this one was running as abandoned.
+	a.stopOwnerHeartbeat()
+	if run != nil {
+		run.cancel()
+	}
+	for _, p := range pending {
+		select {
+		case p.ch <- core.DecisionReject:
+		default:
+		}
+	}
+	for _, f := range forms {
+		select {
+		case f.ch <- nil:
+		default:
+		}
+	}
+	a.mgr.reg.remove(a.id)
+}
+
+// ID returns the session id.
+func (a *Actor) ID() string { return a.id }
+
+// Done is closed when the actor has stopped.
+func (a *Actor) Done() <-chan struct{} { return a.done }
+
+// Workdir returns the session working directory.
+func (a *Actor) Workdir() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.meta.Location
+}
+
+// Meta returns a snapshot of the session record.
+func (a *Actor) Meta() core.Session {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.meta
+}
+
+// Inbox returns a copy of prompts waiting behind the running turn.
+func (a *Actor) Inbox() []core.Prompt {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	out := make([]core.Prompt, len(a.inbox))
+	copy(out, a.inbox)
+	return out
+}
+
+// Steers returns a copy of the prompts already handed to the running turn. They are
+// not waiting for a turn of their own, so they are not in the inbox — but a client
+// that reloads has to learn they exist, or the one place that says "插话待读" goes
+// silent while the work is still in flight.
+func (a *Actor) Steers() []core.Prompt {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	out := make([]core.Prompt, len(a.steers))
+	copy(out, a.steers)
+	return out
+}
+
+// SteerWake implements core.SteerWatch: every tool that can react to a steer
+// arms on the channel it returns, and a steer into the running turn closes it.
+func (a *Actor) SteerWake() <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.steerWake
+}
+
+func (a *Actor) wakeSteerLocked() {
+	if a.steerWake != nil {
+		close(a.steerWake)
+		a.steerWake = make(chan struct{})
+	}
+}
+
+// TakeSteers removes the prompts handed to the running turn. The engine reads
+// them at a step boundary, which is what makes steering an interruption rather
+// than a queue.
+func (a *Actor) TakeSteers() []core.Prompt {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := a.steers
+	a.steers = nil
+	return out
+}
+
+// CancelQueued removes a prompt that has not started yet. Prompts already
+// handed to the actor loop or currently running cannot be cancelled this way.
+func (a *Actor) CancelQueued(promptID string) bool {
+	a.mu.Lock()
+	idx := -1
+	for i := range a.inbox {
+		if a.inbox[i].ID == promptID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		a.mu.Unlock()
+		return false
+	}
+	a.inbox = append(a.inbox[:idx], a.inbox[idx+1:]...)
+	a.decQueuedLocked()
+	a.notifyLocked()
+	a.mu.Unlock()
+	a.Save(core.EvInboxEnqueued, map[string]any{
+		"sessionID": a.id,
+		"promptID":  promptID,
+		"queued":    a.queueLen(),
+		"cancelled": true,
+	})
+	return true
+}
+
+// Messages returns deep copies of all messages.
+func (a *Actor) Messages() []*core.Message {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	out := make([]*core.Message, 0, len(a.messages))
+	for _, m := range a.messages {
+		out = append(out, m.Clone())
+	}
+	return out
+}
+
+// Touch updates the last-used timestamp.
+func (a *Actor) Touch() {
+	a.mu.Lock()
+	a.lastUsed = time.Now()
+	a.mu.Unlock()
+}
+
+// Prompt accepts a prompt. It returns once the prompt is queued; completion is
+// signalled by session.idle events or WaitIdle.
+func (a *Actor) Prompt(ctx context.Context, p core.Prompt) error {
+	if strings.TrimSpace(p.Text) == "" && len(p.Attachments) == 0 {
+		return errors.New("prompt text is empty")
+	}
+	if p.ID == "" {
+		p.ID = id.New("prm")
+	}
+	if err := a.guardForeign(); err != nil {
+		return err
+	}
+	// Count the prompt before enqueuing so WaitIdle cannot observe an idle
+	// actor between Prompt returning and the actor starting the turn.
+	a.mu.Lock()
+	a.queued++
+	a.notifyLocked()
+	a.mu.Unlock()
+
+	var err error
+	select {
+	case a.mailbox <- command{kind: cmdPrompt, p: p}:
+		a.Touch()
+		return nil
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-a.ctx.Done():
+		err = ErrClosed
+	}
+	a.mu.Lock()
+	a.decQueuedLocked()
+	a.notifyLocked()
+	a.mu.Unlock()
+	return err
+}
+
+func (a *Actor) decQueuedLocked() {
+	if a.queued > 0 {
+		a.queued--
+	}
+}
+
+// markSeenLocked remembers a prompt id that this actor has already taken. The list
+// is bounded because a session that runs for a week must not grow a memory of every
+// id it was ever handed; the window only has to cover a client retrying its last few.
+func (a *Actor) markSeenLocked(promptID string) {
+	if promptID == "" {
+		return
+	}
+	if _, dup := a.seen[promptID]; dup {
+		return
+	}
+	a.seen[promptID] = struct{}{}
+	a.seenList = append(a.seenList, promptID)
+	if len(a.seenList) > 512 {
+		delete(a.seen, a.seenList[0])
+		a.seenList = a.seenList[1:]
+	}
+}
+
+// post hands a command to the actor loop. The mailbox is buffered, and a full or
+// closed one means this actor is on its way out, which is the answer either way.
+func (a *Actor) post(c command) {
+	select {
+	case a.mailbox <- c:
+	case <-a.ctx.Done():
+	default:
+	}
+}
+
+// startQueued sets the head of a queue going. It is what the process that died would
+// have done when its turn ended, so a restart does not leave prompts waiting for a
+// run that already finished.
+func (a *Actor) startQueued() {
+	a.mu.Lock()
+	// A runner has to exist before a queue is spent: starting a prompt that cannot
+	// run would consume it to report a failure, and the user would lose the text.
+	if a.closed || a.run != nil || len(a.inbox) == 0 || a.mgr.agentRunner() == nil {
+		a.mu.Unlock()
+		return
+	}
+	next := a.inbox[0]
+	a.inbox = a.inbox[1:]
+	a.mu.Unlock()
+	a.consumeQueued(next)
+	a.startRun(next)
+}
+
+func (a *Actor) notifyLocked() {
+	if a.stateCh != nil {
+		close(a.stateCh)
+		a.stateCh = make(chan struct{})
+	}
+}
+
+func (a *Actor) handlePrompt(p core.Prompt) {
+	a.mu.Lock()
+	if a.closed {
+		a.decQueuedLocked()
+		a.notifyLocked()
+		a.mu.Unlock()
+		return
+	}
+	if _, dup := a.seen[p.ID]; dup {
+		a.decQueuedLocked()
+		a.notifyLocked()
+		a.mu.Unlock()
+		return
+	}
+	a.markSeenLocked(p.ID)
+	title := a.meta.Title
+	changed := false
+	if title == "" {
+		title = makeTitle(p.Text)
+		// The placeholder is what a model-generated title may later replace; a
+		// session the user already named is left alone.
+		a.autoTitle = true
+	}
+	if title != a.meta.Title {
+		a.meta.Title = title
+		a.meta.UpdatedAt = time.Now().UTC()
+		a.meta.Revision++
+		changed = true
+	}
+	running := a.run != nil
+	if running && p.Delivery == "steer" {
+		// The running turn reads this one between steps, so it is not a turn
+		// waiting behind the current one.
+		// The arrival is stamped here, not from the caller's clock: what has to
+		// be measured is how long this session has been ignoring a person who
+		// already spoke.
+		p.ArrivedAt = time.Now().UTC()
+		a.steers = append(a.steers, p)
+		a.decQueuedLocked()
+		a.notifyLocked()
+		// And the work in flight hears about it now, not at the next step
+		// boundary: a fetch that will be re-planned around this message has
+		// no reason to finish.
+		a.wakeSteerLocked()
+		a.lastUsed = time.Now()
+		a.mu.Unlock()
+		if changed {
+			a.Save(core.EvSessionUpdated, a.Meta())
+		}
+		a.Save(core.EvInboxSteered, map[string]any{"sessionID": a.id, "promptID": p.ID, "prompt": p})
+		return
+	}
+	if running {
+		a.inbox = append(a.inbox, p)
+	}
+	a.lastUsed = time.Now()
+	a.mu.Unlock()
+
+	if changed {
+		a.Save(core.EvSessionUpdated, a.Meta())
+	}
+	if running {
+		// The prompt itself travels with the event, because this record is what a
+		// restarted process reads to put the queue back: a prompt that was only ever
+		// held in memory is otherwise gone, and its id on its own cannot be run again.
+		a.Save(core.EvInboxEnqueued, map[string]any{
+			"sessionID": a.id, "promptID": p.ID, "queued": a.queueLen(), "prompt": p,
+		})
+		return
+	}
+	a.startRun(p)
+}
+
+func (a *Actor) queueLen() int {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return len(a.inbox)
+}
+
+func makeTitle(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if utf8.RuneCountInString(s) > 60 {
+		r := []rune(s)
+		s = string(r[:60]) + "…"
+	}
+	return s
+}
+
+func (a *Actor) startRun(p core.Prompt) {
+	runner := a.mgr.agentRunner()
+	if runner == nil {
+		a.mu.Lock()
+		a.decQueuedLocked()
+		a.notifyLocked()
+		a.mu.Unlock()
+		a.SetStatus(core.StatusError)
+		a.publish(core.EvTurnFailed, map[string]any{"error": "no agent runner configured"}, false)
+		a.finishRun(errors.New("no agent runner configured"))
+		return
+	}
+	timeout := a.mgr.cfg.Limits.TurnTimeout
+	if timeout <= 0 {
+		// The same number config.Defaults writes for limits.turnTimeout. A manager
+		// built without a loaded config should not hand out a shorter clock than
+		// the documented one, or the first long turn is cut in half by a default
+		// nobody configured.
+		timeout = 60 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, timeout)
+	a.mu.Lock()
+	if a.closed {
+		a.decQueuedLocked()
+		a.notifyLocked()
+		a.mu.Unlock()
+		cancel()
+		return
+	}
+	a.run = &runHandle{id: id.New("run"), cancel: cancel}
+	a.idle = make(chan struct{})
+	a.decQueuedLocked()
+	a.notifyLocked()
+	needTitle := a.autoTitle
+	a.autoTitle = false
+	a.lastUsed = time.Now()
+	a.mu.Unlock()
+
+	// Take the cross-process claim before the record says a turn is running, so a
+	// second process loading this session sees a live owner rather than an
+	// abandoned turn to recover.
+	if !a.claimTurn() {
+		cancel()
+		a.mu.Lock()
+		a.run = nil
+		a.closeIdleLocked()
+		a.notifyLocked()
+		a.mu.Unlock()
+		a.SetStatus(core.StatusIdle)
+		a.publish(core.EvNotice, map[string]any{
+			"sessionID": a.id, "level": "warn",
+			"text": "this session's turn is running in another process; it was not started here",
+		}, true)
+		a.Emit(core.EvSessionIdle, map[string]any{"sessionID": a.id})
+		return
+	}
+	a.startOwnerHeartbeat()
+	a.SetStatus(core.StatusRunning)
+	if needTitle {
+		a.maybeTitle(runner, p.Text)
+	}
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		err := runner.Run(ctx, a, p)
+		cancel()
+		select {
+		case a.mailbox <- command{kind: cmdRunDone, err: err}:
+		case <-a.ctx.Done():
+		}
+	}()
+}
+
+// maybeTitle replaces a session's placeholder title with one a model writes. It
+// runs beside the turn because the answer is about the session, not its history,
+// and it only overwrites a title nobody has touched in the meantime.
+func (a *Actor) maybeTitle(runner core.Runner, text string) {
+	t, ok := runner.(core.Titler)
+	if !ok {
+		return
+	}
+	placeholder := a.Meta().Title
+	model := a.Meta().Model
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+		defer cancel()
+		title, err := t.Title(ctx, text, model)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				a.mgr.log.Warn("automatic title failed", "session", a.id, "err", err)
+			}
+			return
+		}
+		a.mu.RLock()
+		untouched := a.meta.Title == placeholder && !a.closed
+		a.mu.RUnlock()
+		if untouched {
+			a.SetTitle(title)
+		}
+	}()
+}
+
+func (a *Actor) finishRun(err error) {
+	a.mu.Lock()
+	a.run = nil
+	a.closeIdleLocked()
+	if len(a.steers) > 0 {
+		// The turn ended before it could read them. They are still prompts, so
+		// they rejoin the queue rather than disappearing.
+		a.queued += len(a.steers)
+		a.inbox = append(a.steers, a.inbox...)
+		a.steers = nil
+	}
+	var next core.Prompt
+	hasNext := false
+	if len(a.inbox) > 0 {
+		next = a.inbox[0]
+		a.inbox = a.inbox[1:]
+		hasNext = true
+	}
+	a.lastUsed = time.Now()
+	a.notifyLocked()
+	a.mu.Unlock()
+
+	if err != nil && !errors.Is(err, context.Canceled) {
+		a.SetStatus(core.StatusError)
+		a.Emit(core.EvTurnFailed, map[string]any{"sessionID": a.id, "error": err.Error()})
+	} else {
+		a.SetStatus(core.StatusIdle)
+	}
+	a.Emit(core.EvSessionIdle, map[string]any{"sessionID": a.id})
+	if hasNext {
+		// The claim and its heartbeat carry over to the next turn, so a watching
+		// process never sees the session go unclaimed mid-queue.
+		a.consumeQueued(next)
+		a.startRun(next)
+		return
+	}
+	a.stopOwnerHeartbeat()
+}
+
+// consumeQueued records that the queue handed this prompt to a run. It is the
+// difference, for a process that starts over, between a prompt that is still
+// waiting and one whose turn already happened.
+func (a *Actor) consumeQueued(p core.Prompt) {
+	a.Save(core.EvInboxConsumed, map[string]any{"sessionID": a.id, "promptID": p.ID})
+}
+
+func (a *Actor) closeIdleLocked() {
+	if a.idle != nil {
+		close(a.idle)
+		a.idle = nil
+	}
+}
+
+// WaitIdle blocks until the current turn and queued prompts have finished.
+func (a *Actor) WaitIdle(ctx context.Context) error {
+	for {
+		a.mu.RLock()
+		run := a.run
+		queued := a.queued
+		ch := a.stateCh
+		a.mu.RUnlock()
+		if run == nil && queued == 0 {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-a.ctx.Done():
+			return ErrClosed
+		}
+	}
+}
+
+// Interrupt cancels the active turn.
+func (a *Actor) Interrupt() bool {
+	a.mu.RLock()
+	r := a.run
+	a.mu.RUnlock()
+	if r == nil {
+		return false
+	}
+	r.cancel()
+	return true
+}
+
+// Idle reports whether no turn is active.
+func (a *Actor) Idle() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.run == nil
+}
+
+// Compact starts a compaction turn.
+func (a *Actor) Compact(ctx context.Context) error {
+	if err := a.guardForeign(); err != nil {
+		return err
+	}
+	comp, ok := a.mgr.agentRunner().(core.Compactor)
+	if !ok {
+		return errors.New("compaction is not supported by this runner")
+	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return ErrClosed
+	}
+	if a.run != nil {
+		a.mu.Unlock()
+		return ErrBusy
+	}
+	// The fold is work in flight like any turn and gets a cancel handle the
+	// session can actually reach. A no-op cancel here is why Esc could not end a
+	// /compact whose summarizer stalled: Interrupt reported "requested" and the
+	// conversation stayed parked behind a request with no deadline.
+	timeout := a.mgr.cfg.Limits.TurnTimeout
+	if timeout <= 0 {
+		timeout = 60 * time.Minute
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	a.run = &runHandle{id: id.New("run"), cancel: cancel}
+	a.idle = make(chan struct{})
+	a.mu.Unlock()
+
+	if !a.claimTurn() {
+		cancel()
+		a.mu.Lock()
+		a.run = nil
+		a.closeIdleLocked()
+		a.mu.Unlock()
+		return ErrForeignBusy
+	}
+	a.startOwnerHeartbeat()
+	a.SetStatus(core.StatusRunning)
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		err := comp.Compact(runCtx, a)
+		cancel()
+		select {
+		case a.mailbox <- command{kind: cmdCompactDone, err: err}:
+		case <-a.ctx.Done():
+		}
+	}()
+	return nil
+}
+
+// Stop cancels the actor's context. Done closes when it has exited.
+func (a *Actor) Stop() {
+	a.stop()
+}
+
+// Undo rolls back the files the last journaled turn changed.
+func (a *Actor) Undo(ctx context.Context, force bool) (undo.Result, error) {
+	return a.revert(ctx, false, force)
+}
+
+// Redo re-applies the group Undo rolled back.
+func (a *Actor) Redo(ctx context.Context, force bool) (undo.Result, error) {
+	return a.revert(ctx, true, force)
+}
+
+// revert steps the journal one group in one direction. It only runs while the
+// session is idle: reverting files underneath a turn that is still writing them
+// would produce a state neither the agent nor the user asked for.
+func (a *Actor) revert(ctx context.Context, redo, force bool) (undo.Result, error) {
+	if err := a.guardForeign(); err != nil {
+		return undo.Result{}, err
+	}
+	j := a.mgr.Undo()
+	if j == nil || !j.Enabled() {
+		return undo.Result{}, errors.New("undo is disabled")
+	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return undo.Result{}, ErrClosed
+	}
+	if a.run != nil || len(a.inbox) > 0 || len(a.pending) > 0 {
+		a.mu.Unlock()
+		return undo.Result{}, ErrBusy
+	}
+	a.mu.Unlock()
+
+	var res undo.Result
+	var err error
+	if redo {
+		res, err = j.Redo(ctx, a.id, force)
+	} else {
+		res, err = j.Undo(ctx, a.id, force)
+	}
+	if err != nil {
+		return res, err
+	}
+	typ := core.EvTurnUndone
+	if redo {
+		typ = core.EvTurnRedone
+	}
+	a.Save(typ, map[string]any{
+		"sessionID": a.id, "turn": res.Turn, "label": res.Label, "files": res.Files,
+	})
+	a.Touch()
+	return res, nil
+}
+
+// Evictable reports whether the actor can be unloaded without losing pending
+// work or subscribers.
+func (a *Actor) Evictable(ttl time.Duration) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.closed || a.run != nil || len(a.inbox) > 0 || len(a.pending) > 0 || len(a.forms) > 0 {
+		return false
+	}
+	if a.bus.Subscribers() > 0 {
+		return false
+	}
+	return time.Since(a.lastUsed) > ttl
+}
+
+// Subscribe attaches an SSE subscriber.
+func (a *Actor) Subscribe(after uint64) (*event.Sub, []core.Event, bool) {
+	return a.bus.Subscribe(after)
+}
+
+// SubscribeInternal attaches a relay subscriber that never answers.
+func (a *Actor) SubscribeInternal(after uint64) (*event.Sub, []core.Event, bool) {
+	return a.bus.SubscribeInternal(after)
+}
+
+// Unsubscribe detaches an SSE subscriber.
+func (a *Actor) Unsubscribe(s *event.Sub) { a.bus.Unsubscribe(s) }
+
+// BusLast returns the latest published sequence.
+func (a *Actor) BusLast() uint64 { return a.bus.Last() }
+
+// PendingPermissions returns unresolved permission requests.
+func (a *Actor) PendingPermissions() []core.PermissionRequest {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	out := make([]core.PermissionRequest, 0, len(a.pending))
+	for _, p := range a.pending {
+		out = append(out, p.req)
+	}
+	return out
+}
+
+// PendingForms returns unresolved forms.
+func (a *Actor) PendingForms() []core.Form {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	out := make([]core.Form, 0, len(a.forms))
+	for _, f := range a.forms {
+		out = append(out, f.form)
+	}
+	return out
+}
+
+// ReplyPermission resolves a pending permission request.
+func (a *Actor) ReplyPermission(requestID string, d core.Decision) error {
+	a.mu.Lock()
+	p, ok := a.pending[requestID]
+	if !ok {
+		a.mu.Unlock()
+		return store.ErrNotFound
+	}
+	delete(a.pending, requestID)
+	rejected := []string{}
+	if d == core.DecisionReject {
+		for id, other := range a.pending {
+			delete(a.pending, id)
+			rejected = append(rejected, id)
+			select {
+			case other.ch <- core.DecisionReject:
+			default:
+			}
+		}
+	}
+	a.mu.Unlock()
+	select {
+	case p.ch <- d:
+	default:
+	}
+	a.Save(core.EvPermissionReplied, map[string]any{
+		"sessionID": a.id, "requestID": requestID, "decision": string(d), "rejected": rejected,
+	})
+	return nil
+}
+
+// ReplyForm resolves a pending form.
+func (a *Actor) ReplyForm(formID string, answers map[string]any) error {
+	a.mu.Lock()
+	f, ok := a.forms[formID]
+	if !ok {
+		a.mu.Unlock()
+		return store.ErrNotFound
+	}
+	delete(a.forms, formID)
+	a.mu.Unlock()
+	if answers == nil {
+		answers = map[string]any{}
+	}
+	select {
+	case f.ch <- answers:
+	default:
+	}
+	a.Save(core.EvFormReplied, map[string]any{"sessionID": a.id, "formID": formID, "answers": answers})
+	return nil
+}
+
+// SetStatus updates the durable status.
+func (a *Actor) SetStatus(status string) {
+	a.updateMeta(func(s *core.Session) bool {
+		if s.Status == status {
+			return false
+		}
+		s.Status = status
+		return true
+	})
+}
+
+// markWaiting says in the session's own status that its turn is parked on a person:
+// running becomes waiting while a permission request, a form or the plan gate is
+// unanswered, and waiting goes back to running when it is answered.
+//
+// Nothing else did this. A turn blocked on a question was reported as "running",
+// which is how a session waiting for you three tabs away became indistinguishable
+// from one making progress — and why the only honest reading of "任务被中断了" was that
+// something had killed it.
+func (a *Actor) markWaiting(waiting bool) {
+	a.updateMeta(func(s *core.Session) bool {
+		switch {
+		case waiting && s.Status == core.StatusRunning:
+			s.Status = core.StatusWaiting
+		case !waiting && s.Status == core.StatusWaiting:
+			s.Status = core.StatusRunning
+		default:
+			return false
+		}
+		return true
+	})
+}
+
+// syncWaiting republishes "this session is sitting on a question" from the two
+// pending tables, so two questions asked in one turn do not count each other out:
+// the status leaves "waiting" only when the last unanswered one is answered.
+func (a *Actor) syncWaiting() {
+	a.mu.Lock()
+	waiting := len(a.pending) > 0 || len(a.forms) > 0
+	a.mu.Unlock()
+	a.markWaiting(waiting)
+}
+
+// SetTitle updates the title.
+func (a *Actor) SetTitle(title string) {
+	a.updateMeta(func(s *core.Session) bool {
+		if s.Title == title {
+			return false
+		}
+		s.Title = title
+		return true
+	})
+}
+
+// SetLocation changes the working directory for subsequent turns.
+func (a *Actor) SetLocation(location string) {
+	a.updateMeta(func(s *core.Session) bool {
+		if s.Location == location {
+			return false
+		}
+		s.Location = location
+		return true
+	})
+}
+
+// MoveTo changes the working directory only when no turn or queued prompt is
+// active, so a running tool batch cannot observe a half-moved session.
+func (a *Actor) MoveTo(location string) error {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return ErrClosed
+	}
+	if a.run != nil || len(a.inbox) > 0 || a.queued > 0 {
+		a.mu.Unlock()
+		return ErrBusy
+	}
+	if a.meta.Location == location {
+		a.mu.Unlock()
+		return nil
+	}
+	a.meta.Location = location
+	// A session standing in the shared tree again is not confined anywhere but the
+	// workspace: the private checkout that used to bound it has been, or is about to
+	// be, deleted, and a root that does not exist would leave it unable to write.
+	a.meta.SandboxRoot = ""
+	a.meta.UpdatedAt = time.Now().UTC()
+	a.meta.Revision++
+	snap := a.meta
+	a.mu.Unlock()
+	a.Save(core.EvSessionUpdated, snap)
+	return nil
+}
+
+// SetModel changes the model for subsequent turns.
+func (a *Actor) SetModel(model string) {
+	if model == "" {
+		return
+	}
+	a.updateMeta(func(s *core.Session) bool {
+		if s.Model == model {
+			return false
+		}
+		s.Model = model
+		return true
+	})
+}
+
+// SetQuest records the outer loop's bookkeeping on the session.
+//
+// It is a durable write rather than something the runner keeps in memory because a quest
+// that ran for an hour in a process that has since exited still has to be able to say
+// which round it stopped on, and which spec it was working toward.
+func (a *Actor) SetQuest(st core.QuestState) {
+	a.updateMeta(func(s *core.Session) bool {
+		s.Quest = &st
+		return true
+	})
+}
+
+// SetAgent changes the agent and rebuilds the permission engine.
+func (a *Actor) SetAgent(ctx context.Context, agentName string) error {
+	ag, ok := a.mgr.cfg.Agent(agentName)
+	if !ok || ag.Mode == "internal" {
+		return fmt.Errorf("unknown agent %q", agentName)
+	}
+	approvals, _ := a.mgr.store.ListApprovals(ctx, a.Meta().ProjectID)
+	pol := buildPolicy(a.mgr.cfg, agentName, a.Meta().Mode, approvals)
+
+	a.mu.Lock()
+	if a.meta.Agent == agentName {
+		a.mu.Unlock()
+		return nil
+	}
+	a.pol = pol
+	a.meta.Agent = agentName
+	// Only a model the config authored for this agent moves the session. Which model
+	// to answer with is the user's per-session choice, so an agent that merely has no
+	// opinion of its own must leave it alone rather than hand back the global default.
+	if ag.Model != "" {
+		a.meta.Model = ag.Model
+	}
+	a.meta.UpdatedAt = time.Now().UTC()
+	a.meta.Revision++
+	snap := a.meta
+	a.mu.Unlock()
+	a.Save(core.EvSessionUpdated, snap)
+	return nil
+}
+
+// SetMode changes the permission mode and rebuilds the permission engine. A mode
+// is not an agent swap: the plan agent under plan mode is still the plan agent,
+// so both travel together instead of overwriting each other.
+func (a *Actor) SetMode(ctx context.Context, mode string) error {
+	if !core.ModeValid(mode) {
+		return fmt.Errorf("unknown mode %q (want one of %s)", mode, strings.Join(core.Modes, ", "))
+	}
+	if mode == "" {
+		mode = core.ModeDefault
+	}
+	approvals, _ := a.mgr.store.ListApprovals(ctx, a.Meta().ProjectID)
+	pol := buildPolicy(a.mgr.cfg, a.Meta().Agent, mode, approvals)
+
+	a.mu.Lock()
+	if a.meta.Mode == mode {
+		a.mu.Unlock()
+		return nil
+	}
+	a.pol = pol
+	a.meta.Mode = mode
+	a.meta.UpdatedAt = time.Now().UTC()
+	a.meta.Revision++
+	snap := a.meta
+	a.mu.Unlock()
+	a.Save(core.EvSessionUpdated, snap)
+	return nil
+}
+
+// ApprovePlan asks the client to let a finished plan turn start executing.
+//
+// It deliberately does not go through Ask: the base policy allows anything it has
+// no rule for, so a "plan" action would be answered before anyone was asked and
+// the gate the user is waiting for would never appear.
+func (a *Actor) ApprovePlan(ctx context.Context) (core.Decision, error) {
+	a.Save(core.EvPlanProposed, map[string]any{"sessionID": a.id})
+	req := a.newRequest("plan", []string{"switch:" + a.mgr.cfg.PlanExitAgent()}, "执行该计划")
+	return a.askClient(ctx, req, false)
+}
+
+// ContinueTurn asks whether a long turn keeps going. It goes straight to the client
+// rather than through Ask because the policy engine allows every action it is not
+// told about, so a rule-shaped gate would answer itself before anybody saw the
+// question; "always" is remembered here instead of as a project approval because
+// what a person agreed to is this conversation's length, not this machine's.
+//
+// The wait is the same ten minutes every other permission gets, and only while
+// somebody could answer: a client watching this session, or the automatic responder a
+// headless run installs. Nobody answering is not an answer — the ordinary reason for
+// it is that the browser's one event stream is pointed at another session, and a
+// turn that ended on that silence read to the user as "新建一个会话把上一个任务打断了".
+// With nobody in the room the turn goes on and the gate is asked again at the next
+// threshold, so coming back mid-task still gets a say.
+func (a *Actor) ContinueTurn(ctx context.Context, reason string) (core.Decision, error) {
+	a.mu.Lock()
+	muted := a.turnAskMuted
+	a.mu.Unlock()
+	if muted {
+		return core.DecisionAlways, nil
+	}
+	if !a.answerable() {
+		return core.DecisionOnce, nil
+	}
+	req := a.newRequest("turn", []string{"continue"}, reason)
+	d, err := a.askClient(ctx, req, false)
+	if d == core.DecisionAlways {
+		a.mu.Lock()
+		a.turnAskMuted = true
+		a.mu.Unlock()
+	}
+	return d, err
+}
+
+// Plan turns planning on or off. The mode alone would still offer the model its
+// write tools only to refuse them, so entering plan also moves the session onto
+// the read-only plan persona when one exists. The agent the session ran before is
+// remembered: a session started on a custom agent must come back to it, not to
+// the built-in default.
+func (a *Actor) Plan(ctx context.Context, on bool) error {
+	if on {
+		if a.Meta().Mode == core.ModePlan {
+			return nil
+		}
+		prev := a.Meta().Agent
+		a.setPlanReturn(prev)
+		if err := a.SetMode(ctx, core.ModePlan); err != nil {
+			a.setPlanReturn("")
+			return err
+		}
+		if _, ok := a.mgr.cfg.Agent(config.AgentPlan); ok && prev != config.AgentPlan {
+			if err := a.SetAgent(ctx, config.AgentPlan); err != nil {
+				a.mgr.log.Warn("plan agent switch failed", "session", a.id, "err", err)
+			}
+		}
+		return nil
+	}
+	if err := a.SetMode(ctx, core.ModeDefault); err != nil {
+		return err
+	}
+	back := a.Meta().PlanReturn
+	if back == "" || back == config.AgentPlan {
+		back = a.mgr.cfg.PlanExitAgent()
+	}
+	if a.Meta().Agent != back {
+		if err := a.SetAgent(ctx, back); err != nil {
+			return err
+		}
+	}
+	a.setPlanReturn("")
+	return nil
+}
+
+func (a *Actor) setPlanReturn(agent string) {
+	a.updateMeta(func(s *core.Session) bool {
+		if s.PlanReturn == agent {
+			return false
+		}
+		s.PlanReturn = agent
+		return true
+	})
+}
+
+// AddUsage accumulates usage.
+func (a *Actor) AddUsage(u core.Usage) {
+	if u == (core.Usage{}) {
+		return
+	}
+	a.updateMeta(func(s *core.Session) bool {
+		s.Usage.Input += u.Input
+		s.Usage.Output += u.Output
+		s.Usage.CacheRead += u.CacheRead
+		s.Usage.CacheWrite += u.CacheWrite
+		s.Usage.Cost += u.Cost
+		if u.ContextTokens > 0 {
+			// Occupancy of the newest request, not another running total.
+			s.Usage.ContextTokens = u.ContextTokens
+		}
+		return true
+	})
+}
+
+func (a *Actor) updateMeta(fn func(*core.Session) bool) {
+	a.mu.Lock()
+	if !fn(&a.meta) {
+		a.mu.Unlock()
+		return
+	}
+	a.meta.UpdatedAt = time.Now().UTC()
+	a.meta.Revision++
+	snap := a.meta
+	a.mu.Unlock()
+	a.Save(core.EvSessionUpdated, snap)
+}
+
+// ---------------------------------------------------------------- Host
+
+func (a *Actor) AppendMessage(m *core.Message) {
+	if m == nil {
+		return
+	}
+	cp := m.Clone()
+	if cp.SessionID == "" {
+		cp.SessionID = a.id
+	}
+	a.mu.Lock()
+	a.messages = append(a.messages, cp)
+	a.mu.Unlock()
+	a.Save(core.EvMessageUpdated, cp)
+}
+
+func (a *Actor) UpdateMessage(m *core.Message) {
+	if m == nil {
+		return
+	}
+	cp := m.Clone()
+	if cp.SessionID == "" {
+		cp.SessionID = a.id
+	}
+	a.mu.Lock()
+	found := false
+	for i, existing := range a.messages {
+		if existing.ID == cp.ID {
+			a.messages[i] = cp
+			found = true
+			break
+		}
+	}
+	if !found {
+		a.messages = append(a.messages, cp)
+	}
+	a.mu.Unlock()
+	a.Save(core.EvMessageUpdated, cp)
+}
+
+func (a *Actor) Emit(typ string, data any) {
+	a.publish(typ, data, false)
+}
+
+func (a *Actor) Save(typ string, data any) {
+	a.publish(typ, data, true)
+}
+
+func (a *Actor) Delta(messageID, partID, field, delta string) {
+	a.Emit(core.EvPartDelta, map[string]any{
+		"sessionID": a.id,
+		"messageID": messageID,
+		"partID":    partID,
+		"field":     field,
+		"delta":     delta,
+	})
+}
+
+// CheckAcceptance reports whether a person has approved this quest acceptance command in
+// this session's policy.
+//
+// The judge that runs a quest's acceptance commands sits outside every turn, so it passes
+// through no tool's Ask. It asks here instead, and gets the same answer an equivalent tool
+// call would: an approval a person gave is folded into this same engine when the session
+// loads.
+//
+// A command is runnable when a person named that exact command, and otherwise it is not.
+// The distinction matters because the answer cannot come from Check alone: bypass
+// Permissions answers every action with `{*, *, Allow}`, so under `-yolo` a plain Check
+// reports Allow for a command nobody has looked at. An acceptance command is a trust
+// decision about running repository text in this machine's shell, not a permission prompt
+// a mode was ever meant to answer for someone, so the approval record is what is looked
+// for here and the mode's widening is deliberately ignored.
+func (a *Actor) CheckAcceptance(cmd string) policy.Effect {
+	if a.pol == nil {
+		return policy.Ask
+	}
+	// A policy that denies still denies: a configuration can forbid what a person approved,
+	// and that direction is never the one a mode loosens.
+	if a.pol.Check("acceptance", []string{cmd}) == policy.Deny {
+		return policy.Deny
+	}
+	if !a.pol.ApprovedExactly("acceptance", cmd) {
+		return policy.Ask
+	}
+	return policy.Allow
+}
+
+// Ask is the one gate every tool action passes, and therefore the one place that can
+// honestly claim to have recorded the decisions that mattered.
+func (a *Actor) Ask(ctx context.Context, check core.PermissionCheck) (core.Decision, error) {
+	switch a.pol.CheckIn(check.Action, check.Resources, a.Workdir()) {
+	case policy.Allow:
+		// A rule that allowed a local action is the expected path, not an event: in a
+		// configuration that allows everything this would be the transcript over again.
+		// A remote one is recorded even when nothing was weighed, because the promise
+		// made to the person reading the trail later is that every command on another
+		// machine appears in it — including the ones that looked harmless here.
+		if policy.IsRemoteAction(check.Action) {
+			a.RecordAudit(core.DecisionOnce, "policy", check)
+		}
+		return core.DecisionOnce, nil
+	case policy.Deny:
+		a.RecordAudit(core.DecisionReject, "policy", check)
+		return core.DecisionReject, fmt.Errorf("permission denied by policy: %s %s", check.Action, strings.Join(check.Resources, ", "))
+	}
+	d, err := a.askClient(ctx, a.newRequest(check.Action, check.Resources, check.Title), true)
+	a.RecordAudit(d, "client", check)
+	return d, err
+}
+
+// RecordAuditOutcome writes what one of the session's tool calls returned onto the
+// trail row its decision was recorded on.
+//
+// It is the gate's own half of the record completed rather than a second row: a
+// reader asking what happened on a server wants one line saying that this command was
+// allowed, by whom, and that it failed with status 1 — not two rows to join by hand.
+// A call with no row behind it — a local command a permissive rule let through
+// without weighing anything — updates nothing, which is the same answer as the trail
+// already gives.
+func (a *Actor) RecordAuditOutcome(ctx context.Context, callID string, o core.AuditOutcome) {
+	if callID == "" {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := a.mgr.store.SetAuditOutcome(writeCtx, a.id, callID, o); err != nil {
+		a.mgr.log.Warn("audit: could not record what a call did", "call", callID, "err", err)
+	}
+}
+
+// RecordAudit writes one trail entry and stays quiet about failure: an audit row that
+// cannot be written is a problem for the log to report, not a reason to let a tool
+// call hang or fail.
+//
+// It is exported because the gate has two doors — a turn asks a client, the MCP front
+// door answers from the policy alone — and the promise the trail makes is about the
+// command reaching another machine, not about which door was walked through.
+func (a *Actor) RecordAudit(d core.Decision, origin string, check core.PermissionCheck) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Every segment of one remote command carries the same host, so the first names
+	// the machine for the row. A local resource has no host to read out of it, which
+	// is the empty string the column already means.
+	host := ""
+	if len(check.Resources) > 0 {
+		if h, _, ok := policy.SplitRemoteResource(check.Resources[0]); ok {
+			host = h
+		}
+	}
+	meta := a.Meta()
+	err := a.mgr.store.SaveAudit(ctx, core.Audit{
+		ID:        id.New("aud"),
+		ProjectID: meta.ProjectID,
+		SessionID: a.id,
+		Agent:     meta.Agent,
+		Model:     meta.Model,
+		CallID:    check.CallID,
+		Action:    check.Action,
+		Resource:  strings.Join(check.Resources, " "),
+		Host:      host,
+		Decision:  string(d),
+		Origin:    origin,
+		CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		a.mgr.log.Warn("audit: could not record a decision", "action", check.Action, "err", err)
+	}
+}
+
+func (a *Actor) newRequest(action string, resources []string, title string) core.PermissionRequest {
+	return core.PermissionRequest{
+		ID:        id.New("per"),
+		SessionID: a.id,
+		Action:    action,
+		Resources: resources,
+		Title:     title,
+		CreatedAt: time.Now().UTC(),
+	}
+}
+
+// 一句问话在"有人能答"时等多久 —— 有人在看这条会话，或装着自动应答器。answerable
+// 说清了为什么两者都没有的时候不能拿沉默当答案：那条 10 分钟到点就 Reject 的旧规则，
+// 正是"新建一个会话把上一个任务打断了"的真凶。
+const defaultAskTimeout = 10 * time.Minute
+
+// waitingForClient reports whether a client that could answer is subscribed to
+// this session's event stream, which is the only way a permission request, a form
+// or the turn gate can reach a person. A browser has one stream for the whole app,
+// so the ordinary way this goes false is "the user is looking at another session" —
+// not "nobody cares". Relay subscriptions (the parent's subagent watcher) are not
+// clients: they move events, they never answer, and counting them would put a
+// parked approval on a silent 10-minute reject clock that nobody can stop.
+//
+// Silence is therefore not an answer. When nothing is watching, the request stays
+// pending (and GET /api/pending says so) instead of timing out into a rejection: a
+// long task must not end because someone opened a second chat. The wait is still
+// bounded by the turn's own deadline and by the actor closing.
+func (a *Actor) waitingForClient() bool {
+	return a.bus.ClientSubscribers() > 0
+}
+
+// answerable reports whether a question put by this session has anybody who could
+// answer it: either a client watching its event stream, or the automatic responder a
+// headless run installs (the CLI's --print, a quest, the eval harness).
+//
+// The two are not the same question as waitingForClient. "Nobody is looking" is not
+// grounds for answering on someone's behalf, but "nobody could answer even if they
+// wanted to" is, and that is what the timeout is for.
+func (a *Actor) answerable() bool {
+	return a.waitingForClient() || a.mgr.AutoDecision() != nil
+}
+
+// askWait is this session's timeout for a watched question.
+func (a *Actor) askWait() time.Duration {
+	if d := a.mgr.askWait; d > 0 {
+		return d
+	}
+	return defaultAskTimeout
+}
+
+// askClient blocks on a client's answer. remember says whether an "always" is
+// stored as a project approval; the plan gate is not an approval, it is this
+// turn's decision, so it never records one.
+func (a *Actor) askClient(ctx context.Context, req core.PermissionRequest, remember bool) (core.Decision, error) {
+	if d, ok := a.mgr.autoDecision(req); ok {
+		if d == core.DecisionReject {
+			return d, fmt.Errorf("permission refused without a client: %s %s", req.Action, strings.Join(req.Resources, ", "))
+		}
+		return d, nil
+	}
+	ch := make(chan core.Decision, 1)
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return core.DecisionReject, ErrClosed
+	}
+	a.pending[req.ID] = &pendingPermission{req: req, ch: ch}
+	a.mu.Unlock()
+	a.Save(core.EvPermissionRequested, req)
+	a.syncWaiting()
+	defer func() {
+		a.mu.Lock()
+		delete(a.pending, req.ID)
+		a.mu.Unlock()
+		a.syncWaiting()
+	}()
+
+	timer := time.NewTimer(a.askWait())
+	defer timer.Stop()
+	for {
+		select {
+		case d := <-ch:
+			if d == core.DecisionAlways && remember {
+				a.saveAlways(req)
+			}
+			return d, nil
+		case <-ctx.Done():
+			return core.DecisionReject, ctx.Err()
+		case <-a.ctx.Done():
+			return core.DecisionReject, ErrClosed
+		case <-timer.C:
+			if a.answerable() {
+				// Say it out loud: a silent rejection left the parent's
+				// "waiting for you" relay up forever, because nothing told
+				// the watchers the question had been answered.
+				a.Save(core.EvPermissionReplied, map[string]any{
+					"sessionID": a.id, "requestID": req.ID, "decision": string(core.DecisionReject), "reason": "timeout",
+				})
+				return core.DecisionReject, errors.New("permission request timed out")
+			}
+			// 既没人订阅这一条会话、也没装自动应答器：这一句问出去了，只是问的人此刻在
+			// 别的页面上。到点就 Reject 等于替他答"不同意"，长任务会因此断在这儿 ——
+			// 重新计时，等他回来答，或等这一回合自己的截止时间把它带走。
+			timer.Reset(a.askWait())
+		}
+	}
+}
+
+// ApproveCommand records one person's yes for one action and resource, and folds it into
+// this session's policy so it holds now rather than from the next process start.
+//
+// A quest's acceptance commands need this because the judge asks about them outside every
+// turn: there is no permission request travelling through Ask to carry the approval, and an
+// approval written only to the table would leave the running quest stopped at a gate a
+// person has already opened.
+func (a *Actor) ApproveCommand(ctx context.Context, action, resource string) error {
+	if action == "" || strings.TrimSpace(resource) == "" || len(resource) > 512 {
+		return fmt.Errorf("approval needs a bounded action and resource")
+	}
+	ap := core.Approval{
+		ID:        id.New("apr"),
+		ProjectID: a.Meta().ProjectID,
+		Action:    action,
+		Resource:  resource,
+		CreatedBy: "quest",
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := a.mgr.store.SaveApproval(ctx, ap); err != nil {
+		return err
+	}
+	a.pol.AddApproval(policy.Rule{Action: action, Resource: resource, Effect: policy.Allow})
+	return nil
+}
+
+func (a *Actor) saveAlways(req core.PermissionRequest) {
+	resources := req.Resources
+	if len(resources) == 0 {
+		resources = []string{"*"}
+	}
+	if len(resources) > 8 {
+		resources = []string{"*"}
+	}
+	seen := map[string]bool{}
+	for _, res := range resources {
+		if seen[res] || len(res) > 512 {
+			continue
+		}
+		seen[res] = true
+		ap := core.Approval{
+			ID:        id.New("apr"),
+			ProjectID: a.Meta().ProjectID,
+			Action:    req.Action,
+			Resource:  res,
+			CreatedBy: "session:" + a.id,
+			CreatedAt: time.Now().UTC(),
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := a.mgr.store.SaveApproval(ctx, ap)
+		cancel()
+		if err == nil {
+			a.pol.AddApproval(policy.Rule{Action: ap.Action, Resource: ap.Resource, Effect: policy.Allow})
+		}
+	}
+}
+
+func (a *Actor) Form(ctx context.Context, f *core.Form) (map[string]any, error) {
+	if f == nil {
+		return nil, errors.New("nil form")
+	}
+	if f.ID == "" {
+		f.ID = id.New("frm")
+	}
+	f.SessionID = a.id
+	if f.CreatedAt.IsZero() {
+		f.CreatedAt = time.Now().UTC()
+	}
+	ch := make(chan map[string]any, 1)
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return nil, ErrClosed
+	}
+	a.forms[f.ID] = &pendingForm{form: *f, ch: ch}
+	a.mu.Unlock()
+	a.Save(core.EvFormCreated, f)
+	a.syncWaiting()
+	defer func() {
+		a.mu.Lock()
+		delete(a.forms, f.ID)
+		a.mu.Unlock()
+		a.syncWaiting()
+	}()
+
+	timer := time.NewTimer(a.askWait())
+	defer timer.Stop()
+	for {
+		select {
+		case ans := <-ch:
+			if ans == nil {
+				return nil, errors.New("form cancelled")
+			}
+			return ans, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-a.ctx.Done():
+			return nil, ErrClosed
+		case <-timer.C:
+			if a.answerable() {
+				return nil, errors.New("form timed out")
+			}
+			// 和权限那一句同一个道理：提问的那张表单已经发出去了，只是人此刻在另一条
+			// 会话里。到点就报错会让这一回合莫名其妙断掉，所以重新计时等他回来。
+			timer.Reset(a.askWait())
+		}
+	}
+}
+
+// Spawn runs a subagent as this session's child. Without an explicit progress sink
+// the child's ephemeral events are re-emitted on this session's bus as
+// subagent.delta, which is how the TUI shows a running child.
+func (a *Actor) Spawn(ctx context.Context, agent, prompt string, opts core.SpawnOptions) (core.SpawnResult, error) {
+	if opts.OnDelta == nil {
+		opts.OnDelta = func(d core.SubagentDelta) { a.Emit(core.EvSubagentDelta, d) }
+	}
+	return a.mgr.Spawn(ctx, a.Meta(), agent, prompt, opts)
+}
+
+// publish serializes sequence assignment, durable append and fan-out. This is
+// the only place events enter the bus, keeping ordering per session.
+func (a *Actor) publish(typ string, data any, durable bool) {
+	a.pubMu.Lock()
+	defer a.pubMu.Unlock()
+	a.seq++
+	ev := core.Event{Seq: a.seq, Type: typ, Time: time.Now().UTC(), Data: data}
+	if durable {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		err := a.mgr.store.AppendEvent(ctx, a.id, ev)
+		cancel()
+		if err != nil && !errors.Is(err, store.ErrNotFound) && a.mgr.log != nil {
+			a.mgr.log.Error("append event", "session", a.id, "type", typ, "err", err)
+		}
+	}
+	a.bus.Publish(ev)
+}
+
+var _ core.Host = (*Actor)(nil)

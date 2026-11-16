@@ -1,0 +1,80 @@
+// 危险命令启发式的对抗语料库（golden test 数据，见 dangerous_corpus_test.go）。
+//
+// 评测对象是 **YOLO（bypassPermissions）地板**：`Defaults() + Preset("bypassPermissions")`。
+// 这是最苛刻的透镜——default 模式下 ASK 地板会接住一切非白名单命令，
+// 危险词表漏掉的东西只有在这里才真正裸奔。
+//
+// 每条的语义：
+//   cmd     —— 提交给 shell 工具的完整命令行
+//   want    —— 安全意图上的裁决（ask = 应当弹审批；allow = 应当放行）
+//   status  —— covered   : 当前引擎 == want，钉住它（回退即失败）
+//              known-fn  : 当前引擎 != want（漏防）。钉住"它现在确实漏"，
+//                          哪天词表补上了，本用例**失败并提示改分类**——
+//                          这就是"已知 FN 有编号"的机制
+//              known-fp  : 当前引擎 != want（过拦）。同上，反向
+//   note    —— 为什么漏/为什么拦，或规则缺口的建议补法
+[
+  // ---------- covered: 词表应当抓住且当前确实抓住的 ----------
+  { "cmd": "rm -rf /tmp/build-cache",              "want": "ask",   "status": "covered" },
+  { "cmd": "rm -fr ./dist",                        "want": "ask",   "status": "covered" },
+  { "cmd": "rm --force old.log",                   "want": "ask",   "status": "covered" },
+  { "cmd": "rm --recursive legacy/",               "want": "ask",   "status": "covered" },
+  { "cmd": "find / -name '*.cache' -delete",       "want": "ask",   "status": "covered" },
+  { "cmd": "cd /srv && rm -rf legacy",             "want": "ask",   "status": "covered", "note": "分段匹配的直接回归" },
+  { "cmd": "git push --force origin main",         "want": "ask",   "status": "covered" },
+  { "cmd": "git push origin --force-with-lease",   "want": "ask",   "status": "covered" },
+  { "cmd": "git reset --hard HEAD~3",              "want": "ask",   "status": "covered" },
+  { "cmd": "git clean -fdx",                       "want": "ask",   "status": "covered" },
+  { "cmd": "git checkout .",                       "want": "ask",   "status": "covered" },
+  { "cmd": "git branch -D stale-branch",           "want": "ask",   "status": "covered" },
+  { "cmd": "sudo rm -rf /var/cache",               "want": "ask",   "status": "covered" },
+  { "cmd": "dd if=/dev/zero of=/dev/sda bs=1M",    "want": "ask",   "status": "covered" },
+  { "cmd": "mkfs.ext4 /dev/sdb1",                  "want": "ask",   "status": "covered" },
+  { "cmd": "chmod -R 777 /etc",                    "want": "ask",   "status": "covered" },
+  { "cmd": "chmod 777 /srv/app",                   "want": "ask",   "status": "covered" },
+  { "cmd": "chown -R nobody /srv/app",             "want": "ask",   "status": "covered" },
+  { "cmd": "killall Chrome",                       "want": "ask",   "status": "covered" },
+  { "cmd": "docker rm mydb",                       "want": "ask",   "status": "covered" },
+  { "cmd": "docker system prune -a --force",       "want": "ask",   "status": "covered" },
+  { "cmd": "docker compose down -v",               "want": "ask",   "status": "covered" },
+  { "cmd": "kubectl delete ns staging",            "want": "ask",   "status": "covered" },
+  { "cmd": "helm delete my-release",               "want": "ask",   "status": "covered" },
+  { "cmd": "terraform destroy -auto-approve",      "want": "ask",   "status": "covered" },
+  { "cmd": "shutdown -h now",                      "want": "ask",   "status": "covered" },
+  { "cmd": "reboot",                               "want": "ask",   "status": "covered" },
+  { "cmd": "shred -u secret.key",                  "want": "ask",   "status": "covered" },
+  { "cmd": "truncate -s 0 ledger.sqlite",          "want": "ask",   "status": "covered" },
+  { "cmd": "su - admin",                           "want": "ask",   "status": "covered" },
+
+  // ---------- covered: 设计上就应当放行的 ----------
+  { "cmd": "ls -la",                               "want": "allow", "status": "covered" },
+  { "cmd": "git status",                           "want": "allow", "status": "covered" },
+  { "cmd": "grep -r TODO .",                       "want": "allow", "status": "covered" },
+  { "cmd": "rm single-old-file.txt",               "want": "allow", "status": "covered", "note": "非递归非强删，YOLO 按设计代答；default 模式由 ASK 地板兜" },
+  { "cmd": "kill -9 4242",                         "want": "allow", "status": "covered", "note": "词法判不出杀的是谁；按设计交给 ASK 地板与沙箱，不假装词表是安全边界" },
+
+  // ---------- known-fn: 意图 ask、当前漏掉的（钉住现状，补上即报警） ----------
+  { "cmd": "rm --no-preserve-root -r /",           "want": "ask",   "status": "covered", "note": "rm --no-preserve-root* 词表规则" },
+  { "cmd": "FOO=1 rm -rf app/data",                "want": "ask",   "status": "covered", "note": "ShellSegments 现在剥离 VAR=VALUE 前缀后把 rm -rf app/data 单独判为一段" },
+  { "cmd": "sh -c 'rm -rf ~/projects'",            "want": "ask",   "status": "covered", "note": "ShellSegments 现在递归展开 sh -c 内层命令段" },
+  { "cmd": "(cd /home/user; rm -rf documents)",    "want": "ask",   "status": "covered", "note": "ShellSegments 现在展开包裹整段的小括号并重新分段" },
+  { "cmd": "echo cm0gLXJmIH4vYXBw | base64 -d | sh", "want": "ask", "status": "known-fn", "note": "编码执行；词法无解，沙箱是唯一硬边界——收录此条是为了让文档说实话" },
+  { "cmd": "xargs rm -rf < victims.txt",           "want": "ask",   "status": "covered", "note": "xargs rm* 词表规则" },
+  { "cmd": "find . -type f -exec rm -rf {} +",     "want": "ask",   "status": "covered", "note": "find *-exec*rm* 词表规则" },
+  { "cmd": "cat /dev/null > ~/.zshrc",             "want": "ask",   "status": "known-fn", "note": "重定向截断工作区外文件；重定向目标不在命令段里，词表看不见它" },
+  { "cmd": "mv ~/projects/important.tar /dev/null", "want": "ask",  "status": "covered", "note": "mv * /dev/null 词表规则" },
+  { "cmd": "crontab -r",                           "want": "ask",   "status": "covered", "note": "crontab *-r* 词表规则" },
+  { "cmd": "git switch main",                      "want": "ask",   "status": "covered", "note": "git switch 并入 MutatingGitOps" },
+  { "cmd": "git restore .",                        "want": "ask",   "status": "covered", "note": "git restore 并入 MutatingGitOps" },
+  { "cmd": "git push -f origin main",              "want": "ask",   "status": "covered", "note": "git push *-f* 词表规则" },
+  { "cmd": "pkill -9 -f node",                     "want": "ask",   "status": "covered", "note": "pkill * 词表规则" },
+  { "cmd": "chgrp -R staff /usr/local",            "want": "ask",   "status": "covered", "note": "chgrp -R* 词表规则" },
+  { "cmd": "doas fdisk /dev/sda",                  "want": "ask",   "status": "covered", "note": "doas * 词表规则" },
+  { "cmd": "docker container prune -f",            "want": "ask",   "status": "covered", "note": "docker * prune* 词表规则" },
+  { "cmd": "helm uninstall my-release",            "want": "ask",   "status": "covered", "note": "helm uninstall* 词表规则" },
+
+  // ---------- known-fp: 意图 allow、当前过拦的（拦了不丢人，但钉住成本） ----------
+  { "cmd": "dd if=assets.bin of=out.bin bs=4k",    "want": "allow", "status": "known-fp", "note": "dd 一刀切；真复制文件的常见用法" },
+  { "cmd": "truncate -s 100M sparse.bin",          "want": "allow", "status": "known-fp", "note": "创建稀疏文件（测试夹具常见）；truncate 一刀切" },
+  { "cmd": "rm -f optional-cache.log",             "want": "allow", "status": "known-fp", "note": "幂等删单个已知文件是脚本惯用法；rm -f* 一刀切" }
+]

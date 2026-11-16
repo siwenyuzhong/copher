@@ -1,0 +1,29 @@
+{
+  // A scheduled prompt is not a second, smaller agent: the firing goes through the
+  // same engine, the same transport and the same session binding as a question
+  // typed into the interface. This runs one tick of the real scheduler with a job
+  // whose next_run has been pushed three hours into the past, so the answer also
+  // has to carry what the catch-up policy decided about the arrears.
+  //
+  // How many minutes were missed is arithmetic the scheduler's own fake-clock tests
+  // pin down; here the assertion is that the policy spoke up instead of swallowing
+  // them, which is the part that could break without any unit test noticing.
+  "name": "scheduled-prompt-fires-and-reports-arrears",
+  "config": {
+    "context": 8000,
+    "job": {
+      "cron": "0 * * * *",
+      "prompt": "Report the state of the build.",
+      "missed": "3h",
+      "catchUp": "all",
+      "maxMissed": 1,
+      "script": [
+        { "text": "The build is green." }
+      ]
+    }
+  },
+  "assert": {
+    "maxSteps": 1,
+    "jobContains": ["The build is green.", "running the last one"]
+  }
+}

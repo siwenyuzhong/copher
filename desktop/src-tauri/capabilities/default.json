@@ -1,0 +1,41 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Grants the loopback page the desktop conveniences it asks for. The window loads http://127.0.0.1:<port>, not a tauri:// origin, so the permission list is keyed to that remote domain; everything else — the sidecar, the tray, the dialogs — is driven from Rust and never passes through this file. The origins are enumerated rather than wildcarded, and must be kept in step with PORT_RANGE in src/server.rs: a port the shell can pick that is not listed here is a page with no IPC, and a wildcard would grant this list to whichever local process happened to hold the port first. shell:default is only the open permission (the plugin's default set), which is what the page's external-link buttons use; nothing here lets the page ask for a process.",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:42090",
+      "http://127.0.0.1:42091",
+      "http://127.0.0.1:42092",
+      "http://127.0.0.1:42093",
+      "http://127.0.0.1:42094",
+      "http://127.0.0.1:42095",
+      "http://127.0.0.1:42096",
+      "http://127.0.0.1:42097",
+      "http://127.0.0.1:42098",
+      "http://127.0.0.1:42099",
+      "http://127.0.0.1:42100",
+      "http://127.0.0.1:42101",
+      "http://127.0.0.1:42102",
+      "http://127.0.0.1:42103",
+      "http://127.0.0.1:42104",
+      "http://127.0.0.1:42105",
+      "http://127.0.0.1:42106",
+      "http://127.0.0.1:42107",
+      "http://127.0.0.1:42108",
+      "http://127.0.0.1:42109"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "notification:default",
+    "shell:default",
+    "allow-choose-workspace",
+    "allow-set-window-fullscreen",
+    "allow-restart-app",
+    "allow-save-text-file"
+  ]
+}

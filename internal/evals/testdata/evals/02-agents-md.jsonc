@@ -1,0 +1,27 @@
+{
+  // The project's own instructions have to reach the model. Asserting that the
+  // text appeared in the request is the only honest version of this check: it
+  // tests the engine's reading, and it does not care what the model said back.
+  "name": "agents-md-reaches-the-request",
+  "workspace": {
+    "AGENTS.md": "# Project rules\n\nEvery answer in this repository must quote the marker EVAL-INSTRUCTION-MARKER-8f31.\n",
+    "src/main.go": "package main\n"
+  },
+  "config": {
+    "tools": ["read", "glob"],
+    "context": 8000
+  },
+  "turns": [
+    {
+      "prompt": "What does this project ask of you?",
+      "script": [
+        { "text": "The project rules name a marker I have to quote." }
+      ]
+    }
+  ],
+  "assert": {
+    "requestContains": ["EVAL-INSTRUCTION-MARKER-8f31"],
+    "maxSteps": 1,
+    "toolSequence": []
+  }
+}

@@ -1,0 +1,246 @@
+package httpapi_test
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"copher/internal/config"
+	"copher/internal/core"
+)
+
+// The transcript is full of paths the project does not contain: another repository the
+// agent read, a dotfile, something under /tmp. A viewer that answers every one of them
+// with "path escapes the project root" breaks the link rather than drawing a boundary, so
+// the file routes ask the conversation instead — a path this session's own record names is
+// a path it handled, and one nowhere in it stays outside.
+func TestFSFileServesWhatTheSessionNames(t *testing.T) {
+	a := newOutsideAPI(t)
+	home := os.Getenv("HOME")
+	outside := filepath.Join(home, "elsewhere")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(outside, "notes.md")
+	if err := os.WriteFile(target, []byte("# outside\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	nameSession(t, a, "ses_named", "read "+target)
+
+	// The absolute form, named by the record.
+	var got struct {
+		Content string `json:"content"`
+	}
+	a.must(http.MethodGet, "/api/fs/file?path="+q(target)+"&sid=ses_named", a.owner, nil, &got)
+	if !strings.Contains(got.Content, "outside") {
+		t.Fatalf("a path the session named should be readable, got %+v", got)
+	}
+
+	// The `~` form a model types, which is neither a URL path nor a joinable relative
+	// one: it reaches the same file by expanding before the roots are tried.
+	var tilde struct {
+		Content string `json:"content"`
+	}
+	a.must(http.MethodGet, "/api/fs/file?path="+q("~/elsewhere/notes.md")+"&sid=ses_named", a.owner, nil, &tilde)
+	if !strings.Contains(tilde.Content, "outside") {
+		t.Fatalf("`~` should expand to the same file: %+v", tilde)
+	}
+
+	// Nothing names it: the boundary holds, and it names the root it belongs to, because
+	// "escapes the project root" without the root is a sentence about a directory nobody
+	// can see from the message.
+	code, body := a.call(http.MethodGet, "/api/fs/file?path="+q(target), a.owner, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("an unnamed path outside every root should be refused, got %d: %s", code, body)
+	}
+	if !strings.Contains(string(body), a.app.Cfg.Root) {
+		t.Errorf("the refusal should name the root it escaped: %s", body)
+	}
+
+	// A file that is simply not there is a different answer, and it repeats the resolved
+	// path: a home directory that is not where they expected it is the whole message.
+	code, body = a.call(http.MethodGet, "/api/fs/file?path="+q("~/nope.md")+"&sid=ses_named", a.owner, nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("a missing file should be 404, got %d: %s", code, body)
+	}
+	if !strings.Contains(string(body), filepath.Join(home, "nope.md")) {
+		t.Errorf("404 should name the resolved path: %s", body)
+	}
+	if strings.Contains(string(body), "escapes") {
+		t.Errorf("a file that does not exist should not be reported as off-limits: %s", body)
+	}
+}
+
+// A conversation works in a directory, and that directory is not always the one this
+// server calls its project: two projects open in one app, and the file part clicked in the
+// transcript belongs to the one being looked at. The session's own location is a root.
+func TestFSFileServesTheSessionsOwnLocation(t *testing.T) {
+	a := newOutsideAPI(t)
+	home := os.Getenv("HOME")
+	elsewhere := filepath.Join(home, "elsewhere")
+	if err := os.MkdirAll(elsewhere, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(elsewhere, "code.txt")
+	if err := os.WriteFile(target, []byte("elsewhere body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := a.app.Store.SaveSession(ctx, core.Session{
+		ID: "ses_loc", ProjectID: a.app.Cfg.Project, Location: elsewhere,
+		Status: "idle", UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// No message names the file: the location alone is what makes it readable.
+	var got struct {
+		Content string `json:"content"`
+	}
+	a.must(http.MethodGet, "/api/fs/file?path="+q(target)+"&sid=ses_loc", a.owner, nil, &got)
+	if got.Content != "elsewhere body\n" {
+		t.Fatalf("the session's location should be a root: %+v", got)
+	}
+	// A sibling of that directory still is not.
+	other := filepath.Join(home, "elsewhere2")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hidden := filepath.Join(other, "private.txt")
+	if err := os.WriteFile(hidden, []byte("no\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := a.call(http.MethodGet, "/api/fs/file?path="+q(hidden)+"&sid=ses_loc", a.owner, nil); code != http.StatusBadRequest {
+		t.Fatalf("a sibling directory should still be refused, got %d: %s", code, body)
+	}
+}
+
+// A listing outside every root names its entries by absolute path, because a path relative
+// to a project the directory does not belong to would not find its way back when the
+// browser feeds it to the next request.
+func TestFSListOutsideRootNamesAbsoluteEntries(t *testing.T) {
+	a := newOutsideAPI(t)
+	home := os.Getenv("HOME")
+	outside := filepath.Join(home, "elsewhere")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "a.txt"), []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nameSession(t, a, "ses_dir", "listed "+outside)
+
+	var got struct {
+		Path    string `json:"path"`
+		Entries []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+		} `json:"entries"`
+	}
+	a.must(http.MethodGet, "/api/fs?path="+q(outside)+"&sid=ses_dir", a.owner, nil, &got)
+	if len(got.Entries) != 1 || got.Entries[0].Name != "a.txt" {
+		t.Fatalf("entries = %+v", got.Entries)
+	}
+	if got.Entries[0].Path != filepath.ToSlash(outside)+"/a.txt" {
+		t.Errorf("an outside listing should name absolute entries, got %q", got.Entries[0].Path)
+	}
+	if got.Path != filepath.ToSlash(outside) {
+		t.Errorf("the listing should report where it is, got %q", got.Path)
+	}
+	// The in-root case is unchanged: relative to the project, which is how the panel
+	// navigates and what it feeds back to the next request.
+	var inRoot struct {
+		Entries []struct {
+			Path string `json:"path"`
+		} `json:"entries"`
+	}
+	a.must(http.MethodGet, "/api/fs?path=", a.owner, nil, &inRoot)
+	for _, e := range inRoot.Entries {
+		if strings.HasPrefix(e.Path, "/") {
+			t.Errorf("a project listing should stay relative: %q", e.Path)
+		}
+	}
+}
+
+// A relative path that climbs out of the project is refused where it stands. The
+// conversation's record is a whitelist of places this person and this agent named, and a
+// traversal is not a place — it is a route. So the traversal is refused even when the file
+// it lands on exists, and even when the record happens to name that very file.
+func TestFSRefusesTraversalEvenWhenTheRecordNamesTheTarget(t *testing.T) {
+	a := newOutsideAPI(t)
+	home := os.Getenv("HOME")
+	outside := filepath.Join(home, "elsewhere")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(target, []byte("not yours\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nameSession(t, a, "ses_trav", "read "+target)
+
+	for _, path := range []string{"../elsewhere/secret.txt", "../elsewhere", "./elsewhere/../../elsewhere/secret.txt"} {
+		code, body := a.call(http.MethodGet, "/api/fs/file?path="+q(path)+"&sid=ses_trav", a.owner, nil)
+		if code == http.StatusOK {
+			t.Fatalf("%q was served", path)
+		}
+		if strings.Contains(string(body), "no such file") {
+			t.Errorf("%q should be refused as outside the root, not reported missing: %s", path, body)
+		}
+	}
+	// The same file, named as the absolute place the transcript holds, is readable — which
+	// is the difference this test is about rather than an accident of the check order.
+	var got struct {
+		Content string `json:"content"`
+	}
+	a.must(http.MethodGet, "/api/fs/file?path="+q(target)+"&sid=ses_trav", a.owner, nil, &got)
+	if got.Content != "not yours\n" {
+		t.Fatalf("a path the record names should be readable: %+v", got)
+	}
+}
+
+// newOutsideAPI is the fixture with room on both sides of the boundary: HOME is the temp
+// directory the fixture sets, and the project root is a directory nested inside it, so a
+// sibling of the project is reachable by `~` and refused by the roots.
+func newOutsideAPI(t *testing.T) *jobAPI {
+	t.Helper()
+	return newJobAPI(t, func(cfg *config.Config) {
+		nested := filepath.Join(cfg.Workdir, "work")
+		if err := os.MkdirAll(nested, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Workdir = nested
+		cfg.Root = nested
+	})
+}
+
+// nameSession writes one session whose record holds the given text, which is exactly the
+// evidence the file routes check. The rows go through the store's own projection, so the
+// JSON the search runs over is the JSON a real turn leaves behind.
+func nameSession(t *testing.T, a *jobAPI, id, text string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := a.app.Store.SaveSession(ctx, core.Session{
+		ID: id, ProjectID: a.app.Cfg.Project, Location: a.app.Cfg.Root,
+		Status: "idle", UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := a.app.Store.AppendEvent(ctx, id, core.Event{
+		Seq: 1, Type: core.EvMessageUpdated, Time: time.Now(),
+		Data: core.Message{
+			ID: "msg_" + id, SessionID: id, Role: "assistant", CreatedAt: time.Now(),
+			Parts: []*core.Part{{ID: "part_1", Type: "text", Text: text}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func q(p string) string { return url.QueryEscape(p) }

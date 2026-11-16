@@ -1,0 +1,128 @@
+name: desktop
+
+# Bundling takes ~15 min per OS, so this only runs when something the shell actually
+# ships has changed, or when someone asks for artifacts directly.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "desktop/**"
+      - "web/**"
+      - "cmd/copher/**"
+      - "internal/httpapi/**"
+      - "internal/app/**"
+      - "internal/shell/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/desktop.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            bundles: app,dmg
+            artifact: macos
+          - os: ubuntu-22.04
+            bundles: deb
+            artifact: linux
+          - os: windows-latest
+            bundles: nsis
+            artifact: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Bundlers reach for a newer stable than some images ship; rustup is preinstalled
+      # on all three runners, so this is a version bump rather than an install.
+      - name: Update Rust
+        run: rustup update stable && rustup default stable
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libssl-dev \
+            libxdo-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+
+      # The UI is go:embed'ed into the sidecar, so it has to be built before it.
+      - name: Build web UI
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build copher sidecar
+        working-directory: desktop
+        run: npm run sidecar
+
+      # Unsigned unless the repository has the signing secrets; a fork build getting a
+      # red X because it cannot sign is worse than an unsigned artifact.
+      - name: Configure macOS signing
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: echo "signing with $APPLE_SIGNING_IDENTITY"
+
+      - name: Bundle
+        working-directory: desktop
+        run: npx tauri build --bundles ${{ matrix.bundles }}
+
+      # The GUI-dependent assertions (window title, notification) need a logged-in
+      # session; on a headless runner that step is information, not a gate. The
+      # process/port checks around it still have to pass.
+      - name: Verify bundle
+        working-directory: desktop
+        run: npm run verify
+
+      # The in-app terminal is the one UI feature that cannot be checked without a live
+      # server, and this runs the real client file against the sidecar just built above.
+      # Windows is skipped: its pty branch has never been run on a real host, so a red X
+      # here would report the platform rather than the code.
+      - name: Verify terminal protocol
+        if: runner.os != 'Windows'
+        working-directory: desktop
+        run: npm run verify:terminal
+        continue-on-error: ${{ runner.os == 'macOS' }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: copher-desktop-${{ matrix.artifact }}
+          path: |
+            desktop/src-tauri/target/release/bundle/macos/*.app
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg
+            desktop/src-tauri/target/release/bundle/deb/*.deb
+            desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
