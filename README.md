@@ -11,6 +11,9 @@
 详细架构与取舍见 [`docs/agent-platform-design.md`](docs/agent-platform-design.md)。打包（二进制 / Web / 桌面，
 含每条命令的执行目录）见 [`docs/packaging.md`](docs/packaging.md)。
 
+## 官网
+https://www.copher.me/
+
 ---
 
 ## 目录
