@@ -23,6 +23,12 @@ func TestThemePalettesAndPlates(t *testing.T) {
 	if th, ok := themePalette("Monokai"); !ok || th.Info != "#66D9EF" {
 		t.Fatalf("monokai palette = %+v ok=%v, want the cyan info", th, ok)
 	}
+	// Beige is the web UI's 米色 paper: warm semantic inks, and a brand slot
+	// left empty like light so the wordmark/welcome/footer wear the paper's
+	// own warm-black terminal ink rather than the info blue.
+	if th, ok := themePalette(" BEIGE "); !ok || th.Accent != "" || th.Error != "#BF3B30" || th.Info != "#2F54A3" {
+		t.Fatalf("beige palette = %+v ok=%v, want the plain-ink brand, info blue and paper red", th, ok)
+	}
 	// The brand slot: dark canvases name their own foreground for it — light
 	// papers need nothing, the terminal's ink is already dark there.
 	if th, _ := themePalette("light"); th.Accent != "" {
@@ -42,6 +48,9 @@ func TestThemePalettesAndPlates(t *testing.T) {
 	// startup path only probes the terminal when no theme was named at all.
 	if dark, forced := themeForcedPlate("light"); !forced || dark {
 		t.Fatal("light does not force the pale slab")
+	}
+	if dark, forced := themeForcedPlate("beige"); !forced || dark {
+		t.Fatal("beige does not force the pale slab")
 	}
 	if dark, forced := themeForcedPlate("monokai"); !forced || !dark {
 		t.Fatal("monokai does not force the dark slab")
@@ -217,8 +226,8 @@ func TestThemePickerAndCommand(t *testing.T) {
 	// Bare /theme opens the picker, and it dots the theme actually worn.
 	m.picker = nil
 	m.runCommand("/theme")
-	if m.picker == nil || m.picker.kind != "theme" || len(m.picker.items) != 3 {
-		t.Fatalf("bare /theme did not open a three-row picker: %+v", m.picker)
+	if m.picker == nil || m.picker.kind != "theme" || len(m.picker.items) != 4 {
+		t.Fatalf("bare /theme did not open a four-row picker: %+v", m.picker)
 	}
 	if m.picker.items[m.picker.sel].value != "light" {
 		t.Fatalf("the picker highlights %q, not the worn light", m.picker.items[m.picker.sel].value)

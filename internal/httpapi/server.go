@@ -23,10 +23,13 @@ import (
 	"copher/internal/agent"
 	"copher/internal/blob"
 	"copher/internal/config"
+	"copher/internal/fonts"
 	"copher/internal/job"
 	"copher/internal/mcp"
 	"copher/internal/metrics"
+	"copher/internal/mobile"
 	"copher/internal/provider"
+	"copher/internal/push"
 	"copher/internal/sandbox"
 	"copher/internal/secret"
 	"copher/internal/session"
@@ -78,6 +81,14 @@ type Deps struct {
 	Metrics  *metrics.Metrics
 	Log      *slog.Logger
 	Started  time.Time
+	// Push is the FCM manager for device registration and permission push.
+	// Nil means push is disabled and the /api/devices routes answer 503.
+	Push *push.Manager
+	// Mobile is the cross-session SSE bridge the mobile client subscribes to.
+	// The phone keeps one long-lived connection to /api/mobile/events; the
+	// session layer broadcasts permission requests to it. Nil means the mobile
+	// bridge is not installed and the endpoint answers 503.
+	Mobile *mobile.Hub
 }
 
 // Server is the HTTP API.
@@ -132,12 +143,21 @@ func (s *Server) routes() {
 	// this is the one /api/ route the auth middleware is told to walk past. See csp.go.
 	m.HandleFunc("POST /api/csp-report", s.cspReport)
 	m.HandleFunc("GET /api/config", s.configInfo)
+	m.HandleFunc("GET /api/devices", s.listDevices)
+	m.HandleFunc("POST /api/devices", s.registerDevice)
+	m.HandleFunc("DELETE /api/devices/{id}", s.unregisterDevice)
+	// 跨会话的移动端实时通道。手机保持一条长连接，权限请求一产生就经此推送，
+	// 不依赖任何境外推送服务。token 走 query，因为浏览器的 EventSource 加不了 header。
+	m.HandleFunc("GET /api/mobile/events", s.mobileEvents)
 	m.HandleFunc("GET /api/models", s.models)
+	m.HandleFunc("GET /api/models/detail", s.modelDetail)
 	m.HandleFunc("POST /api/models", s.addModel)
+	m.HandleFunc("PATCH /api/models", s.updateModel)
 	m.HandleFunc("DELETE /api/models", s.deleteModel)
 	m.HandleFunc("GET /api/agents", s.agents)
 	m.HandleFunc("GET /api/tools", s.tools)
 	m.HandleFunc("GET /api/skills", s.skills)
+	m.HandleFunc("GET /api/fonts", s.fonts)
 	m.HandleFunc("GET /api/mcp", s.mcpInfo)
 	s.registerUI(m)
 
@@ -151,7 +171,9 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/sessions/{id}/move", s.moveSession)
 	m.HandleFunc("GET /api/sessions/{id}/inbox", s.inbox)
 	m.HandleFunc("DELETE /api/sessions/{id}/inbox/{promptID}", s.cancelInbox)
+	m.HandleFunc("GET /api/sessions/{id}/background", s.backgroundTasks)
 	m.HandleFunc("POST /api/sessions/{id}/interrupt", s.interrupt)
+	m.HandleFunc("POST /api/sessions/{id}/steer/force", s.forceSteer)
 	m.HandleFunc("POST /api/sessions/{id}/tools/{callID}/interrupt", s.interruptTool)
 	m.HandleFunc("POST /api/sessions/{id}/compact", s.compact)
 	m.HandleFunc("POST /api/sessions/{id}/undo", s.undo)
@@ -168,6 +190,7 @@ func (s *Server) routes() {
 	// 跨会话的"有人在等你回答"。浏览器只有一条事件流，看得见问题的只有当前这一条会话；
 	// 这一句让侧栏看见别处卡住的会话，而不是让它在没人答的沉默里自己断掉。
 	m.HandleFunc("GET /api/pending", s.pendingAll)
+	m.HandleFunc("GET /api/usage/today", s.usageToday)
 	m.HandleFunc("GET /api/sessions/{id}/events", s.events)
 	m.HandleFunc("GET /api/sessions/{id}/event", s.stream)
 	m.HandleFunc("POST /api/sessions/{id}/wait", s.wait)
@@ -195,10 +218,13 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/vcs/diff", s.vcsDiff)
 	m.HandleFunc("GET /api/vcs/log", s.vcsLog)
 	m.HandleFunc("POST /api/vcs/snapshot", s.vcsSnapshot)
+	m.HandleFunc("POST /api/vcs/push", s.vcsPush)
 
 	m.HandleFunc("GET /api/fs", s.fsList)
 	m.HandleFunc("GET /api/fs/file", s.fsFile)
 	m.HandleFunc("GET /api/fs/raw", s.fsRaw)
+	m.HandleFunc("GET /api/fs/resolve", s.fsResolve)
+	m.HandleFunc("POST /api/fs/reveal", s.fsReveal)
 
 	// A route that runs an arbitrary program is the one thing here the permission
 	// engine cannot stand in front of, so when the configuration does not ask for it
@@ -737,6 +763,9 @@ func (s *Server) root(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	// The version is how the desktop tells whether an upgrade took effect; a cached
+	// answer would keep it reporting the previous build.
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "ok",
 		"version": version.Version,
@@ -822,6 +851,54 @@ func (s *Server) configInfo(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+	if s.d.Push == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "push is not enabled",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": s.d.Push.List(r.Context())})
+}
+
+func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
+	if s.d.Push == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "push is not enabled",
+		})
+		return
+	}
+	var body struct {
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid body"})
+		return
+	}
+	if err := s.d.Push.Register(r.Context(), body.ID, body.Name, body.Token); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) unregisterDevice(w http.ResponseWriter, r *http.Request) {
+	if s.d.Push == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "push is not enabled",
+		})
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.d.Push.Unregister(r.Context(), id); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"models": s.d.Providers.VisibleModels()})
 }
@@ -860,4 +937,11 @@ func (s *Server) skills(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) mcpInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"servers": s.d.MCP.Servers()})
+}
+
+// fonts lists what the settings panel may offer as UI / code fonts. The list
+// is the machine running the sidecar, which is the same machine as the desktop
+// shell; names without a local font simply fall back in the browser.
+func (s *Server) fonts(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"fonts": fonts.Families()})
 }

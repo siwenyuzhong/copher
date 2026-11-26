@@ -348,3 +348,28 @@ func TestBackgroundStartRejectsBadOptions(t *testing.T) {
 		t.Fatalf("another conversation is another budget: %v", err)
 	}
 }
+
+func TestBackgroundWaitLifecycle(t *testing.T) {
+	m := NewBackgrounds()
+	t.Cleanup(func() { m.RemoveAll() })
+	b, err := m.StartWait(context.Background(), "s", 0.05, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.TaskKind != TaskWait || b.State() != BgRunning {
+		t.Fatalf("new wait = kind %q state %q", b.TaskKind, b.State())
+	}
+	if err := b.Wait(context.Background(), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Info().State; got != "finished" {
+		t.Fatalf("finished wait state = %q", got)
+	}
+	killed, err := m.StartWait(context.Background(), "s", 30, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.Kill(killed) || killed.Info().State != "killed" {
+		t.Fatalf("killed wait = %+v", killed.Info())
+	}
+}

@@ -120,6 +120,56 @@ func TestFSFileServesTheSessionsOwnLocation(t *testing.T) {
 	}
 }
 
+// A relative path in a transcript — `.copher/uploads/test.py` — belongs to the conversation
+// that wrote it, not to the directory this server was started in. A task created under
+// another category carries that path, and joining it to the serving project first names a
+// file in a workspace the conversation never touched (and one that usually is not there).
+func TestFSRelativePathResolvesInTheSessionsOwnLocation(t *testing.T) {
+	a := newOutsideAPI(t)
+	// The serving project has an upload of the same name; the transcript from the other
+	// workspace must not open it by accident.
+	projectCopy := filepath.Join(a.app.Cfg.Root, ".copher", "uploads", "test.py")
+	if err := os.MkdirAll(filepath.Dir(projectCopy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectCopy, []byte("project copy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sess := t.TempDir()
+	sessCopy := filepath.Join(sess, ".copher", "uploads", "test.py")
+	if err := os.MkdirAll(filepath.Dir(sessCopy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessCopy, []byte("session copy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.app.Store.SaveSession(context.Background(), core.Session{
+		ID: "ses_rel", ProjectID: a.app.Cfg.Project, Location: sess,
+		Status: "idle", UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		Content string `json:"content"`
+	}
+	a.must(http.MethodGet, "/api/fs/file?path="+q(".copher/uploads/test.py")+"&sid=ses_rel", a.owner, nil, &got)
+	if got.Content != "session copy\n" {
+		t.Fatalf("a relative path should resolve in the session's directory, got %q", got.Content)
+	}
+
+	// A file only that conversation has still opens: the serving project having no
+	// such file must not end the search at "no such file".
+	only := filepath.Join(sess, ".copher", "uploads", "only.py")
+	if err := os.WriteFile(only, []byte("only here\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.must(http.MethodGet, "/api/fs/file?path="+q(".copher/uploads/only.py")+"&sid=ses_rel", a.owner, nil, &got)
+	if got.Content != "only here\n" {
+		t.Fatalf("a file only the session has should open, got %q", got.Content)
+	}
+}
+
 // A listing outside every root names its entries by absolute path, because a path relative
 // to a project the directory does not belong to would not find its way back when the
 // browser feeds it to the next request.
@@ -201,6 +251,42 @@ func TestFSRefusesTraversalEvenWhenTheRecordNamesTheTarget(t *testing.T) {
 	a.must(http.MethodGet, "/api/fs/file?path="+q(target)+"&sid=ses_trav", a.owner, nil, &got)
 	if got.Content != "not yours\n" {
 		t.Fatalf("a path the record names should be readable: %+v", got)
+	}
+}
+
+// Reveal hands the path straight to the OS file manager, so the boundary has to hold
+// before anything is spawned: traversals and unnamed outside places are refused, and a
+// named-but-missing file is a 404 rather than a launch. Only refusal paths are exercised
+// here — a successful reveal would pop a real Finder window on the test machine.
+func TestFSRevealHoldsTheSameBoundary(t *testing.T) {
+	a := newOutsideAPI(t)
+	home := os.Getenv("HOME")
+	outside := filepath.Join(home, "elsewhere")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(target, []byte("not yours\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nameSession(t, a, "ses_rev", "read "+target)
+
+	for _, path := range []string{"../elsewhere/secret.txt", "../elsewhere", "./elsewhere/../../elsewhere/secret.txt"} {
+		code, body := a.call(http.MethodPost, "/api/fs/reveal?path="+q(path)+"&sid=ses_rev", a.owner, nil)
+		if code == http.StatusOK {
+			t.Fatalf("%q was revealed", path)
+		}
+		if strings.Contains(string(body), "no such file") {
+			t.Errorf("%q should be refused as outside the root, not reported missing: %s", path, body)
+		}
+	}
+	code, body := a.call(http.MethodPost, "/api/fs/reveal?path="+q(target), a.owner, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("an unnamed path outside every root should be refused, got %d: %s", code, body)
+	}
+	code, body = a.call(http.MethodPost, "/api/fs/reveal?path="+q("~/nope.md")+"&sid=ses_rev", a.owner, nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("a missing file should be 404, got %d: %s", code, body)
 	}
 }
 

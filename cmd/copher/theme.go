@@ -15,16 +15,16 @@ import (
 	"copher/internal/core"
 )
 
-// The desktop has always worn three colour themes — dark, light and monokai.
-// /theme wears the same names here. A picked palette lands on config.Theme,
-// because that is the one source applyTheme reads, and the name travels in a
-// state file beside the database: rewriting a hand-authored config.jsonc from
-// the TUI would drop its comments, the same bargain that keeps /model's last
-// choice in last_model.
+// The desktop has always worn the same colour themes as the web UI — dark,
+// light, monokai and beige. /theme wears the same names here. A picked palette
+// lands on config.Theme, because that is the one source applyTheme reads, and
+// the name travels in a state file beside the database: rewriting a
+// hand-authored config.jsonc from the TUI would drop its comments, the same
+// bargain that keeps /model's last choice in last_model.
 
 // themeNames is the palette list in the order /theme shows it.
 func themeNames() []string {
-	return []string{"dark", "light", "monokai"}
+	return []string{"dark", "light", "monokai", "beige"}
 }
 
 // themePalette maps a theme name onto the six overrides applyTheme reads.
@@ -68,18 +68,31 @@ func themePalette(name string) (config.Theme, bool) {
 			Error:  "#F92672",
 			Muted:  "#75715E",
 		}, true
+	case "beige":
+		// The web UI's 米色 paper (#e8e4d9), spelled out in the same inks:
+		// warm brown-black text and semantic colours deep enough to read on
+		// linen. The brand slot stays empty like plain light — the wordmark,
+		// the welcome line and the footer model wear the paper's own warm-black
+		// terminal ink, not the info blue, which is reserved for links/info.
+		return config.Theme{
+			Info:   "#2F54A3",
+			OK:     "#2F7D4E",
+			Warn:   "#96690E",
+			Error:  "#BF3B30",
+			Muted:  "#5B5546",
+		}, true
 	}
 	return config.Theme{}, false
 }
 
-// themeForcedPlate is the composer slab under a named theme: light wears the
-// pale grey board and dark and monokai the dark one, no matter what the host
-// terminal says — the plate belongs to the theme then. An unnamed theme
+// themeForcedPlate is the composer slab under a named theme: light and beige
+// wear the pale grey board, dark and monokai the dark one, no matter what the
+// host terminal says — the plate belongs to the theme then. An unnamed theme
 // reports forced=false and leaves the call to the terminal's background
 // probe, which is how the plate has always been settled.
 func themeForcedPlate(name string) (dark bool, forced bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "light":
+	case "light", "beige":
 		return false, true
 	case "dark", "monokai":
 		return true, true
@@ -117,6 +130,8 @@ func themeTerminalColors(name string) (fg, bg, cursor string, ok bool) {
 		return "#1F2328", "#FAFAF9", "#0E7490", true
 	case "monokai":
 		return "#F8F8F2", "#272822", "#F92672", true
+	case "beige":
+		return "#2A2620", "#E8E4D9", "#2F54A3", true
 	}
 	return "", "", "", false
 }
@@ -188,7 +203,7 @@ func (m *fullModel) setTheme(name string) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	th, ok := themePalette(name)
 	if !ok {
-		m.push(errStyle.Render("unknown theme: " + name + " — dark, light or monokai"))
+		m.push(errStyle.Render("unknown theme: " + name + " — dark, light, monokai or beige"))
 		return
 	}
 	m.app.Cfg.Theme = th
@@ -231,8 +246,8 @@ func (m *fullModel) setTheme(name string) {
 	m.note("主题已切换为 " + name)
 }
 
-// openThemePicker is /theme with nothing typed: the three rows, the worn one
-// marked the way the model picker marks its current.
+// openThemePicker is /theme with nothing typed: one row per theme, the worn
+// one marked the way the model picker marks its current.
 func (m *fullModel) openThemePicker() {
 	cur := currentThemeName()
 	var all []pickerItem

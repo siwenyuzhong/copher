@@ -10,7 +10,7 @@ import {
   Square,
   SquareTerminal,
 } from "lucide-react";
-import { btnGhost, cn, Pill } from "./ui";
+import { btnGhost, cn, Pill, Spin } from "./ui";
 import { TerminalHostBadge } from "./TerminalHostBadge";
 import { hostOf, iconFor, summarize, toolFilePath } from "@/lib/process";
 import { fmtDur, fmtWhen } from "@/lib/format";
@@ -185,7 +185,7 @@ export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: bo
           // 而静止的方向盘只会被读成一只坏掉的转圈。
           <Clock size={12} className="shrink-0 text-faint" />
         ) : active ? (
-          <Loader size={12} className="anim-spin shrink-0 text-accent" />
+          <Spin className="text-accent"><Loader size={12} /></Spin>
         ) : tool.state === "error" ? (
           <CircleAlert size={12} className="shrink-0 text-err" />
         ) : (
@@ -242,8 +242,9 @@ export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: bo
                       </div>
                     ))}
                     {feed.text ? (
-                      <pre className={cn("!m-0 mt-1 max-h-[160px] overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.5] text-faint", live && active && "stream-caret")}>
+                      <pre className="!m-0 mt-1 max-h-[160px] overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.5] text-faint">
                         {feed.text.slice(-1500)}
+                        {live && active ? <i className="stream-ring" aria-hidden="true" /> : null}
                       </pre>
                     ) : null}
                     {!feed.trail.length && !inflightList(feed).length && !feed.text ? (

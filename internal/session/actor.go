@@ -90,8 +90,13 @@ type Actor struct {
 	// steerWake is the running turn's ear for steering: closed by a wakeSteerLocked
 	// on every steer, replaced so the next waiter arms on the next event.
 	steerWake chan struct{}
-	closed    bool
-	lastUsed  time.Time
+	// steerForceNow is closed while a 「立即」 force is pending and replaced when
+	// the steers are taken (TakeSteers). Unlike steerWake it stays closed until
+	// consumed, so a watchdog arming after the request still sees the force.
+	steerForceNow    chan struct{}
+	steerForceClosed bool
+	closed           bool
+	lastUsed         time.Time
 	// observing is true while this actor watches a turn another process runs. It
 	// reconciles nothing and refuses mutations; see own.go.
 	observing bool
@@ -108,21 +113,22 @@ type Actor struct {
 func newActor(mgr *Manager, meta core.Session, messages []core.Message, seq uint64, approvals []core.Approval) *Actor {
 	ctx, cancel := context.WithCancel(mgr.baseCtx)
 	a := &Actor{
-		id:        meta.ID,
-		mgr:       mgr,
-		ctx:       ctx,
-		stop:      cancel,
-		done:      make(chan struct{}),
-		bus:       event.New(mgr.busSize),
-		meta:      meta,
-		seen:      map[string]struct{}{},
-		pending:   map[string]*pendingPermission{},
-		forms:     map[string]*pendingForm{},
-		mailbox:   make(chan command, 64),
-		stateCh:   make(chan struct{}),
-		steerWake: make(chan struct{}),
-		lastUsed:  time.Now(),
-		seq:       seq,
+		id:            meta.ID,
+		mgr:           mgr,
+		ctx:           ctx,
+		stop:          cancel,
+		done:          make(chan struct{}),
+		bus:           event.New(mgr.busSize),
+		meta:          meta,
+		seen:          map[string]struct{}{},
+		pending:       map[string]*pendingPermission{},
+		forms:         map[string]*pendingForm{},
+		mailbox:       make(chan command, 64),
+		stateCh:       make(chan struct{}),
+		steerWake:     make(chan struct{}),
+		steerForceNow: make(chan struct{}),
+		lastUsed:      time.Now(),
+		seq:           seq,
 	}
 	a.pol = buildPolicy(mgr.cfg, meta.Agent, meta.Mode, approvals)
 	for i := range messages {
@@ -279,6 +285,34 @@ func (a *Actor) wakeSteerLocked() {
 	}
 }
 
+// SteerForceNow implements core.SteerForcer: the channel is closed while a force
+// is pending and replaced when the steers are taken, so a watchdog that arms
+// after the request still sees it closed and adopts at once.
+func (a *Actor) SteerForceNow() <-chan struct{} {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.steerForceNow
+}
+
+// ForceSteer asks the running turn to adopt its waiting steers immediately,
+// cutting the step that is ignoring them rather than waiting out the force
+// window. It reports whether there was anything to force: no running turn or no
+// waiting steer means nothing to do, and the interface only offers the button
+// while a steer is pending. The cut itself rides the same watchdog as the timed
+// force, so the transcript says 「插话已强制采纳」, not 「已中断」.
+func (a *Actor) ForceSteer() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.run == nil || len(a.steers) == 0 {
+		return false
+	}
+	if !a.steerForceClosed {
+		close(a.steerForceNow)
+		a.steerForceClosed = true
+	}
+	return true
+}
+
 // TakeSteers removes the prompts handed to the running turn. The engine reads
 // them at a step boundary, which is what makes steering an interruption rather
 // than a queue.
@@ -287,6 +321,12 @@ func (a *Actor) TakeSteers() []core.Prompt {
 	defer a.mu.Unlock()
 	out := a.steers
 	a.steers = nil
+	// The force has been answered: reopen the channel so the next 「立即」 is a
+	// fresh request rather than a permanently closed one.
+	if a.steerForceClosed {
+		a.steerForceNow = make(chan struct{})
+		a.steerForceClosed = false
+	}
 	return out
 }
 
@@ -662,7 +702,43 @@ func (a *Actor) finishRun(err error) {
 		a.startRun(next)
 		return
 	}
+	// A turn that answered normally closes the steps it left in progress: the
+	// final answer is the work those steps described, so leaving them beside an
+	// idle session only draws a spinner for nobody. Cancelled, failed and
+	// step-limited turns keep their steps open — those are the cases the paused
+	// icon exists for.
+	if err == nil {
+		a.settleTasks()
+	}
 	a.stopOwnerHeartbeat()
+}
+
+// settleTasks closes the todo steps a normally finished turn left in progress.
+// It runs after the turn's messages are durably written, and every step it
+// changes is published so clients see the same list the store now holds.
+func (a *Actor) settleTasks() {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), 15*time.Second)
+	defer cancel()
+	tasks, err := a.mgr.store.ListTasks(ctx, a.id)
+	if err != nil {
+		return
+	}
+	settled := 0
+	for _, t := range tasks {
+		if t.Status != core.TaskDoing {
+			continue
+		}
+		t.Status = core.TaskDone
+		t.UpdatedAt = time.Now().UTC()
+		if err := a.mgr.store.SaveTask(ctx, t); err != nil {
+			continue
+		}
+		settled++
+		a.publish(core.EvTaskUpdated, map[string]any{"sessionID": a.id, "task": t}, true)
+	}
+	if settled > 0 && a.mgr.log != nil {
+		a.mgr.log.Info("settled tasks left in progress at turn end", "session", a.id, "tasks", settled)
+	}
 }
 
 // consumeQueued records that the queue handed this prompt to a run. It is the
@@ -1478,6 +1554,27 @@ func (a *Actor) askClient(ctx context.Context, req core.PermissionRequest, remem
 	a.pending[req.ID] = &pendingPermission{req: req, ch: ch}
 	a.mu.Unlock()
 	a.Save(core.EvPermissionRequested, req)
+	// Tell every registered mobile device about the pending approval. A nil
+	// push manager means push is disabled; a send failure is already
+	// logged inside the manager and never blocks the permission flow.
+	if pm := a.mgr.Push(); pm != nil {
+		pm.NotifyPermission(context.Background(), a.id, req.Title, req.Action, req.ID)
+	}
+	// Broadcast to every live mobile SSE connection — the self-built replacement
+	// for FCM, which a phone on a domestic carrier cannot reach. A nil hub means
+	// the mobile bridge is not installed; the broadcast is a no-op and never
+	// blocks the permission flow.
+	if hub := a.mgr.Mobile(); hub != nil {
+		hub.Broadcast(core.Event{
+			Type: core.EvPermissionRequested,
+			Data: map[string]any{
+				"sessionID": a.id,
+				"requestID": req.ID,
+				"title":     req.Title,
+				"action":    req.Action,
+			},
+		})
+	}
 	a.syncWaiting()
 	defer func() {
 		a.mu.Lock()

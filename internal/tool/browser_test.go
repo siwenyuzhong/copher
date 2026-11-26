@@ -93,20 +93,33 @@ func TestBrowserAuthorizeNamesWhatIsAboutToHappen(t *testing.T) {
 	}
 }
 
-func TestBrowserRefusesPrivateAddressesUnlessTold(t *testing.T) {
+func TestBrowserPrivateAddressPolicy(t *testing.T) {
 	b := Browser{}
-	private := []string{
+	// Loopback is the dev-server case visual verification exists for: open with the
+	// switch off, so a local preview never needs configuration to be checked.
+	loopback := []string{
 		"http://127.0.0.1:8080/",
+		"http://localhost:3000/",
+		"http://[::1]/",
+		"http://127.0.0.53/",
+	}
+	for _, u := range loopback {
+		if _, err := b.checkURL(u, false); err != nil {
+			t.Fatalf("%s refused with allowPrivate off: %v", u, err)
+		}
+		if _, err := b.checkURL(u, true); err != nil {
+			t.Fatalf("%s refused with allowPrivate on: %v", u, err)
+		}
+	}
+	private := []string{
 		"http://192.168.0.1/",
 		"http://10.0.0.5/",
 		"http://169.254.1.1/",
-		"http://[::1]/",
 	}
 	for _, u := range private {
 		if _, err := b.checkURL(u, false); err == nil {
 			t.Fatalf("%s was opened with allowPrivate off", u)
 		}
-		// The same address is exactly what checking one's own dev server needs.
 		if _, err := b.checkURL(u, true); err != nil {
 			t.Fatalf("%s refused with allowPrivate on: %v", u, err)
 		}

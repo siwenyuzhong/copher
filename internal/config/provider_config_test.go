@@ -176,7 +176,7 @@ func TestSaveProviderSealsTheKeyAndKeepsSiblings(t *testing.T) {
 	t.Setenv("COPHER_KEYCHAIN", "off")
 
 	plantGlobalConfig(t, twoModelConfig())
-	if _, err := SaveProvider(state, "demo", "https://demo.test/v1", "sk-secret", "gamma"); err != nil {
+	if _, err := SaveProvider(state, "demo", "https://demo.test/v1", "sk-secret", "gamma", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(mustGlobalConfigPath(t))
@@ -192,5 +192,126 @@ func TestSaveProviderSealsTheKeyAndKeepsSiblings(t *testing.T) {
 	}
 	if !strings.Contains(s, secret.Marker) {
 		t.Fatalf("the key is stored but not sealed:\n%s", s)
+	}
+}
+
+// The thinking level the panel and /connect write lands on the model entry and
+// comes back for the edit form: a tier turns the reasoning flag on, "off" drops
+// it, and clearing the level keeps whatever flag was there.
+// A model added from the panel can be told it sees pictures, and an edit that says
+// nothing about it leaves the flag where the file had it. The second half matters as
+// much as the first: a form that never learned the field must not blind a model.
+func TestSaveAndUpdateModelKeepTheVisionFlag(t *testing.T) {
+	home, state := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("COPHER_KEYCHAIN", "off")
+
+	yes := true
+	if _, err := SaveProvider(state, "xiaomi", "https://mimo.test/v1", "", "xiaomi/mimo-v2.6-pro", "", &yes); err != nil {
+		t.Fatal(err)
+	}
+	if m, found, _, _ := GlobalModelEntry("xiaomi", "xiaomi/mimo-v2.6-pro"); !found || !m.Vision {
+		t.Fatalf("a model saved as visual should prefill as visual: %+v", m)
+	}
+
+	// An id-only entry is answered from the published table rather than from the
+	// file's silence, so the form prefills what the model actually is.
+	if _, err := SaveProvider(state, "xiaomi", "", "", "mimo-v2.6-flash", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if m, _, _, _ := GlobalModelEntry("xiaomi", "mimo-v2.6-flash"); !m.Vision {
+		t.Fatal("a published multimodal model should prefill as visual even with nothing written")
+	}
+	if m, _, _, _ := GlobalModelEntry("xiaomi", "xiaomi/mimo-v2.6-pro"); !m.Vision {
+		t.Fatalf("the explicit flag survived a sibling add: %+v", m)
+	}
+
+	// An edit with no vision in the body keeps the flag...
+	if _, updated, err := UpdateModel("", "xiaomi", "xiaomi/mimo-v2.6-pro", "", "", "", "xiaomi/mimo-v2.6-pro", nil, nil); err != nil || !updated {
+		t.Fatalf("edit: updated=%v err=%v", updated, err)
+	}
+	if m, _, _, _ := GlobalModelEntry("xiaomi", "xiaomi/mimo-v2.6-pro"); !m.Vision {
+		t.Fatal("an edit that says nothing about vision blinded the model")
+	}
+	// ...and one that says false writes the operator's answer, read back from the
+	// file rather than through the published table that would keep saying yes.
+	no := false
+	if _, updated, err := UpdateModel("", "xiaomi", "xiaomi/mimo-v2.6-pro", "", "", "", "xiaomi/mimo-v2.6-pro", nil, &no); err != nil || !updated {
+		t.Fatalf("edit: updated=%v err=%v", updated, err)
+	}
+	entry, err := nested(readConfigFile(t, mustGlobalConfigPath(t)), "providers", "xiaomi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := entry["models"].([]any)[0].(map[string]any)
+	if written, ok := model["vision"].(bool); !ok || written {
+		t.Fatalf("an explicit false was not stored: %v", model["vision"])
+	}
+}
+
+func TestSaveProviderKeepsExistingConnectionAndFields(t *testing.T) {
+	home, state := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("COPHER_KEYCHAIN", "off")
+	plantGlobalConfig(t, map[string]any{
+		"providers": map[string]any{
+			"demo": map[string]any{
+				"type":    "openai-compatible",
+				"baseURL": "https://demo.test/v1",
+				"apiKey":  "sk-existing",
+				"headers": map[string]any{"X-Demo": "kept"},
+				"models":  []any{map[string]any{"id": "alpha"}},
+			},
+		},
+	})
+
+	if _, err := SaveProvider(state, "demo", "", "", "beta", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(mustGlobalConfigPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, want := range []string{`"baseURL": "https://demo.test/v1"`, `"apiKey": "sk-existing"`, `"X-Demo": "kept"`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("existing provider field %s was lost:\n%s", want, s)
+		}
+	}
+	if got := globalProviderModels(t, "demo"); got != "alpha,beta" {
+		t.Fatalf("models = %q, want alpha,beta", got)
+	}
+}
+
+func TestSaveProviderPinsThinkingLevelAndDetailReturnsIt(t *testing.T) {
+	home, state := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("COPHER_KEYCHAIN", "off")
+
+	if _, err := SaveProvider(state, "demo", "https://demo.test/v1", "", "alpha", "low", nil); err != nil {
+		t.Fatal(err)
+	}
+	m, found, _, err := GlobalModelEntry("demo", "alpha")
+	if err != nil || !found {
+		t.Fatalf("entry: found=%v err=%v", found, err)
+	}
+	if !m.Reasoning || m.ReasoningEffort != "low" {
+		t.Fatalf("stored tuning: %+v", m)
+	}
+
+	off := "off"
+	if _, updated, err := UpdateModel("", "demo", "alpha", "demo", "", "", "alpha", &off, nil); err != nil || !updated {
+		t.Fatalf("turn thinking off: updated=%v err=%v", updated, err)
+	}
+	if m, _, _, _ = GlobalModelEntry("demo", "alpha"); m.Reasoning || m.ReasoningEffort != "off" {
+		t.Fatalf("off left a thinking flag behind: %+v", m)
+	}
+
+	clear := ""
+	if _, updated, err := UpdateModel("", "demo", "alpha", "demo", "", "", "alpha", &clear, nil); err != nil || !updated {
+		t.Fatalf("clear level: updated=%v err=%v", updated, err)
+	}
+	if m, _, _, _ = GlobalModelEntry("demo", "alpha"); m.ReasoningEffort != "" {
+		t.Fatalf("cleared level still stored: %+v", m)
 	}
 }

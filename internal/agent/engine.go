@@ -76,6 +76,9 @@ type Engine struct {
 	// subagents holds the background children a turn starts, so their results can
 	// be waited for and read rather than only arriving as a notice.
 	subagents *tool.SubagentRuns
+	// mcp is the MCP resource surface injected at startup. nil means no MCP
+	// servers are configured, and the MCP tools report that.
+	mcp tool.MCPResources
 	// sandbox is the container manager model-written commands are run in. nil, or
 	// disabled, leaves every command on the host exactly as it always was.
 	sandbox *sandbox.Manager
@@ -139,6 +142,11 @@ func (e *Engine) SetJobs(j tool.JobStore) { e.jobs = j }
 // them, and systemPrompt reads the budgeted block from the same store.
 func (e *Engine) SetMemory(m tool.MemoryStore) { e.memory = m }
 
+// SetMCP wires the MCP resource surface behind the list_mcp_resources and
+// read_mcp_resource tools. nil means the tools report that no MCP servers are
+// connected.
+func (e *Engine) SetMCP(m tool.MCPResources) { e.mcp = m }
+
 // SetWorkflows wires the recipe store behind the workflow tool.
 func (e *Engine) SetWorkflows(w tool.WorkflowStore) { e.workflows = w }
 
@@ -152,6 +160,14 @@ func (e *Engine) SetTerminals(t *shell.Terminals) { e.terminals = t }
 // background command be read back and stopped instead of being a pid in a line of
 // text.
 func (e *Engine) SetBackgrounds(b *shell.Backgrounds) { e.backgrounds = b }
+
+// BackgroundTasks returns the detached commands and waits owned by one session.
+func (e *Engine) BackgroundTasks(scope string) []shell.BackgroundInfo {
+	if e.backgrounds == nil {
+		return nil
+	}
+	return e.backgrounds.Infos(scope)
+}
 
 // SetMetrics wires the counters behind /metrics.
 func (e *Engine) SetMetrics(m *metrics.Metrics) { e.met = m }
@@ -226,7 +242,6 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	}
 
 	summary := latestSummary(h.Messages())
-	system := e.systemPrompt(h, agentCfg, summary)
 
 	user := &core.Message{
 		ID:        id.New("msg"),
@@ -236,11 +251,35 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 		CreatedAt: time.Now().UTC(),
 	}
 	h.AppendMessage(user)
+	// Pictures the session's model cannot see are read by one that can, before the
+	// first request goes out with them stripped.
+	e.describeAttachedImages(ctx, h, model, attachments)
 	// An @id the person typed is a decision, not a hint: the body is loaded here
 	// rather than left for the model to notice. The synthetic message keeps the
 	// procedure out of the user's own text while still putting it in front of the
 	// model in this turn.
 	e.appendSkillMentions(ctx, h, promptText)
+
+	// The system prompt is built after the prompt is filed: the durable anchor
+	// decides what to carry by what is still verbatim, and the message that just
+	// arrived is part of that answer. Built before it, a session that moved on to
+	// a new task would anchor the previous, already folded one.
+	system := e.systemPrompt(h, agentCfg, summary)
+	// A fold can land mid-turn: an oversized request earns one (recoverStream),
+	// and the per-step check folds when tool results fill the window. The rolling
+	// summary and the durable task anchor exist only in the system prompt — the
+	// raw messages on either side of the compaction marker never carry them. A
+	// system prompt built before the fold would therefore leave the next request
+	// with neither, and the turn wakes up with no task at all. The verbatim
+	// start is the only thing a fold moves, so it is what refreshSystem watches.
+	anchorAt := verbatimStart(h.Messages())
+	refreshSystem := func() {
+		if start := verbatimStart(h.Messages()); start != anchorAt {
+			anchorAt = start
+			summary = latestSummary(h.Messages())
+			system = e.systemPrompt(h, agentCfg, summary)
+		}
+	}
 	h.Save(core.EvTurnStarted, map[string]any{
 		"sessionID": h.ID(), "agent": agentName, "model": model, "promptID": p.ID,
 	})
@@ -272,6 +311,7 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 		if model == "" {
 			model = e.cfg.Model
 		}
+		summary = latestSummary(h.Messages())
 		system = e.systemPrompt(h, agentCfg, summary)
 		allowed = e.toolsFor(agentCfg, h)
 		toolMap = make(map[string]tool.Tool, len(allowed))
@@ -312,6 +352,12 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// of ending on an error the person has to retry by hand.
 	empties := 0
 	const maxEmptyRetry = 2
+	// A stream that degenerates into repeating one sentence is cut mid-flight by
+	// consume (see loopwatch.go). The correction gets the same small budget as an
+	// empty reply: two re-asks, then the turn is withdrawn to its deliverables
+	// instead of burning the whole output cap on the same loop again.
+	loopBreaks := 0
+	const maxLoopBreaks = 2
 	// A tool call that fails is information; the same call failing the same way
 	// again is a habit. Failures are counted by signature — the tool plus its
 	// first error line — and the two thresholds below say what a habit costs:
@@ -496,12 +542,23 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 		return fmt.Errorf("turn stopped after its %s limit (limits.turnTimeout) — the work was cut short, not out of context; raise limits.turnTimeout, narrow the ask, or let a long command run in the background: %w",
 			turnBudget, err)
 	}
+	// stoppedByTheUser is the other door out: the session pressed stop. What lands
+	// in the transcript then must not be Go's "context canceled" — that line is
+	// library machinery talking to a person who asked for the stop and is owed the
+	// confirmation, not the cause chain. The wrapper keeps context.Canceled in the
+	// chain, so every errors.Is check downstream still reads this as a cancellation.
+	stoppedByTheUser := func(err error) error {
+		if err == nil || !errors.Is(err, context.Canceled) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", errUserStopped, err)
+	}
 	// turn 是这一回合的步循环。名字避开 steps 那个计数器：标签和变量重名读起来会绕。
 	// 两处被内容审核拦下的收尾都从这里 break 出去，好让 EvTurnFinished 照常发。
 turn:
 	for ; maxSteps <= 0 || steps < maxSteps; steps++ {
 		if err := ctx.Err(); err != nil {
-			return stoppedByTheClock(err)
+			return stoppedByTheUser(stoppedByTheClock(err))
 		}
 		// A configured step ceiling is a promise the runtime keeps: on the
 		// second-to-last step it concludes whether or not the turn looked stuck, the
@@ -518,6 +575,7 @@ turn:
 		}
 		// Tool results land between steps, so the window can fill up mid-turn.
 		e.compactNow(ctx, h, model, system, "", 0, &compactedAt)
+		refreshSystem()
 		// A steer that arrived during the previous step — while its tools ran, or
 		// while the reviewer was sent back through the work — belongs to this turn,
 		// and this is the last moment the request can still hear it. Without the
@@ -582,17 +640,20 @@ turn:
 			remedied, advisory := e.recoverStream(ctx, h, model, err, &sizeFolds, &rateWaits)
 			if !remedied {
 				if advisory != nil {
-					return fmt.Errorf("model %s: %w", model, advisory)
+					return stoppedByTheUser(fmt.Errorf("model %s: %w", model, advisory))
 				}
 				// A provider that was still waiting for the first token when the
 				// deadline passed reports the cancellation as its own failure, so this
 				// is one of the paths the comment above means: relabel it, or the turn
 				// ends with a vendor error that reads like an out-of-context problem.
-				return stoppedByTheClock(fmt.Errorf("model %s: %w", model, err))
+				return stoppedByTheUser(stoppedByTheClock(fmt.Errorf("model %s: %w", model, err)))
 			}
 			// A summary replaced the prefix this request was built from, so the
-			// retry has to assemble the prompt again. A rate-limit wait rebuilds
-			// the identical request, which is harmless and keeps one code path.
+			// retry has to assemble the prompt again — system prompt included, or
+			// the fold's summary and task anchor would never reach this turn. A
+			// rate-limit wait rebuilds the identical request, which is harmless and
+			// keeps one code path.
+			refreshSystem()
 			msgs = h.Messages()
 			req = e.buildRequest(agentCfg, system, model, msgs, sendTools(), limit, outCap)
 		}
@@ -621,6 +682,61 @@ turn:
 			}
 			moderate(asst, calls, reason)
 			break turn
+		}
+		// 思考或正文退化成同一句话的几十遍复读：流已被 consume 掐断，这里留着已经
+		// 流出的部分，注入一句纠偏再问一次。不纠偏的话，这一回合会把输出上限烧完、
+		// 续写、再复读，步数和续写预算全耗在原地。
+		if errors.Is(cerr, errRepetition) && ctx.Err() == nil {
+			if usage == nil {
+				usage = &provider.Usage{Input: e.estimateRequest(system, req), Output: outLen/4 + 1}
+			}
+			used := e.account(h, model, usage, usage.Occupancy())
+			asst.Usage = &used
+			asst.CompletedAt = time.Now().UTC()
+			for _, p := range asst.Parts {
+				if p != nil && p.Tool == nil && p.State == core.StateStreaming {
+					p.State = core.StateDone
+				}
+			}
+			h.UpdateMessage(asst)
+			if wrap == 0 && room(1) && loopBreaks < maxLoopBreaks {
+				loopBreaks++
+				h.AppendMessage(&core.Message{
+					ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
+					Agent: agentName, Model: model,
+					Parts: []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone,
+						Text: "[系统] 检测到上一条输出陷入重复循环（同一句话被反复输出），已中断生成。不要再重复已经说过的计划或步骤，直接行动：下一步该调用什么工具就立刻调用，该给结论就现在给出。"}},
+					CreatedAt: time.Now().UTC(),
+				})
+				h.Emit(core.EvNotice, map[string]any{
+					"level":   "warn",
+					"message": fmt.Sprintf("输出陷入重复循环，已中断并纠偏 %d/%d", loopBreaks, maxLoopBreaks),
+				})
+				continue
+			}
+			if wrap == 0 {
+				conclude("输出反复陷入重复循环。")
+				continue
+			}
+			asst.Parts = append(asst.Parts, &core.Part{ID: newPartID(), Type: core.PartText, State: core.StateDone,
+				Text: "（输出陷入重复循环，已在此收尾。）"})
+			h.UpdateMessage(asst)
+			break turn
+		}
+		// Some gateways cut the stream inside a tool call's arguments and report it
+		// as a provider error instead of an output-cap finish ("tool call stream
+		// ended before </tool_call>"). What remains is the same artifact a length
+		// cut leaves — a half-written invocation — so route it into the truncation
+		// machinery below: drop the unfinished call, widen the window, resume with
+		// a nudge. Killing the turn on the vendor string is what left the user with
+		// a dead session and a file the half call never wrote.
+		if cerr != nil && cutToolStream(cerr) && ctx.Err() == nil && !steerWasForced(askCtx, ctx) {
+			h.Emit(core.EvNotice, map[string]any{
+				"level":   "warn",
+				"message": fmt.Sprintf("工具调用流被网关中断（%s），按输出截断丢弃未完成的调用并续写", cerr.Error()),
+			})
+			truncated = true
+			cerr = nil
 		}
 		// A gateway can accept the request and then refuse inside the stream. When
 		// nothing had streamed yet, the step is re-asked exactly as a refused
@@ -700,7 +816,7 @@ turn:
 		// The clock naming happens before the message is filed, so the transcript
 		// reads the same reason the person does instead of a bare cancellation in
 		// one place and an explanation in the other.
-		cerr = stoppedByTheClock(cerr)
+		cerr = stoppedByTheUser(stoppedByTheClock(cerr))
 		if cerr != nil {
 			asst.Error = cerr.Error()
 		}
@@ -888,7 +1004,7 @@ turn:
 
 		ran, err := e.runTools(ctx, h, asst, calls, toolMap, ub)
 		if err != nil {
-			return err
+			return stoppedByTheUser(stoppedByTheClock(err))
 		}
 		h.UpdateMessage(asst)
 		// A picture a tool took cannot ride in a tool answer, which is text only: it
@@ -898,6 +1014,7 @@ turn:
 		// half-written answer, not for a whole turn of them.
 		truncs = 0
 		empties = 0
+		loopBreaks = 0
 		callsRun += len(calls)
 		callsAsked += len(calls)
 		// Evidence accumulates across the whole turn: a test run in step three is
@@ -1130,6 +1247,35 @@ func looksOversized(status int, body string) bool {
 	return false
 }
 
+// cutToolStream reads a stream error and says whether the gateway died inside a
+// tool call rather than refusing the request: the call's arguments are then a
+// fragment, which is a truncation to resume from, not a fatal provider fault.
+// Vendors word it differently, so match the subject and the cut separately
+// instead of one fixed string.
+func cutToolStream(err error) bool {
+	if err == nil {
+		return false
+	}
+	body := strings.ToLower(err.Error())
+	if strings.Contains(body, "tool call stream ended") {
+		return true
+	}
+	subject := strings.Contains(body, "tool call") || strings.Contains(body, "tool_call") ||
+		strings.Contains(body, "工具调用")
+	if !subject {
+		return false
+	}
+	for _, s := range []string{
+		"truncat", "incomplete", "unterminated", "cut off", "ended before",
+		"stream ended", "截断", "中断", "不完整",
+	} {
+		if strings.Contains(body, s) {
+			return true
+		}
+	}
+	return false
+}
+
 // refusedOutputCap reads a refused request and says whether the refusal was
 // about the output window rather than the prompt: the remedy is to lower
 // max_tokens back, not to fold the history. Gateways name the field after
@@ -1190,6 +1336,7 @@ func (e *Engine) injectSteers(ctx context.Context, h core.Host, agentName, model
 			CreatedAt: time.Now().UTC(),
 		}
 		h.AppendMessage(msg)
+		e.describeAttachedImages(ctx, h, model, attachments)
 		// A steer is the same kind of decision as a prompt: an @id in it names a
 		// procedure for this turn, and the composer offers the list mid-turn too.
 		e.appendSkillMentions(ctx, h, text)
@@ -1314,14 +1461,14 @@ func (e *Engine) compact(ctx context.Context, h core.Host, model string) (bool, 
 	// The same durable anchors the live turn reads are handed to the summarizer as
 	// ground truth. A fold that only sees the prose transcript is exactly how the
 	// objective and the todo plan get paraphrased away over successive compactions.
-	anchors := e.taskAnchors(h, true)
+	anchors := e.taskAnchors(h, true, true)
 	req := provider.Request{
 		System: system,
 		Messages: []provider.Message{{
 			Role: "user",
 			Text: "Summarize this conversation transcript so another agent can continue the work. " +
 				"Use exactly the heading structure your instructions require, in the user's language. " +
-				"The <task_objective> and <task_plan> anchors below are durable state: carry them into OBJECTIVE and PLAN & STATUS verbatim, even where the transcript's prose disagrees. " +
+				"The <task_objective>, <session_goal> and <task_plan> anchors below are durable state: carry the objective and the goal into OBJECTIVE and the plan into PLAN & STATUS verbatim, even where the transcript's prose disagrees. " +
 				"Be specific about files, commands, outcomes and remaining tasks.\n\n" +
 				anchors + "\n\n<transcript>\n" +
 				transcript + "\n</transcript>",
@@ -1341,6 +1488,26 @@ func (e *Engine) compact(ctx context.Context, h core.Host, model string) (bool, 
 	}
 	defer st.Close()
 
+	// A fold can hold the turn for half a minute with nothing on screen but a
+	// spinner. The summary's own growth is the only honest progress there is —
+	// the total is unknown until the model stops — so the client is told how
+	// much has arrived and how long it has waited, throttled to a readable rate.
+	foldStart := time.Now()
+	lastProgress := time.Time{}
+	emitProgress := func(b, reasoning *strings.Builder) {
+		if time.Since(lastProgress) < 400*time.Millisecond {
+			return
+		}
+		lastProgress = time.Now()
+		h.Emit(core.EvCompactionProgress, map[string]any{
+			"sessionID":     h.ID(),
+			"messages":      len(src),
+			"summaryChars":  b.Len() + reasoning.Len(),
+			"summaryTokens": provider.EstimateTokens(b.String() + reasoning.String()),
+			"elapsedMS":     time.Since(foldStart).Milliseconds(),
+		})
+	}
+
 	var b, reasoning strings.Builder
 	var usage *provider.Usage
 	for {
@@ -1354,11 +1521,13 @@ func (e *Engine) compact(ctx context.Context, h core.Host, model string) (bool, 
 		switch d.Kind {
 		case provider.DeltaText:
 			b.WriteString(d.Text)
+			emitProgress(&b, &reasoning)
 		case provider.DeltaReasoning:
 			// Some providers ignore the off switch and put everything on the
 			// thinking channel. A thought is a poor summary but a better one than
 			// losing the whole older half of the conversation to "no summary".
 			reasoning.WriteString(d.Text)
+			emitProgress(&b, &reasoning)
 		case provider.DeltaUsage:
 			if d.Usage != nil {
 				usage = d.Usage
@@ -1390,6 +1559,23 @@ done:
 		CreatedAt: time.Now().UTC(), CompletedAt: time.Now().UTC(),
 	}
 	h.AppendMessage(msg)
+	// A mid-turn fold can cover the whole transcript: everything after the
+	// previous fold marker is assistant text and tool results, so no turn start
+	// survives the cut. The next request would then carry the system prompt and
+	// nothing else — providers that refuse an empty conversation kill a turn the
+	// fold just rescued, and a model reading no messages has no cue that the
+	// summary and the task anchor are now its memory. One synthetic line keeps
+	// both doors open.
+	if cut >= len(msgs) {
+		h.AppendMessage(&core.Message{
+			ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
+			Agent: h.Meta().Agent, Model: model,
+			Parts: []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone,
+				Text: "[系统] 上下文压缩已完成：较早的对话只保留在 <conversation_summary> 中，本轮没有逐字保留的历史消息。" +
+					"当前任务、目标与待办计划以 <task_anchor> 为准，继续执行其中的下一步；不要向用户重新索要任务。"}},
+			CreatedAt: time.Now().UTC(),
+		})
+	}
 	// Decisions outlive the summary that carried them: persist this fold's
 	// DECISIONS section to the workdir's log so the rationale survives the next
 	// fold too. Best-effort — a write failure must not undo a successful summary.

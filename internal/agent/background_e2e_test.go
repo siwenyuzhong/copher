@@ -65,6 +65,51 @@ func TestPlanModeDeniesBackgroundTool(t *testing.T) {
 	}
 }
 
+func TestBackgroundSleepOutlivesItsTurn(t *testing.T) {
+	h := newHarness(t)
+	backgrounds := shell.NewBackgrounds()
+	h.eng.SetBackgrounds(backgrounds)
+	t.Cleanup(func() { backgrounds.RemoveAll() })
+	ctx := context.Background()
+	meta, err := h.mgr.Create(ctx, session.CreateInput{Title: "bg sleep", Location: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := h.mgr.Get(ctx, meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Prompt(ctx, core.Prompt{Text: `[[tool]] sleep {"seconds":60}`}); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := a.WaitIdle(wctx); err != nil {
+		t.Fatalf("the long wait kept the turn busy: %v", err)
+	}
+	list := backgrounds.List(meta.ID)
+	if len(list) != 1 || list[0].State() != shell.BgRunning {
+		t.Fatalf("background waits = %+v", list)
+	}
+	if err := a.Prompt(ctx, core.Prompt{Text: `[[tool]] background {"op":"read","id":"` + list[0].ID + `"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.WaitIdle(wctx); err != nil {
+		t.Fatal(err)
+	}
+	var output string
+	for _, m := range a.Messages() {
+		for _, part := range m.Parts {
+			if part.Tool != nil && part.Tool.Name == "background" {
+				output = part.Tool.Output
+			}
+		}
+	}
+	if !strings.Contains(output, "Still running") {
+		t.Fatalf("the next turn could not inspect the wait: %q", output)
+	}
+}
+
 // A detached command outlives the turn that started it, and the conversation that
 // owns it is what keeps it reachable: ending a turn must not stop it, and dropping
 // the conversation must.

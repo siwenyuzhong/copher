@@ -227,7 +227,13 @@ func tui(args []string) error {
 				continue
 			}
 			for i, m := range models {
-				fmt.Printf("%d. %s (%s) ctx:%d out:%d\n", i+1, m.Ref, m.Name, m.Context, m.Output)
+				line := fmt.Sprintf("%d. %s (%s) ctx:%d out:%d", i+1, m.Ref, m.Name, m.Context, m.Output)
+				if m.ReasoningEffort != "" {
+					line += " thinking:" + m.ReasoningEffort
+				} else if m.Reasoning {
+					line += " thinking"
+				}
+				fmt.Println(line)
 			}
 			fmt.Println("\nTip: use /model <ref> to switch. Add providers with /connect")
 			continue

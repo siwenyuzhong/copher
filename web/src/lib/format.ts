@@ -13,6 +13,15 @@ export function fmtCost(n: number | undefined | null): string {
   return "$" + v.toFixed(0);
 }
 
+// 压缩进度：摘要的总长在模型停笔前是未知数，拿已生成的 token 数对一条渐近曲线
+// （典型摘要 ~900 tokens 到 63%）换算成百分比，封顶 96 —— 剩下的 4% 留给
+// compaction.completed 那一刻收口。一个 token 都没收到时返回 null，界面画
+// 不定态扫动而不是一个假的 0%。
+export function compactionPct(received?: number): number | null {
+  if (!received) return null;
+  return Math.min(96, Math.round(100 * (1 - Math.exp(-received / 900))));
+}
+
 export function fmtBytes(n: number): string {
   if (n < 1024) return n + " B";
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";

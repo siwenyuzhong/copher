@@ -258,7 +258,8 @@ func TestGrepBackendsAgree(t *testing.T) {
 		if walk.Output != rg.Output {
 			t.Fatalf("query %v disagrees:\nwalker:\n%s\nripgrep:\n%s", query, walk.Output, rg.Output)
 		}
-		if !strings.Contains(walk.Output, "needle") && !strings.Contains(walk.Output, "No matches") {
+		pattern, _ := query["pattern"].(string)
+		if !strings.Contains(strings.ToLower(walk.Output), strings.ToLower(pattern)) && !strings.Contains(walk.Output, "No matches") {
 			t.Fatalf("query %v found nothing: %q", query, walk.Output)
 		}
 	}

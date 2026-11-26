@@ -8,9 +8,7 @@ import (
 
 	"copher/internal/config"
 	"copher/internal/core"
-)
-
-// The summarizer must be handed the same durable anchors the live turn reads, and
+) // The summarizer must be handed the same durable anchors the live turn reads, and
 // asked for a fixed structure. Without them a fold only sees prose, and successive
 // compactions paraphrase the objective and the todo plan away — the session then
 // wakes up asking the user to restate a task it was already given.
@@ -85,5 +83,68 @@ folded:
 		if !strings.Contains(text, want) {
 			t.Errorf("summarizer request missing durable anchor %q", want)
 		}
+	}
+}
+
+// The anchor must follow the task the user is on now. A session that finished
+// one job and started another used to wake up after a fold holding the finished
+// one as its objective — the model replayed work nobody asked for. The newest
+// request is the objective; the first one stays, labelled as the session goal.
+func TestTurnStartAnchorFollowsTheNewestTask(t *testing.T) {
+	h, p := oversizeHarness(t,
+		scriptTurn{text: "旧任务完成"},
+		scriptTurn{text: "补充收到"},
+		scriptTurn{text: "新任务收到"},
+	)
+	h.cfg.Compaction.Auto = false
+	h.cfg.Compaction.Keep = 8
+	a := limitedSession(t, h)
+	const oldTask = "旧任务：逆向一个 APK"
+	for _, prompt := range []string{oldTask, "再补一句说明"} {
+		if fail, _ := limitedPrompt(t, a, prompt); fail != "" {
+			t.Fatalf("seeding turn failed: %s", fail)
+		}
+	}
+	sub, _, ok := a.Subscribe(a.BusLast())
+	if !ok {
+		t.Fatal("subscribe")
+	}
+	defer a.Unsubscribe(sub)
+	if err := a.Compact(context.Background()); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	timeout := time.After(15 * time.Second)
+waitFold:
+	for {
+		select {
+		case ev, open := <-sub.C:
+			if !open {
+				t.Fatal("subscription closed before the fold completed")
+			}
+			if ev.Type == core.EvCompactionCompleted {
+				break waitFold
+			}
+		case <-timeout:
+			t.Fatal("no compaction.completed")
+		}
+	}
+
+	const newTask = "新任务：检查这个 lnk"
+	if fail, _ := limitedPrompt(t, a, newTask); fail != "" {
+		t.Fatalf("the turn after the fold failed: %s", fail)
+	}
+	last := p.lastRequest()
+	if !strings.Contains(last.System, "<session_goal>") || !strings.Contains(last.System, oldTask) {
+		t.Fatalf("the session goal was not carried as the backdrop:\n%s", last.System)
+	}
+	if strings.Contains(last.System, "<task_objective>") {
+		t.Fatalf("the new request is still verbatim, so it must not be re-anchored:\n%s", last.System)
+	}
+	var raw []string
+	for _, m := range last.Messages {
+		raw = append(raw, m.Text)
+	}
+	if !strings.Contains(strings.Join(raw, "\n"), newTask) {
+		t.Fatalf("the new request is not in the raw conversation: %v", raw)
 	}
 }

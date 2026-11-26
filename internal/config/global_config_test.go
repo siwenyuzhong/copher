@@ -29,7 +29,7 @@ func TestTwoProvidersSavedAtOnceBothSurvive(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			pid := fmt.Sprintf("p%d", i)
-			_, errs[i] = SaveProvider("", pid, "https://"+pid+".test/v1", "", "m1")
+			_, errs[i] = SaveProvider("", pid, "https://"+pid+".test/v1", "", "m1", "", nil)
 		}(i)
 	}
 	wg.Wait()
@@ -93,7 +93,7 @@ func TestAHostAndAProviderSavedAtOnceBothSurvive(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, providerErr = SaveProvider("", "late", "https://late.test/v1", "", "m1")
+		_, providerErr = SaveProvider("", "late", "https://late.test/v1", "", "m1", "", nil)
 	}()
 	go func() {
 		defer wg.Done()
@@ -160,7 +160,7 @@ func TestAWritingToAMalformedProvidersKeyRefuses(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	plantGlobalConfig(t, map[string]any{"providers": []any{"not", "an", "object"}})
 
-	if _, err := SaveProvider("", "demo", "https://demo.test/v1", "", "alpha"); err == nil {
+	if _, err := SaveProvider("", "demo", "https://demo.test/v1", "", "alpha", "", nil); err == nil {
 		t.Fatal("a providers key that is not an object was replaced without a word")
 	}
 	if _, removed, err := RemoveModel("demo", "alpha"); err == nil {

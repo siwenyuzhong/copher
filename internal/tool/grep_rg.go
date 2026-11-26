@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -37,6 +38,27 @@ type rgEvent struct {
 			Text string `json:"text"`
 		} `json:"lines"`
 	} `json:"data"`
+}
+
+// rgHit is one match kept back until the scan ends, because rg's parallel walk
+// emits records in completion order rather than in the walker's directory order.
+type rgHit struct {
+	path string
+	line int64
+	text string
+}
+
+// cmpWalkPath orders two relative paths the way filepath.WalkDir visits them:
+// name by name within each directory, descending into a directory at its place
+// in that order — which a plain string compare gets wrong ("b.txt" vs "b/x.go").
+func cmpWalkPath(a, b string) int {
+	as, bs := strings.Split(a, "/"), strings.Split(b, "/")
+	for i := 0; i < len(as) && i < len(bs); i++ {
+		if as[i] != bs[i] {
+			return strings.Compare(as[i], bs[i])
+		}
+	}
+	return len(as) - len(bs)
 }
 
 // grepRipgrep searches with ripgrep when it is installed. The second result says
@@ -86,7 +108,7 @@ func grepRipgrep(ctx context.Context, env *Env, a grepInput, base string) (Resul
 		return Result{}, false, nil
 	}
 
-	var b strings.Builder
+	var hits []rgHit
 	matches, files := 0, 0
 	limited := false
 	sc := bufio.NewScanner(stdout)
@@ -109,7 +131,7 @@ func grepRipgrep(ctx context.Context, env *Env, a grepInput, base string) (Resul
 			if ev.Data.LineNumber != nil {
 				line = *ev.Data.LineNumber
 			}
-			fmt.Fprintf(&b, "%s:%d: %s\n", relPath(env, ev.Data.Path.Text), line, strings.TrimSpace(text))
+			hits = append(hits, rgHit{path: relPath(env, ev.Data.Path.Text), line: line, text: strings.TrimSpace(text)})
 			if matches >= a.Limit {
 				limited = true
 				cancel()
@@ -140,6 +162,19 @@ func grepRipgrep(ctx context.Context, env *Env, a grepInput, base string) (Resul
 	}
 	if matches == 0 {
 		return Result{Output: fmt.Sprintf("No matches (searched %d files).", files)}, true, nil
+	}
+	// rg walks directories in parallel, so its record order is whatever finished
+	// first; the walker answers in WalkDir order. Sort by path component and line
+	// so the two backends give the same answer to the same question.
+	sort.Slice(hits, func(i, j int) bool {
+		if c := cmpWalkPath(hits[i].path, hits[j].path); c != 0 {
+			return c < 0
+		}
+		return hits[i].line < hits[j].line
+	})
+	var b strings.Builder
+	for _, h := range hits {
+		fmt.Fprintf(&b, "%s:%d: %s\n", h.path, h.line, h.text)
 	}
 	out := b.String()
 	if limited {

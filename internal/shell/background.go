@@ -21,6 +21,9 @@ import (
 const (
 	BgRunning = "running"
 	BgExited  = "exited"
+
+	TaskCommand = "command"
+	TaskWait    = "wait"
 )
 
 // ExitKind classifies how a detached command ended, which is what a notice and a
@@ -54,15 +57,19 @@ var ErrNoBackground = errors.New("unknown background command")
 
 // Background is one detached command.
 type Background struct {
-	ID      string
-	Scope   string
-	Command string
-	Dir     string
-	Started time.Time
-	PID     int
+	ID       string
+	Scope    string
+	TaskKind string
+	Command  string
+	Dir      string
+	Started  time.Time
+	PID      int
 	// Timeout is the deadline the command was started with, kept because a reader
-	// deciding whether to wait wants to know how much of it is left.
+	// deciding whether to wait wants to know how much of it is left. For a wait it is
+	// the requested duration.
 	Timeout time.Duration
+	// Seconds is the requested duration for a wait task.
+	Seconds float64
 
 	mu       sync.Mutex
 	state    string
@@ -103,6 +110,21 @@ type BackgroundOptions struct {
 	// way Launcher.SandboxOneShot wraps it, and a profile that was asked for but
 	// cannot be applied is an error rather than a free pass.
 	Sandbox *Sandbox
+}
+
+// BackgroundInfo is the stable, JSON-facing view of one detached task.
+type BackgroundInfo struct {
+	ID         string    `json:"id"`
+	Scope      string    `json:"scope,omitempty"`
+	Kind       string    `json:"kind"`
+	Label      string    `json:"label"`
+	State      string    `json:"state"`
+	PID        int       `json:"pid,omitempty"`
+	TimeoutMS  int64     `json:"timeoutMs,omitempty"`
+	Seconds    float64   `json:"seconds,omitempty"`
+	Detail     string    `json:"detail,omitempty"`
+	StartedAt  time.Time `json:"startedAt"`
+	FinishedAt time.Time `json:"finishedAt,omitempty"`
 }
 
 // Backgrounds holds the detached commands of every conversation. It outlives a
@@ -148,16 +170,17 @@ func (m *Backgrounds) Start(ctx context.Context, opt BackgroundOptions) (*Backgr
 	SetProcGroup(cmd)
 
 	b := &Background{
-		Scope:   opt.Scope,
-		Command: opt.Command,
-		Dir:     opt.Dir,
-		Started: time.Now().UTC(),
-		Timeout: opt.Timeout,
-		state:   BgRunning,
-		out:     ring{max: size},
-		ch:      make(chan struct{}),
-		cmd:     cmd,
-		stop:    cancel,
+		Scope:    opt.Scope,
+		TaskKind: TaskCommand,
+		Command:  opt.Command,
+		Dir:      opt.Dir,
+		Started:  time.Now().UTC(),
+		Timeout:  opt.Timeout,
+		state:    BgRunning,
+		out:      ring{max: size},
+		ch:       make(chan struct{}),
+		cmd:      cmd,
+		stop:     cancel,
 	}
 	// The deadline is the last lever, so it has to take the whole group down rather
 	// than just the shell.
@@ -183,11 +206,64 @@ func (m *Backgrounds) Start(ctx context.Context, opt BackgroundOptions) (*Backgr
 	}
 	b.PID = cmd.Process.Pid
 
+	// exec disarms Cancel once the direct child exits, so a command that
+	// backgrounded its real work would leave the deadline and op=kill reaching
+	// nothing while the orphan holds the output pipes. Watch the context here too.
+	wstop := make(chan struct{})
+	go func() {
+		select {
+		case <-wstop:
+		case <-runCtx.Done():
+			KillGroup(cmd)
+		}
+	}()
 	go func() {
 		// The reaper is what turns "the process is gone" into a state change, and it
 		// releases the descriptors exec holds for us.
 		err := cmd.Wait()
+		close(wstop)
 		m.reap(b, err, runCtx.Err())
+		cancel()
+	}()
+	return b, nil
+}
+
+// StartWait registers a timer as detached work. It uses the same ids, listing,
+// waiting and kill path as a command, but owns no process and survives the turn
+// that asked for the wait.
+func (m *Backgrounds) StartWait(ctx context.Context, scope string, seconds float64, max int) (*Background, error) {
+	if seconds <= 0 {
+		return nil, errors.New("a background wait needs a positive duration")
+	}
+	wait := time.Duration(seconds * float64(time.Second))
+	if wait <= 0 {
+		return nil, errors.New("background wait duration is too small")
+	}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	b := &Background{
+		Scope:    scope,
+		TaskKind: TaskWait,
+		Command:  fmt.Sprintf("sleep %.3gs", seconds),
+		Started:  time.Now().UTC(),
+		Timeout:  wait,
+		Seconds:  seconds,
+		state:    BgRunning,
+		ch:       make(chan struct{}),
+		stop:     cancel,
+	}
+	if err := m.register(b, max); err != nil {
+		cancel()
+		return nil, err
+	}
+	go func() {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			m.reap(b, nil, nil)
+		case <-runCtx.Done():
+			m.reap(b, nil, context.Canceled)
+		}
 		cancel()
 	}()
 	return b, nil
@@ -208,7 +284,7 @@ func (m *Backgrounds) register(b *Background, max int) error {
 		if running >= max {
 			// The sentence has to read correctly for one command as well as for
 			// eight, and it has to say what to do about it.
-			return fmt.Errorf("this conversation's background commands are at their limit of %d; kill one with the background tool first", max)
+			return fmt.Errorf("this conversation's background tasks are at their limit of %d; kill one with the background tool first", max)
 		}
 	}
 	for {
@@ -335,6 +411,58 @@ func (b *Background) State() string {
 	return b.state
 }
 
+// Status is the user-facing state: a clean exit, a failure, a timeout and a
+// requested kill are different facts even though all four are BgExited inside.
+func (b *Background) Status() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.state == BgRunning {
+		return BgRunning
+	}
+	switch b.kind {
+	case ExitError:
+		return "failed"
+	case ExitTimeout:
+		return "timeout"
+	case ExitKilled:
+		return "killed"
+	default:
+		return "finished"
+	}
+}
+
+// Info snapshots the fields shared by the HTTP listing and live task events.
+func (b *Background) Info() BackgroundInfo {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	state := BgRunning
+	switch b.kind {
+	case ExitError:
+		state = "failed"
+	case ExitTimeout:
+		state = "timeout"
+	case ExitKilled:
+		state = "killed"
+	default:
+		if b.state != BgRunning {
+			state = "finished"
+		}
+	}
+	return BackgroundInfo{
+		ID:         b.ID,
+		Scope:      b.Scope,
+		Kind:       b.TaskKind,
+		Label:      b.Command,
+		State:      state,
+		PID:        b.PID,
+		TimeoutMS:  b.Timeout.Milliseconds(),
+		Seconds:    b.Seconds,
+		Detail:     b.detail,
+		StartedAt:  b.Started,
+		FinishedAt: b.finished,
+	}
+}
+
 // Kind classifies how the command ended; it is ExitRunning while it still runs.
 func (b *Background) Kind() ExitKind {
 	b.mu.Lock()
@@ -404,7 +532,9 @@ func (b *Background) Kill() bool {
 	stop := b.stop
 	b.mu.Unlock()
 
-	KillGroup(cmd)
+	if cmd != nil {
+		KillGroup(cmd)
+	}
 	// The context still holds the deadline; releasing it keeps a cancel func from
 	// outliving the process it was set for.
 	if stop != nil {
@@ -458,6 +588,16 @@ func (m *Backgrounds) List(scope string) []*Background {
 		if b := m.byID[id]; b != nil && b.Scope == scope {
 			out = append(out, b)
 		}
+	}
+	return out
+}
+
+// Infos returns JSON-facing snapshots for one conversation in start order.
+func (m *Backgrounds) Infos(scope string) []BackgroundInfo {
+	list := m.List(scope)
+	out := make([]BackgroundInfo, 0, len(list))
+	for _, b := range list {
+		out = append(out, b.Info())
 	}
 	return out
 }

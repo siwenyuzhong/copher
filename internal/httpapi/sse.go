@@ -73,6 +73,14 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	for _, ev := range replay {
+		// A ring replay is what a client missed while it was away, not a new
+		// happening: replaying an ephemeral event says the thing happened again.
+		// That is how "后台等待已结束" came back every time a finished session was
+		// reopened — the notice is intentionally not persisted, but it stayed in
+		// the in-memory window and was handed over on the next subscribe.
+		if core.IsEphemeral(ev.Type) {
+			continue
+		}
 		writeSSE(w, ev)
 	}
 	flusher.Flush()

@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"copher/internal/testenv"
-	"time"
-
+	"copher/internal/config"
 	"copher/internal/core"
 	"copher/internal/shell"
+	"copher/internal/testenv"
+	"time"
 )
 
 // A background subagent answers with a notice instead of a tool result, so what
@@ -352,5 +352,75 @@ func TestBackgroundScopeIsRemoved(t *testing.T) {
 	}
 	if _, err := call(t, Background{}, env, map[string]any{"op": "read"}); err == nil {
 		t.Fatal("a read without an id was accepted")
+	}
+}
+
+func TestLongSleepWithoutBackgroundRegistryFailsImmediately(t *testing.T) {
+	env := &Env{SessionID: "ses_sleep", Config: config.Default()}
+	start := time.Now()
+	_, err := call(t, Sleep{}, env, map[string]any{"seconds": 60})
+	if err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("long sleep without a registry = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("the unavailable background path blocked for %s", elapsed)
+	}
+}
+
+func TestLongSleepStartsBackgroundTask(t *testing.T) {
+	env := &Env{
+		SessionID:  "ses_sleep",
+		Config:     config.Default(),
+		Background: shell.NewBackgrounds(),
+	}
+	t.Cleanup(func() { env.Background.RemoveAll() })
+	events := make(chan shell.BackgroundInfo, 4)
+	env.Notify = func(typ string, data any) {
+		if typ != core.EvBackgroundUpdated {
+			return
+		}
+		if d, ok := data.(map[string]any); ok {
+			if task, ok := d["task"].(shell.BackgroundInfo); ok {
+				events <- task
+			}
+		}
+	}
+	start := time.Now()
+	res, err := call(t, Sleep{}, env, map[string]any{"seconds": 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("long sleep blocked for %s", elapsed)
+	}
+	if !strings.Contains(res.Output, "background") || !strings.Contains(res.Output, "Do not call sleep again") {
+		t.Fatalf("background sleep result = %q", res.Output)
+	}
+	var task shell.BackgroundInfo
+	select {
+	case task = <-events:
+	case <-time.After(time.Second):
+		t.Fatal("no background.updated event")
+	}
+	if task.Kind != shell.TaskWait || task.State != shell.BgRunning {
+		t.Fatalf("started task = %+v", task)
+	}
+	read, err := call(t, Background{}, env, map[string]any{"op": "read", "id": task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read.Output, "Still running") {
+		t.Fatalf("read = %q", read.Output)
+	}
+	if _, err := call(t, Background{}, env, map[string]any{"op": "kill", "id": task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case task = <-events:
+		if task.State != "killed" {
+			t.Fatalf("killed task = %+v", task)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no kill event")
 	}
 }

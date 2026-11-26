@@ -320,6 +320,11 @@ func (s *SQLite) migrate() error {
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_audit_snapshot ON audit(snapshot_id)`); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	// Today's token spend is asked by event type and time window; without this the
+	// question scans every event the process has ever written.
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_events_type_created ON events(type, created_at)`); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
 	return s.migrateVersioned()
 }
 
@@ -819,6 +824,78 @@ func (s *SQLite) Messages(ctx context.Context, sessionID string) ([]core.Message
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// TodayUsage sums the token usage of every message updated today. It reads the
+// events table because that is where the timestamp lives (messages table has no
+// created_at column). An empty projectID means every tenant.
+//
+// One message is updated many times — every streaming checkpoint and every tool
+// result re-files it with the same cumulative usage — so summing the events
+// directly would count one model call once per update. Only the newest usage per
+// message is kept, which is the call's final bill.
+func (s *SQLite) TodayUsage(ctx context.Context, projectID string) (core.Usage, error) {
+	now := time.Now()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+	startNanos := start.UnixNano()
+
+	// Join events to sessions to filter by project. Only message.updated events
+	// carry usage in their payload. Both tables have a data column, so the select
+	// has to name its table.
+	query := `SELECT events.data FROM events
+		JOIN sessions ON events.session_id = sessions.id
+		WHERE events.type = ? AND events.created_at >= ?`
+	args := []any{core.EvMessageUpdated, startNanos}
+	if projectID != "" {
+		query += ` AND sessions.project_id = ?`
+		args = append(args, projectID)
+	}
+	query += ` ORDER BY events.session_id, events.seq`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return core.Usage{}, err
+	}
+	defer rows.Close()
+
+	latest := map[string]core.Usage{}
+	for rows.Next() {
+		var data []byte
+		if err := rows.Scan(&data); err != nil {
+			return core.Usage{}, err
+		}
+		var ev core.Event
+		if err := json.Unmarshal(data, &ev); err != nil {
+			continue
+		}
+		// The event Data is the message JSON. Extract usage if present.
+		raw, err := json.Marshal(ev.Data)
+		if err != nil {
+			continue
+		}
+		var msg struct {
+			ID    string      `json:"id"`
+			Usage *core.Usage `json:"usage"`
+		}
+		if err := json.Unmarshal(raw, &msg); err != nil || msg.Usage == nil {
+			continue
+		}
+		// Rows arrive in seq order, so a later update of the same message
+		// overwrites the earlier bill instead of adding to it.
+		latest[msg.ID] = *msg.Usage
+	}
+	if err := rows.Err(); err != nil {
+		return core.Usage{}, err
+	}
+	var total core.Usage
+	for _, u := range latest {
+		total.Input += u.Input
+		total.Output += u.Output
+		total.CacheRead += u.CacheRead
+		total.CacheWrite += u.CacheWrite
+		total.Cost += u.Cost
+	}
+	return total, nil
 }
 
 // SessionNamesPath reports whether one session's own record — the stored JSON of any of

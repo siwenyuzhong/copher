@@ -7,7 +7,7 @@ import type { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { btnGhost, cn, Pill, Spinner } from "../ui";
 import { TerminalHostBadge } from "../TerminalHostBadge";
-import { useStore } from "@/store/useStore";
+import { fontStack, useStore } from "@/store/useStore";
 import { ApiError } from "@/lib/api";
 import {
   killTerminal,
@@ -20,6 +20,11 @@ import {
 } from "@/lib/terminal";
 
 const messageOf = (e: unknown) => String((e as Error)?.message || e);
+
+// 设置里没选代码字体时用内置栈：xterm 用 canvas 量字宽，不解析 CSS 自定义属性，
+// 所以这里必须给出整段具体字体名，和 globals.css 里 --font-mono-stack 的默认一致。
+const MONO_DEFAULT = '"SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace';
+const monoFamily = (raw: string) => fontStack(raw, "code") || MONO_DEFAULT;
 
 /** 从 CSS 变量取色：xterm 要的是具体颜色值，而主题只有一层自定义属性。 */
 function themeOf(): ITheme {
@@ -48,6 +53,7 @@ function themeOf(): ITheme {
 export function TerminalPanel() {
   const t = useStore((s) => s.t);
   const theme = useStore((s) => s.theme);
+  const fontCode = useStore((s) => s.fontCode);
   const currentID = useStore((s) => s.currentID);
   const focus = useStore((s) => s.terminalFocus);
   const clearFocus = useStore((s) => s.clearTerminalFocus);
@@ -139,8 +145,16 @@ export function TerminalPanel() {
   const create = async () => {
     const term = termRef.current;
     if (!term) return;
+    // 新开的本页终端站在当前任务的项目目录里：在某个分类下新建的任务，location
+    // 就是那个分类的目录，换任务后新开的标签随之落在它自己的项目里。sid 一并带上，
+    // 让服务端按同一条会话的记录放行工作区之外的目录（与文件面板同一套边界）。
+    const st = useStore.getState();
+    const cwd = st.current?.location || st.workdir || undefined;
     try {
-      const info = await spawnTerminal(term.cols || 80, term.rows || 24);
+      const info = await spawnTerminal(term.cols || 80, term.rows || 24, {
+        cwd,
+        sid: st.currentID || undefined,
+      });
       setError("");
       setTerms((cur) => [...cur, info]);
       attachInfo(info);
@@ -190,9 +204,8 @@ export function TerminalPanel() {
       if (dead) return;
       const term = new Terminal({
         cursorBlink: true,
-        // 抄 globals.css 里的 --font-mono-stack：xterm 用 canvas 量字宽，
-        // canvas 的 font 字符串不解析 CSS 自定义属性。
-        fontFamily: '"SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace',
+        // 代码字体设置：存的是整段具体字体名（xterm 用 canvas 量字宽，不认 CSS 变量）
+        fontFamily: monoFamily(useStore.getState().fontCode),
         fontSize: 12,
         scrollback: 5000,
         theme: themeOf(),
@@ -207,7 +220,14 @@ export function TerminalPanel() {
       fit.fit();
       const resize = () => fit.fit();
       window.addEventListener("resize", resize);
-      unlisten = () => window.removeEventListener("resize", resize);
+      // 全屏/收起改的是这一列的宽度，不一定伴随 window resize：盯着容器本身，
+      // 尺寸一变就重新量行列，否则 xterm 的字符网格会和容器错位。
+      const ro = new ResizeObserver(resize);
+      ro.observe(host);
+      unlisten = () => {
+        window.removeEventListener("resize", resize);
+        ro.disconnect();
+      };
       try {
         const list = await load(focus?.scope);
         if (dead) return;
@@ -253,14 +273,22 @@ export function TerminalPanel() {
     if (termRef.current) termRef.current.options.theme = themeOf();
   }, [theme]);
 
+  // 代码字体当场换：xterm 的字宽是量出来的，换完字体必须重新 fit，否则行列数错位。
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.fontFamily = monoFamily(fontCode);
+    fitRef.current?.fit();
+  }, [fontCode]);
+
   // 聊天卡片指过来的那一台，或者本页刚开的那一台，都可能已经不在列表里了：
   // 换会话、结束进程都要能重取一次，所以顶上留一颗手动重取的按钮。
   const current = terms.find((x) => x.id === active);
   const watching = !!ready && !ready.writable && !!current;
 
   return (
-    <div className="flex h-[calc(100vh-7rem)] flex-col gap-2">
-      <div className="flex items-center gap-1.5">
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <div className="flex shrink-0 items-center gap-1.5">
         <button onClick={create} className={cn(btnGhost, "px-1.5")} title={t("terminal.new")}>
           <Plus size={12} />
         </button>

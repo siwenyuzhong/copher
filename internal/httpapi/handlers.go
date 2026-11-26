@@ -8,13 +8,16 @@ import (
 	"io"
 	"mime"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"net/http"
 
+	"copher/internal/config"
 	"copher/internal/core"
 	"copher/internal/id"
 	"copher/internal/session"
@@ -58,6 +61,13 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.Location = abs
+		// A session created in another workspace belongs to that workspace's project,
+		// not the serving one's — otherwise it lists under the wrong tenant and the
+		// sidebar groups it with the directory the user clicked away from. Scoped keys
+		// already had their project forced above, so this only fills the empty case.
+		if in.ProjectID == "" {
+			in.ProjectID = config.ProjectID(config.ProjectRoot(abs))
+		}
 	}
 	if in.Model != "" {
 		if _, ok := s.d.Providers.Model(in.Model); !ok {
@@ -143,6 +153,26 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// usageToday returns the total token usage for today. It sums the usage of every
+// message updated since local midnight, across all projects when the caller holds
+// a master token, or within the caller's project otherwise.
+func (s *Server) usageToday(w http.ResponseWriter, r *http.Request) {
+	project := s.tenant(r)
+	u, err := s.d.Store.TodayUsage(r.Context(), project)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"input":      u.Input,
+		"output":     u.Output,
+		"cacheRead":  u.CacheRead,
+		"cacheWrite": u.CacheWrite,
+		"cost":       u.Cost,
+		"total":      u.Input + u.Output + u.CacheRead + u.CacheWrite,
+	})
 }
 
 func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +291,15 @@ func (s *Server) cancelInbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
 }
 
+func (s *Server) backgroundTasks(w http.ResponseWriter, r *http.Request) {
+	a, err := s.actor(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.d.Engine.BackgroundTasks(a.ID())})
+}
+
 func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 	a, err := s.actor(r)
 	if err != nil {
@@ -268,6 +307,19 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"interrupted": a.Interrupt()})
+}
+
+// forceSteer adopts the waiting steers now, cutting the step that is ignoring
+// them instead of waiting out limits.steerForceAfter. It is the 「立即」 button
+// beside a pending steer: the turn keeps going and answers the message, unlike
+// interrupt which ends the turn. forced=false means there was nothing waiting.
+func (s *Server) forceSteer(w http.ResponseWriter, r *http.Request) {
+	a, err := s.actor(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"forced": a.ForceSteer()})
 }
 
 // interruptTool ends one running tool call without ending the turn. It exists
@@ -592,6 +644,29 @@ func (s *Server) vcsSnapshot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"hash": hash, "clean": hash == ""})
 }
 
+// vcsPush is the Git page's one button: stage, commit when there is something to
+// commit, and push to the branch's upstream.
+func (s *Server) vcsPush(w http.ResponseWriter, r *http.Request) {
+	if !s.d.VCS.Available() {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "not a git repository"})
+		return
+	}
+	var body struct {
+		Message string `json:"message"`
+	}
+	if r.ContentLength != 0 {
+		if !s.decode(w, r, &body) {
+			return
+		}
+	}
+	res, err := s.d.VCS.Push(r.Context(), body.Message)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // fs
 
 type fsEntry struct {
@@ -669,6 +744,73 @@ func (s *Server) fsList(w http.ResponseWriter, r *http.Request) {
 	}
 	rel, _ := filepath.Rel(root, p)
 	writeJSON(w, http.StatusOK, map[string]any{"path": filepath.ToSlash(rel), "entries": out})
+}
+
+// fsResolve turns an entry path back into the absolute path on disk. The tree the
+// transcript path opens is listed against a project root, so its entries come back
+// relative to that root; the shell that opens a file with the system default
+// application needs the real path. Resolving here reuses the same boundary as every
+// other fs route (fsTarget) rather than trusting the path the browser hands back.
+func (s *Server) fsResolve(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"))
+	if err != nil {
+		s.fsRefused(w, p, err)
+		return
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			s.fsMissing(w, p)
+			return
+		}
+		s.fail(w, err)
+		return
+	}
+	if st.IsDir() {
+		s.bad(w, "path is a directory")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": p})
+}
+
+// fsReveal shows a path in the system file manager: a file is selected inside its
+// parent directory, a directory is opened. The command is fixed per platform and
+// the path arrives resolved through fsTarget, so this opens the file manager on a
+// path the conversation named — never a program or argument the browser chose.
+func (s *Server) fsReveal(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"))
+	if err != nil {
+		s.fsRefused(w, p, err)
+		return
+	}
+	if _, err := os.Stat(p); err != nil {
+		if os.IsNotExist(err) {
+			s.fsMissing(w, p)
+			return
+		}
+		s.fail(w, err)
+		return
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		// -R for directories too: an .app bundle is a directory, and plain `open`
+		// would launch it as an application instead of showing it in Finder.
+		cmd = exec.Command("open", "-R", p)
+	case "windows":
+		cmd = exec.Command("explorer.exe", "/select,"+p)
+	default:
+		cmd = exec.Command("xdg-open", filepath.Dir(p))
+	}
+	if err := cmd.Start(); err != nil {
+		s.fail(w, err)
+		return
+	}
+	// The file manager outlives the request; reap it so it does not stay a zombie.
+	go func() { _ = cmd.Wait() }()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": p})
 }
 
 func (s *Server) fsFile(w http.ResponseWriter, r *http.Request) {
@@ -779,10 +921,11 @@ func (s *Server) projectRoot() string {
 }
 
 // fsRoots are the directories a file route may serve on sight, in the order they are
-// tried: this project, the directory the asking conversation actually works in — a
-// person running two projects in one app should be able to open the files of the one
-// they are looking at — and the blob store, which holds the pictures a transcript names
-// by design outside the workspace.
+// tried: the directory the asking conversation actually works in — a person running two
+// projects in one app should be able to open the files of the one they are looking at,
+// and a relative path the transcript carries belongs to that directory — this project,
+// and the blob store, which holds the pictures a transcript names by design outside the
+// workspace.
 func (s *Server) fsRoots(ctx context.Context, sid string) []string {
 	out := make([]string, 0, 3)
 	add := func(p string) {
@@ -796,12 +939,17 @@ func (s *Server) fsRoots(ctx context.Context, sid string) []string {
 		}
 		out = append(out, p)
 	}
-	add(s.projectRoot())
+	// The conversation's own directory comes first: a task created under another
+	// category (or when the server was started somewhere else) has relative paths —
+	// `.copher/uploads/x.png` — that only mean something in that directory. Joining
+	// them to the serving project first names a file in a workspace this conversation
+	// never touched.
 	if sid != "" && s.d.Store != nil {
 		if sess, err := s.d.Store.GetSession(ctx, sid); err == nil {
 			add(sess.Location)
 		}
 	}
+	add(s.projectRoot())
 	// An unconfigured store reports "", and safePath("") falls back to the process's
 	// working directory — a root nobody named. Only a real blob directory is a root.
 	if s.d.Blobs != nil {
@@ -848,10 +996,25 @@ func (s *Server) fsTarget(ctx context.Context, raw, sid string) (string, string,
 		text = "."
 	}
 	p := expandHome(text)
+	// A relative path may be inside more than one root (the project and the
+	// conversation's own directory are often nested). The one that exists is the file
+	// the transcript meant; the first lexical match is only the name to report when
+	// none of them has it.
+	var fallback, fallbackRoot string
 	for _, base := range s.fsRoots(ctx, sid) {
-		if got, err := safePath(base, p); err == nil {
+		got, err := safePath(base, p)
+		if err != nil {
+			continue
+		}
+		if _, statErr := os.Stat(got); statErr == nil {
 			return got, base, nil
 		}
+		if fallback == "" {
+			fallback, fallbackRoot = got, base
+		}
+	}
+	if fallback != "" {
+		return fallback, fallbackRoot, nil
 	}
 	// A relative path no root accepted is a traversal, not a location: it is refused
 	// where it stands, without going to find out whether climbing out of the project

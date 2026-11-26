@@ -295,6 +295,12 @@ func (s *Server) spawnTerminal(w http.ResponseWriter, r *http.Request) {
 		Scope   string `json:"scope"`
 		Cols    int    `json:"cols"`
 		Rows    int    `json:"rows"`
+		// Sid names the conversation this tab is being opened for. The page's own
+		// terminals live in the http scope, so a tab the UI opens for a task whose
+		// directory is another workspace would otherwise be refused: its cwd is not
+		// under this server's workspace. Naming the conversation lets the same
+		// boundary that serves its files serve its terminal.
+		Sid string `json:"sid"`
 	}
 	if !s.decode(w, r, &in) {
 		return
@@ -306,12 +312,35 @@ func (s *Server) spawnTerminal(w http.ResponseWriter, r *http.Request) {
 	base := s.workspaceRoot()
 	cwd := s.terminalCwd()
 	if strings.TrimSpace(in.Cwd) != "" {
-		p, err := safePath(base, in.Cwd)
-		if err != nil {
-			s.bad(w, err.Error())
+		// The workspace first, then the conversation's own directory: a task created
+		// under a category lives where that category's sessions live, which may be
+		// outside this server's workspace. Only a conversation of the same tenant is
+		// consulted, so a scoped key cannot ask for another project's directory.
+		bases := []string{base}
+		if sid := strings.TrimSpace(in.Sid); sid != "" && s.d.Store != nil {
+			if meta, err := s.d.Store.GetSession(r.Context(), sid); err == nil && s.sameTenant(r, meta.ProjectID) && meta.Location != "" {
+				bases = append(bases, meta.Location)
+			}
+		}
+		resolved := ""
+		var lastErr error
+		for _, b := range bases {
+			if p, err := safePath(b, in.Cwd); err == nil {
+				resolved = p
+				lastErr = nil
+				break
+			} else {
+				lastErr = err
+			}
+		}
+		if resolved == "" {
+			if lastErr == nil {
+				lastErr = fmt.Errorf("cwd is outside the workspace")
+			}
+			s.bad(w, lastErr.Error())
 			return
 		}
-		cwd = p
+		cwd = resolved
 	}
 	if limit := s.d.Cfg.Shell.MaxTerminals; limit > 0 && len(s.d.Terminals.List(scope)) >= limit {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{

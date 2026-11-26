@@ -1,36 +1,47 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  Ban,
   Check,
   ChevronRight,
   CircleAlert,
   Copy,
+  ChevronDown,
+  ChevronUp,
   FileText,
   GitBranch,
   Image as ImageIcon,
   Info,
   Loader,
   Minimize2,
+  Quote,
   ShieldCheck,
   User,
 } from "lucide-react";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
-import { cn } from "./ui";
+import { cn, Spin } from "./ui";
 import { splitAttachments, type AttachmentChip } from "@/lib/attachments";
 import { fmtDur, fmtWhen, shortRef } from "@/lib/format";
 import { rawURL } from "@/lib/media";
 import { ProcessRows } from "./ProcessRows";
 import { liveRows } from "@/lib/process";
 import { useStore } from "@/store/useStore";
-import { splitTurn, stepsOf, turnDuration, turnText, type Turn, type TurnNode } from "@/lib/turns";
+import { splitTurn, stepsOf, turnDuration, turnText, isCancelError, type Turn, type TurnNode } from "@/lib/turns";
 import type { Message, Part } from "@/lib/types";
 
-export function UserRow({ msg }: { msg: Message }) {
+export function UserRow({ msg, enter = false }: { msg: Message; enter?: boolean }) {
   const lang = useStore((s) => s.lang);
+  const t = useStore((s) => s.t);
+  const setQuote = useStore((s) => s.setQuote);
+  const text = (msg.parts || [])
+    .filter((p) => p && p.type === "text")
+    .map((p) => p.text || "")
+    .filter(Boolean)
+    .join("\n\n");
   return (
-    <div className="anim-rise group/msg relative my-4 flex flex-row-reverse gap-2.5">
+    <div className={cn("group/msg relative my-4 flex flex-row-reverse gap-2.5", enter && "anim-rise")}>
       <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-user text-muted" title="you">
         <User size={13} />
       </div>
@@ -49,6 +60,17 @@ export function UserRow({ msg }: { msg: Message }) {
           )}
           {msg.error ? <ErrorBox text={msg.error} /> : null}
         </div>
+        {text ? (
+          <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity group-hover/msg:opacity-100">
+            <button
+              onClick={() => setQuote({ name: lang === "zh" ? "你" : "You", text })}
+              className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg"
+            >
+              <Quote size={11} />
+              {t("common.quote")}
+            </button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -58,11 +80,52 @@ export function UserRow({ msg }: { msg: Message }) {
 // one line per file they handed along. The body of an attachment went to the model and
 // stays in the record, but pasting a whole document back at the person who uploaded it
 // is not a reply, it is a wall of text.
+// 一大段需求整段折回来，会把整条对话顶成一面墙：短消息照旧全显示，过长的先露一截、
+// 底边淡出，要看全文再展开。行数先算，长度兜住"一行写到底"的那种。
+const USER_BODY_LINES = 10;
+const USER_BODY_CHARS = 480;
+
 function UserText({ text }: { text: string }) {
+  const t = useStore((s) => s.t);
+  const [open, setOpen] = useState(false);
   const { text: rest, chips } = splitAttachments(text);
+  // 开头那段 blockquote 是「引用」带进来的别人的话：画成一块引文卡，而不是让
+  // 一排 "> " 原样躺在气泡里。
+  const q = /^((?:>[^\n]*(?:\n|$))+)\n*/.exec(rest);
+  const quoted = q ? q[1].replace(/^> ?/gm, "").trimEnd() : "";
+  const body = q ? rest.slice(q[0].length) : rest;
+  const long = body.length > USER_BODY_CHARS || body.split("\n").length > USER_BODY_LINES;
   return (
     <>
-      {rest ? <div className="whitespace-pre-wrap break-words">{rest}</div> : null}
+      {quoted ? (
+        <div className="mb-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border-l-2 border-accent/50 bg-sunken/60 px-2.5 py-1.5 text-[12px] leading-relaxed text-muted">
+          {quoted}
+        </div>
+      ) : null}
+      {body ? (
+        <div className="relative">
+          <div
+            className={cn(
+              "whitespace-pre-wrap break-words",
+              long && !open && "max-h-[13.5em] overflow-hidden",
+            )}
+          >
+            {body}
+          </div>
+          {long && !open ? (
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-9 bg-gradient-to-t from-user to-transparent" />
+          ) : null}
+          {long ? (
+            <button
+              onClick={() => setOpen((v) => !v)}
+              className="relative mt-0.5 flex items-center gap-1 rounded-md py-0.5 text-[11px] text-faint transition-colors hover:text-fg"
+            >
+              {open ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+              {t(open ? "common.collapse" : "common.expand")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {chips.map((c, i) => (
         <AttachmentChip key={`${c.path || c.name}-${i}`} chip={c} />
       ))}
@@ -108,10 +171,11 @@ function AttachmentChip({ chip }: { chip: AttachmentChip }) {
 // TurnBlock 把一整个回合画成一条回复：一份头像与名字。回合还在跑的时候，思考、工具调用、
 // 中间步骤的叙述按终端的样子打在对话里（LiveProcess），走完一步收一步；跑完了整列收成一颗
 // "思考过程"按钮，完整的链路要到右侧那一列去看。外面始终留着最后那段回答。
-export function TurnBlock({ block, running, isLast }: { block: Turn; running: boolean; isLast: boolean }) {
+export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter = false }: { block: Turn; running: boolean; isLast: boolean; enter?: boolean }) {
   const t = useStore((s) => s.t);
   const forkSession = useStore((s) => s.forkSession);
   const currentID = useStore((s) => s.currentID);
+  const setQuote = useStore((s) => s.setQuote);
   const [copied, setCopied] = useState(false);
 
   const assistants = stepsOf(block);
@@ -123,10 +187,11 @@ export function TurnBlock({ block, running, isLast }: { block: Turn; running: bo
   if (!head) return <SystemChip blockKey={block.key} count={stray.length} />;
 
   const active = running && isLast;
-  const errors = assistants.filter((m) => m.error);
+  // 中止确认已经随 splitTurn 归进 stray（系统消息），这里只留真正的失败。
+  const errors = assistants.filter((m) => m.error && !isCancelError(m.error));
 
   return (
-    <div className="anim-rise group/msg relative my-4 flex gap-2.5">
+    <div className={cn("group/msg relative my-4 flex gap-2.5", enter && "anim-rise")}>
       <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-[6px]" title={head.agent}>
         <img src="/icon.svg" alt="Copher" className="h-full w-full" />
       </div>
@@ -171,6 +236,15 @@ export function TurnBlock({ block, running, isLast }: { block: Turn; running: bo
               {copied ? t("common.copied") : t("common.copy")}
             </button>
           ) : null}
+          {body ? (
+            <button
+              onClick={() => setQuote({ name: head.agent || "assistant", text: body })}
+              className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg"
+            >
+              <Quote size={11} />
+              {t("common.quote")}
+            </button>
+          ) : null}
           {currentID ? (
             <button
               onClick={() => forkSession(currentID, last.id)}
@@ -184,7 +258,14 @@ export function TurnBlock({ block, running, isLast }: { block: Turn; running: bo
       </div>
     </div>
   );
-}
+}, (a, b) =>
+  a.running === b.running &&
+  a.isLast === b.isLast &&
+  a.enter === b.enter &&
+  a.block.key === b.block.key &&
+  a.block.msgs.length === b.block.msgs.length &&
+  a.block.msgs.every((m, i) => m === b.block.msgs[i]),
+);
 
 // ProcessTimeline 是一回合的过程：思考块、工具调用、中间步骤的叙述，按它们发生的顺序
 // 自上而下平铺。谁展开谁收起不在这里写 —— PartView 的思考块只在正在流时打开，ToolCard
@@ -213,7 +294,7 @@ export function ProcessTimeline({ nodes, live }: { nodes: TurnNode[]; live: bool
 // LiveProcess 是回合跑动时留在对话里的那一列：不摆卡片、不展开收起，按终端的样子把整段
 // 过程打出来 —— 思考挂在 │ 左侧那道栏下（整段留原文，折行不截断），一次工具调用是
 // ▪ Tool(name args)，它的输出收在 └ 下。整列限高自己滚，新行只把视图往下带 —— 用户翻上去
-// 看前面的时候不被拽回来。顶上一行是按钮：点开右侧那一列，默认落在「结论」。
+// 看前面的时候不被拽回来。顶上一行是按钮：点开右侧那一列的「思考过程」。
 //
 // 行的渲染归 ProcessRows，和右侧链路面板共用一份：对话里这一列裁掉的只是输出行数和
 // 过长正文，右侧那一列给完整的一份 —— 内容和顺序因此是同一套，不是两种讲法。
@@ -243,7 +324,7 @@ function LiveProcess({ nodes, blockKey, tools, system }: { nodes: TurnNode[]; bl
     <div className="my-1.5 overflow-hidden rounded-[10px] border border-line/70 bg-sunken/70 font-mono text-[11.5px] leading-[1.7]">
       <div className={cn("flex items-center gap-1.5 border-b border-line/60 px-3 py-1.5 text-[10.5px]", chainOpen && "bg-accent-soft")}>
         <button
-          onClick={() => openChain(blockKey, "answer")}
+          onClick={() => openChain(blockKey, "process")}
           title={t("chain.open")}
           className={cn(
             "flex min-w-0 flex-1 items-center gap-1.5 text-left transition-colors",
@@ -273,9 +354,6 @@ function LiveProcess({ nodes, blockKey, tools, system }: { nodes: TurnNode[]; bl
 // ThinkButton 是回合跑完之后留在对话里的那一颗：整条过程收成"思考过程 · N 条消息 ·
 // M 次工具调用 · 4.2s"一行，点它才在右侧那一列展开完整链路，再点一次收回去 —— 开关，
 // 不是单向的"查看"。被挤窄时截的是计数，不是"思考过程"这四个字。
-//
-// 点开落在「结论」而不是「思考过程」：跑完之后再点这颗，人十有八九是想把那一段回复
-// 看大一点（小屏上气泡里的正文挤），而不是重看一遍过程 —— 过程就在旁边第二个 tab。
 function ThinkButton({ block, steps, tools, system }: { block: Turn; steps: number; tools: number; system: number }) {
   const t = useStore((s) => s.t);
   const openChain = useStore((s) => s.openChain);
@@ -285,11 +363,11 @@ function ThinkButton({ block, steps, tools, system }: { block: Turn; steps: numb
   return (
     <div className="my-1.5 flex min-w-0 items-center gap-1.5">
       <button
-        onClick={() => openChain(block.key, "answer")}
+        onClick={() => openChain(block.key, "process")}
         aria-pressed={chainOpen}
         title={chainOpen ? t("common.collapse") : t("chain.open")}
         className={cn(
-          "flex min-w-0 items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-left text-[11.5px] transition-colors",
+          "flex h-[30px] min-w-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-left text-[11.5px] transition-colors",
           chainOpen
             ? "border-accent/50 bg-accent-soft text-fg"
             : "border-line/80 bg-surface/40 text-muted hover:border-line-strong hover:text-fg",
@@ -318,7 +396,9 @@ export function SystemChip({ blockKey, count }: { blockKey: string; count: numbe
       aria-pressed={active}
       title={t("chain.tabSystem")}
       className={cn(
-        "flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] transition-colors",
+        // 高度与旁边那颗「思考过程」按钮钉成同一档（30px）：两颗并排时一高一矮，
+        // 读起来像两个不相干的控件。
+        "flex h-[30px] shrink-0 items-center gap-1 rounded-[10px] border px-2.5 text-[10.5px] transition-colors",
         active
           ? "border-accent/50 bg-accent-soft text-fg"
           : "border-line/80 bg-surface/40 text-faint hover:border-line-strong hover:text-muted",
@@ -334,51 +414,73 @@ export function SystemChip({ blockKey, count }: { blockKey: string; count: numbe
 // SystemNotices 是回合详情「系统消息」tab 的内容：这一轮里所有不"说话"的消息
 // 按发生顺序平铺 —— 压缩摘要、截断续写、验证门与复核回退这类注入给模型的 [系统]
 // 长文。对话里它们只是一颗小胶囊，这里给全文。
-export function SystemNotices({ msgs }: { msgs: Message[] }) {
+export function SystemNotices({ msgs, fill }: { msgs: Message[]; fill?: boolean }) {
   return (
-    <div className="space-y-2">
-      {msgs.map((m) => (m.role === "compaction" ? <CompactionCard key={m.id} msg={m} /> : <NoticeCard key={m.id} msg={m} />))}
+    // fill：回合详情「系统消息」tab 里铺满右侧整列。卡片跟着可用高度伸缩，正文不再被
+    // max-h 截断 —— 长系统消息要能整段读完，容器自己滚。对话里不使用这个模式。
+    <div className={fill ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2"}>
+      {msgs.map((m) =>
+        m.role === "compaction" ? (
+          <CompactionCard key={m.id} msg={m} fill={fill} />
+        ) : (
+          <NoticeCard key={m.id} msg={m} fill={fill} />
+        ),
+      )}
     </div>
   );
 }
 
-function NoticeCard({ msg }: { msg: Message }) {
+function NoticeCard({ msg, fill }: { msg: Message; fill?: boolean }) {
   const t = useStore((s) => s.t);
   const text = textOf(msg) || msg.error || "";
   if (!text) return null;
 
   // 认前缀而不是认整句：这些长文在 engine.go 里会随措辞改，能稳定读出来的只有开头那几个字
+  const cancelled = isCancelError(text);
   const verify = text.startsWith("[系统] 本回合改动了");
   const review = text.startsWith("[系统] 复核智能体不认可");
   const reviewPass = text.startsWith("[系统] 复核智能体已通过");
-  const label = verify ? t("notice.verify") : reviewPass ? t("notice.reviewPass") : review ? t("notice.review") : t("notice.system");
-  const Icon = verify || reviewPass ? ShieldCheck : review ? CircleAlert : Info;
-  const tone = verify ? "text-accent" : reviewPass ? "text-ok" : review ? "text-warn" : "text-faint";
+  const label = cancelled
+    ? t("notice.cancelled")
+    : verify
+      ? t("notice.verify")
+      : reviewPass
+        ? t("notice.reviewPass")
+        : review
+          ? t("notice.review")
+          : t("notice.system");
+  const Icon = cancelled ? Ban : verify || reviewPass ? ShieldCheck : review ? CircleAlert : Info;
+  const tone = cancelled ? "text-warn" : verify ? "text-accent" : reviewPass ? "text-ok" : review ? "text-warn" : "text-faint";
 
   return (
-    <div className="anim-fade overflow-hidden rounded-[10px] border border-line bg-surface/60">
-      <div className="flex items-center gap-1.5 border-b border-line/60 px-2.5 py-1.5 text-[10.5px]">
+    <div className={cn("anim-fade overflow-hidden rounded-[10px] border border-line bg-surface/60", fill && "flex min-h-0 flex-1 flex-col")}>
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-line/60 px-2.5 py-1.5 text-[10.5px]">
         <Icon size={11} className={cn("shrink-0", tone)} />
         <span className={cn("font-medium", tone)}>{label}</span>
         <span className="ml-auto font-mono text-faint">{fmtWhen(msg.createdAt)}</span>
       </div>
-      <div className="max-h-80 overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-[11px] leading-relaxed text-muted">
+      <div
+        className={cn(
+          "whitespace-pre-wrap break-words px-3 py-2 font-mono text-[11px] leading-relaxed text-muted",
+          fill ? "min-h-0 flex-1 overflow-y-auto" : "max-h-80 overflow-y-auto",
+        )}
+      >
         {text}
       </div>
     </div>
   );
 }
 
-function CompactionCard({ msg }: { msg: Message }) {
+function CompactionCard({ msg, fill }: { msg: Message; fill?: boolean }) {
   const t = useStore((s) => s.t);
   return (
-    <div className="anim-fade overflow-hidden rounded-[10px] border border-line bg-surface/60">
-      <div className="flex items-center gap-1.5 border-b border-line/60 px-2.5 py-1.5 text-[10.5px] text-faint">
+    <div className={cn("anim-fade overflow-hidden rounded-[10px] border border-line bg-surface/60", fill && "flex min-h-0 flex-1 flex-col")}>
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-line/60 px-2.5 py-1.5 text-[10.5px] text-faint">
         <Minimize2 size={11} className="shrink-0" />
         <span className="font-medium text-muted">{t("usage.compacted", { n: msg.summaryOf || 0 })}</span>
         <span className="ml-auto font-mono">{fmtWhen(msg.createdAt)}</span>
       </div>
-      <div className="max-h-96 overflow-y-auto px-3 py-2">
+      <div className={cn("px-3 py-2", fill ? "min-h-0 flex-1 overflow-y-auto" : "max-h-96 overflow-y-auto")}>
         <Markdown text={textOf(msg)} />
       </div>
     </div>
@@ -395,7 +497,7 @@ function textOf(msg: Message): string {
 
 function PartView({ part, live, plain }: { part: Part; live: boolean; plain?: boolean }) {
   const t = useStore((s) => s.t);
-  const openPreview = useStore((s) => s.openPreview);
+  const openLightbox = useStore((s) => s.openLightbox);
   const [open, setOpen] = useState(false);
   // 图取不回来（字节被清理掉了，或那一份根本不是图）就退回文件名 chip：裂开的 <img>
   // 比一个名字更难读
@@ -417,8 +519,11 @@ function PartView({ part, live, plain }: { part: Part; live: boolean; plain?: bo
         </button>
         {open || streaming ? (
           <div className="border-t border-line/60 px-3 py-2">
-            <div className="whitespace-pre-wrap text-[12px] leading-relaxed text-muted italic">
-              <span className={streaming && live ? "stream-caret" : undefined}>{part.text}</span>
+            <div className="whitespace-pre-wrap text-[12px] leading-relaxed text-muted">
+              <span>
+                {part.text}
+                {streaming && live ? <i className="stream-ring" aria-hidden="true" /> : null}
+              </span>
             </div>
           </div>
         ) : null}
@@ -436,8 +541,8 @@ function PartView({ part, live, plain }: { part: Part; live: boolean; plain?: bo
     if (isImage && url && !broken) {
       return (
         <button
-          onClick={() => openPreview(url, part.mime)}
-          title={t("preview.openInPanel")}
+          onClick={() => openLightbox(url, part.mime, part.text)}
+          title={t("preview.clickToZoom")}
           className="my-2 inline-block cursor-zoom-in"
         >
           <img
@@ -468,7 +573,7 @@ function PartView({ part, live, plain }: { part: Part; live: boolean; plain?: bo
   return (
     <div className="relative">
       <Markdown text={part.text} />
-      {streaming ? <span className="stream-caret" /> : null}
+      {streaming ? <i className="stream-ring" aria-hidden="true" /> : null}
     </div>
   );
 }
@@ -491,7 +596,7 @@ function SubagentToolCard({ part, live }: { part: Part; live: boolean }) {
 function ThinkingCaret() {
   return (
     <div className="flex items-center gap-2 py-1 text-[12px] text-faint">
-      <Loader size={12} className="anim-spin shrink-0 text-accent" />
+      <Spin className="text-accent"><Loader size={12} /></Spin>
       <span className="anim-fade">…</span>
     </div>
   );

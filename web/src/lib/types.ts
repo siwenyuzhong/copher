@@ -107,6 +107,20 @@ export interface PermissionRequest {
 // 与 internal/session/manager.go 的 Waiting 对齐：一条会话正卡在没人回答的问题上。
 // 浏览器一条流只喂得起一个会话，看不见的问题不会自己冒出来 —— 侧栏靠这一份给卡住的
 // 会话挂一个「在等你回答」，而不是等用户自己撞上去。
+export interface BackgroundTask {
+  id: string;
+  scope?: string;
+  kind: "command" | "wait";
+  label: string;
+  state: "running" | "finished" | "failed" | "timeout" | "killed";
+  pid?: number;
+  timeoutMs?: number;
+  seconds?: number;
+  detail?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
 export interface Waiting {
   sessionID: string;
   title: string;
@@ -145,6 +159,7 @@ export interface ModelInfo {
   context: number;
   output?: number;
   reasoning?: boolean;
+  reasoningEffort?: string;
   vision?: boolean;
   free?: boolean;
   // 测试用的离线模型带的标记：服务端不会把它报给列表，前端再挡一道。

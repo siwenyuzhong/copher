@@ -18,6 +18,7 @@ import (
 
 	"copher/internal/attach"
 	"copher/internal/core"
+	"copher/internal/ocr"
 	"copher/internal/pdfx"
 )
 
@@ -132,7 +133,7 @@ func (InspectFile) Execute(ctx context.Context, env *Env, in json.RawMessage) (R
 				where, len(data), attach.MaxImageBytes)
 		}
 		// The file is already a picture, so the pixels are what there is to read.
-		return env.lookAt(ctx, []string{p}, fmt.Sprintf("%s (%s%s)", where, mime, dimensions(data)), a.Question)
+		return env.LookAt(ctx, []string{p}, fmt.Sprintf("%s (%s%s)", where, mime, dimensions(data)), a.Question)
 	}
 	if !isPDF(data, p) {
 		return Result{}, fmt.Errorf("%s is neither a picture nor a PDF (%d bytes, %s); `read` takes the text ones",
@@ -159,7 +160,7 @@ func (InspectFile) Execute(ctx context.Context, env *Env, in json.RawMessage) (R
 		return Result{}, fmt.Errorf("%s is a PDF with %s, and rendering its pages needs a program this machine does not have: %v",
 			where, why, rerr)
 	}
-	res, serr := env.lookAt(ctx, pages, fmt.Sprintf("%s, %s", where, note), a.Question)
+	res, serr := env.LookAt(ctx, pages, fmt.Sprintf("%s, %s", where, note), a.Question)
 	if serr != nil {
 		return Result{}, serr
 	}
@@ -185,14 +186,16 @@ func dimensions(data []byte) string {
 	return fmt.Sprintf(", %d×%d px", cfg.Width, cfg.Height)
 }
 
-// lookAt gets pixels in front of something that can see them, in the order of
+// LookAt gets pixels in front of something that can see them, in the order of
 // what they cost: the model already answering needs no second call, and only a
-// model that cannot see has to be told to find one that can.
+// model that cannot see has to be told to find one that can. The engine also
+// calls it for the pictures a user attached to a prompt the session's model
+// cannot see, so the fallback is the same reading inspect_file would give.
 //
 // Every branch says which of them happened. The one that would be easiest to get
 // away with — sending the request with the pictures stripped out and answering
 // from the file name — is the failure this tool exists to end.
-func (env *Env) lookAt(ctx context.Context, paths []string, what, question string) (Result, error) {
+func (env *Env) LookAt(ctx context.Context, paths []string, what, question string) (Result, error) {
 	if question == "" {
 		question = "Say what this holds: any text on it verbatim, the figures or tables in it, and how it is laid out."
 	}
@@ -201,34 +204,61 @@ func (env *Env) lookAt(ctx context.Context, paths []string, what, question strin
 		return Result{Output: out, Data: map[string]any{ImageArtifact: paths}}, nil
 	}
 	ref, _ := env.visionModel()
-	if ref == "" {
-		names := make([]string, 0, len(paths))
+	if ref != "" && env.Spawn != nil {
+		atts := make([]core.Attachment, 0, len(paths))
 		for _, p := range paths {
-			names = append(names, filepath.Base(p))
+			atts = append(atts, core.Attachment{Type: "file", Name: filepath.Base(p), Path: p})
 		}
-		return Result{}, fmt.Errorf("reading %s needs a model that can see, and this configuration has none (no model carries vision: true); the rendered pages are on disk at %s",
-			what, strings.Join(names, ", "))
-	}
-	atts := make([]core.Attachment, 0, len(paths))
-	for _, p := range paths {
-		atts = append(atts, core.Attachment{Type: "file", Name: filepath.Base(p), Path: p})
-	}
-	if env.Spawn == nil {
-		return Result{}, fmt.Errorf("reading %s needs %s, a model that can see, but this session cannot delegate work", what, ref)
-	}
-	res, err := env.Spawn(ctx, "general", "Answer this from the picture attached to your first prompt, and say nothing else:\n\n"+question,
-		core.SpawnOptions{RootCallID: env.CallID, Attach: atts, Model: ref})
-	if err != nil {
+		res, err := env.Spawn(ctx, "general", "Answer this from the picture attached to your first prompt, and say nothing else:\n\n"+question,
+			core.SpawnOptions{RootCallID: env.CallID, Attach: atts, Model: ref})
+		if err == nil {
+			// The reader is named because its answer is a reading, not the document: a
+			// later step has to be able to tell those apart.
+			here := env.Model
+			if here == "" {
+				here = "this session's model"
+			}
+			return Result{Output: fmt.Sprintf("%s cannot see pictures, so %s — a model configured for them — read %s. Its reading, not the file's own text:\n\n%s",
+				here, ref, what, clamp(env, res.Text, inspectOut))}, nil
+		}
+		if res, ok := env.localOCR(ctx, paths, what); ok {
+			return res, nil
+		}
 		return Result{}, fmt.Errorf("asking %s to look at %s: %w", ref, what, err)
 	}
-	// The reader is named because its answer is a reading, not the document: a
-	// later step has to be able to tell those apart.
-	here := env.Model
-	if here == "" {
-		here = "this session's model"
+	// No configured model can see (or this session cannot delegate): the machine's
+	// own OCR is the last reader before the picture goes unread.
+	if res, ok := env.localOCR(ctx, paths, what); ok {
+		return res, nil
 	}
-	return Result{Output: fmt.Sprintf("%s cannot see pictures, so %s — a model configured for them — read %s. Its reading, not the file's own text:\n\n%s",
-		here, ref, what, clamp(env, res.Text, inspectOut))}, nil
+	names := make([]string, 0, len(paths))
+	for _, p := range paths {
+		names = append(names, filepath.Base(p))
+	}
+	return Result{}, fmt.Errorf("reading %s needs a model that can see or a local OCR engine, and this machine offers neither (no model carries vision: true; macOS Vision needs swiftc, elsewhere tesseract must be on PATH); the rendered pages are on disk at %s",
+		what, strings.Join(names, ", "))
+}
+
+// localOCR reads the pictures with the machine's own text recogniser. It is a
+// reading of a different kind than a model's: only the words survive, so the
+// answer says so instead of letting a transcript mistake OCR lines for a
+// description of the whole picture.
+func (env *Env) localOCR(ctx context.Context, paths []string, what string) (Result, bool) {
+	var b strings.Builder
+	engine := ""
+	for _, p := range paths {
+		text, eng, err := ocr.Recognize(ctx, p)
+		if err != nil || strings.TrimSpace(text) == "" {
+			continue
+		}
+		engine = eng
+		fmt.Fprintf(&b, "--- %s ---\n%s\n\n", filepath.Base(p), strings.TrimSpace(text))
+	}
+	if b.Len() == 0 {
+		return Result{}, false
+	}
+	return Result{Output: fmt.Sprintf("%s was read by local OCR (%s) on this machine; no model saw the pixels. Below is the recognised text, line by line — layout, colours and figures are not captured, and glyphs may be misread:\n\n%s",
+		what, engine, clamp(env, b.String(), inspectOut))}, true
 }
 
 // modelSeesHere is whether the model this conversation is talking to gets the

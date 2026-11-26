@@ -3,8 +3,12 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -84,4 +88,55 @@ func TestShellInterruptsARunningCommandOnSteer(t *testing.T) {
 	if !strings.Contains(err.Error(), "signal") {
 		t.Fatalf("the interruption is not spelled as a signal: %v", err)
 	}
+}
+
+// The shell exits before the process it backgrounded, but that process keeps
+// stdout open. exec has consumed its own watch result by then, so its Cancel is
+// disarmed: without the tool's watcher, cancel parks in Wait forever.
+func TestShellCancelKillsBackgroundPipeHolder(t *testing.T) {
+	env := &Env{
+		Config:  &config.Config{Limits: config.Limits{ToolOutputBytes: 4096}},
+		Workdir: t.TempDir(),
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"command": "sleep 10 & echo $! > orphan.pid",
+		"timeout": 30000,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := (Shell{}).Execute(ctx, env, raw)
+		done <- err
+	}()
+
+	pidPath := filepath.Join(env.Workdir, "orphan.pid")
+	var pid int
+	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); {
+		if data, err := os.ReadFile(pidPath); err == nil {
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+			if pid > 0 {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pid == 0 {
+		t.Fatal("the background process never started")
+	}
+	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("cancel blocked on a background process holding the output pipe")
+	}
+	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); {
+		if err := syscall.Kill(pid, 0); err != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("background process %d survived cancel", pid)
 }

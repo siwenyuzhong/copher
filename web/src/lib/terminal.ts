@@ -5,7 +5,7 @@
 // 帧里的数据一律 base64：服务端那头 pty 是字节流，一个多字节字符可能正好横跨一次读，
 // 所以两端都不能把"一段输出"当成一段文本，只能传字节再各自解码。
 
-import { api, getToken } from "./api";
+import { api, getToken, apiURL } from "./api";
 
 export interface TerminalInfo {
   id: string;
@@ -65,12 +65,14 @@ export function listTerminals(scope?: string): Promise<TerminalInfo[]> {
   return api<TerminalInfo[]>(`/api/terminals${q}`);
 }
 
-// 服务端这一路只接受 {command,cwd,scope,cols,rows}：新终端只能是这台机器上的 shell，
-// 连到服务器上去是 terminal 工具（经权限引擎）的活儿，页面不能在这里绕过去。
+// 服务端这一路只接受 {command,cwd,scope,sid,cols,rows}：新终端只能是这台机器上的
+// shell，连到服务器上去是 terminal 工具（经权限引擎）的活儿，页面不能在这里绕过去。
+// sid 是"这一页在替哪条会话开终端"：本页的终端在 http 作用域里，cwd 落在那条会话的
+// 项目目录（可能是另一个工作区）时，服务端要按会话的记录放行。
 export function spawnTerminal(
   cols: number,
   rows: number,
-  opts: { scope?: string; cwd?: string; command?: string } = {},
+  opts: { scope?: string; cwd?: string; command?: string; sid?: string } = {},
 ): Promise<TerminalInfo> {
   return api<TerminalInfo>("/api/terminals", {
     method: "POST",
@@ -80,6 +82,7 @@ export function spawnTerminal(
       scope: opts.scope || undefined,
       cwd: opts.cwd || undefined,
       command: opts.command || undefined,
+      sid: opts.sid || undefined,
     },
   });
 }
@@ -132,8 +135,10 @@ export function openTerminal(
   let taking = !!intent.take;
 
   const url = () => {
-    const u = new URL(`/api/terminals/${id}/attach`, location.origin);
-    u.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const full = apiURL(`/api/terminals/${id}/attach`);
+    const u = new URL(full, location.origin);
+    // 远程 base 是 https 就走 wss，否则 ws；同源时按本页协议判断，保持原行为。
+    u.protocol = full.startsWith("https") ? "wss:" : full.startsWith("http") ? "ws:" : location.protocol === "https:" ? "wss:" : "ws:";
     const t = getToken();
     if (t) u.searchParams.set("token", t);
     // 作用域得说清楚：终端 id 单独不够 reach 到不属于这一格的会话，服务端按 scope 挡。

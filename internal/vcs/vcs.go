@@ -229,6 +229,91 @@ func (r *Repo) CurrentCommit(ctx context.Context) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// PushResult says what a one-click publish did, because the button in the Git page
+// does up to three things at once and the screen has to be able to say which.
+type PushResult struct {
+	Committed bool   `json:"committed"`
+	Hash      string `json:"hash,omitempty"`
+	Branch    string `json:"branch"`
+	Upstream  string `json:"upstream"`
+	Output    string `json:"output,omitempty"`
+}
+
+// Push stages everything, commits it when there is something to commit, and pushes
+// the branch to its upstream.
+//
+// It is the whole sequence on purpose. "Push" over a dirty worktree pushes nothing —
+// git would answer "Everything up-to-date" while the user's edits sit uncommitted —
+// so a button with that name has to carry the edits to the remote in the same click;
+// splitting it into stage, commit and push would ask the user to perform the three
+// steps the button exists to spare them.
+//
+// Two things are deliberately not guessed. A detached HEAD has no branch to push, and
+// a branch without an upstream is pushed to `origin` under its own name — never to
+// whichever remote happens to be fetched from, because a first push is what creates a
+// branch on somebody's remote. An empty message becomes a subject naming the files, so
+// a click always leaves a commit that says something.
+func (r *Repo) Push(ctx context.Context, message string) (PushResult, error) {
+	st, err := r.Status(ctx)
+	if err != nil {
+		return PushResult{}, err
+	}
+	// `status -b` says "HEAD (no branch)" on a detached checkout, and a bare "HEAD"
+	// is what rev-parse style answers give; both mean there is nothing to push.
+	if st.Branch == "" || st.Branch == "HEAD" || strings.HasPrefix(st.Branch, "HEAD ") {
+		return PushResult{}, fmt.Errorf("detached HEAD: check out a branch before pushing")
+	}
+	res := PushResult{Branch: st.Branch, Upstream: st.Upstream}
+
+	// -A rather than `add .`: deletions are edits too, and the files the user means
+	// are the ones the Git page is already listing under "not clean".
+	if _, err := r.git(ctx, "add", "-A"); err != nil {
+		return res, err
+	}
+	staged, err := r.git(ctx, "diff", "--cached", "--name-only")
+	if err != nil {
+		return res, err
+	}
+	var changed []string
+	for _, line := range strings.Split(staged, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			changed = append(changed, line)
+		}
+	}
+	if len(changed) > 0 {
+		msg := strings.TrimSpace(message)
+		if msg == "" {
+			msg = "copher: update " + strings.Join(changed[:min(len(changed), 3)], ", ")
+			if len(changed) > 3 {
+				msg += fmt.Sprintf(" and %d more", len(changed)-3)
+			}
+		}
+		if _, err := r.git(ctx, "commit", "-m", msg); err != nil {
+			return res, err
+		}
+		res.Committed = true
+		if hash, err := r.CurrentCommit(ctx); err == nil {
+			res.Hash = hash
+		}
+	}
+
+	args := []string{"push"}
+	if res.Upstream != "" {
+		// The upstream field of `status -b` is "origin/main"; push takes the branch's
+		// own name and lets the configured upstream be the target.
+		args = append(args, res.Upstream[:strings.LastIndex(res.Upstream, "/")], st.Branch)
+	} else {
+		args = append(args, "-u", "origin", st.Branch)
+		res.Upstream = "origin/" + st.Branch
+	}
+	if out, err := r.gitLimit(ctx, 64<<10, args...); err != nil {
+		return res, err
+	} else {
+		res.Output = strings.TrimSpace(out)
+	}
+	return res, nil
+}
+
 // Run executes git inside the repository and returns its output. The read-only
 // helpers above cover what the status line and snapshots need; the git tool needs
 // the rest of the command set.

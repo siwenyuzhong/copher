@@ -27,6 +27,7 @@ import vim from "highlight.js/lib/languages/vim";
 import nginx from "highlight.js/lib/languages/nginx";
 import { Check, Copy } from "lucide-react";
 import { cn } from "./ui";
+import { revealPath } from "@/lib/fs";
 import { useStore } from "@/store/useStore";
 
 // 只注册 common 那三十七种时，模型写 ```dockerfile / ```properties / ```nginx 这类块会被
@@ -66,8 +67,12 @@ const LANGUAGE_ALIASES = {
 // 正文里出现的本机文件路径（回复常说的"保存在 /Users/…/x.md。"）要能点了就预览。
 // react-markdown 会把自定义 scheme 的链接洗掉，所以不造 <a>：rehype 插件在文本节点里
 // 插一个 filelink 元素，组件表里再把它接到 openPreview 上。
-// 只认绝对路径（/ 或 ~/ 开头）+ 扩展名收尾；中文句读（。，；、）天然截断匹配。
-const PATH_SOURCE = String.raw`(?:~?\/)[^\s'"<>,;()（）【】\[\]{}，。；、！？：；\\]*\.[A-Za-z][A-Za-z0-9]{0,7}`;
+// 绝对路径（/ 或 ~/ 开头）与带目录的相对路径（desktop/src-tauri/…/Copher.app，结论里
+// 报产物路径最常见的写法）都认；扩展名收尾，中文句读（。，；、）天然截断匹配。
+// 相对路径要求至少一层目录：裸文件名（package.json）在散文里太容易是泛指而非引用。
+const PATH_SOURCE =
+  String.raw`(?:~?\/)[^\s'"<>,;()（）【】\[\]{}，。；、！？：；\\]*\.[A-Za-z][A-Za-z0-9]{0,7}` +
+  String.raw`|(?:\.\/)?(?!\.\.\/)[A-Za-z0-9_@.\-]+(?:\/[A-Za-z0-9_@.\-]+)+\.[A-Za-z][A-Za-z0-9]{0,7}`;
 // 匹配起点前如果是字母数字或 : / . - 等，说明它在别的词或 URL 里（http://x/a.png），丢弃
 const BAD_PREV = /[A-Za-z0-9:_.\-/~]/;
 // 围栏代码块与既有链接不动。行内 code 单独判：模型几乎都写成 `/path/to/x.md`，
@@ -154,18 +159,26 @@ function rehypeFileLinks() {
   return (tree: any) => walkHast(tree);
 }
 
+// 点正文里的路径：直接在右侧预览这份文件的内容（markdown 渲染、代码高亮、图片……
+// 与文件抽屉共用 FileRender）。要看它周围的文件，预览面板上有「在目录树中显示」；
+// 右键仍然是在本地目录中显示。
 function FileLink({ path, code, children }: { path: string; code?: boolean; children?: React.ReactNode }) {
   const openPreview = useStore((s) => s.openPreview);
+  const open = () => openPreview(path);
   return (
     <span
       role="link"
       tabIndex={0}
       title={path}
-      onClick={() => openPreview(path)}
+      onClick={open}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        void revealPath(path);
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          openPreview(path);
+          open();
         }
       }}
       className={cn(

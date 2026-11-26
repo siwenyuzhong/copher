@@ -119,6 +119,19 @@ export async function openExternal(url: string): Promise<void> {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
+// 用系统默认程序打开一个本机文件（右键树中文件跳转）。壳的 shell 插件 open 命令
+// 走系统 open，对文件路径与 URL 一视同仁；权限 shell:default 已放行。浏览器里没有壳，
+// 没有系统默认程序这一说，静默返回让调用方收场。
+export async function openFile(path: string): Promise<void> {
+  const call = invoke();
+  if (!call) return;
+  try {
+    await call("plugin:shell|open", { path });
+  } catch {
+    // 权限或路径没放行：树里这一项打不开，不必打断整个面板
+  }
+}
+
 // 预览的全屏要占满整个应用窗口，而不是网页里的一块矩形，所以进壳要一次窗口级全屏。
 // 浏览器里没有壳，退回 DOM 全屏；两边都失败时覆盖层本身仍然铺满视口。
 export async function setWindowFullscreen(on: boolean): Promise<void> {
@@ -140,4 +153,39 @@ export async function setWindowFullscreen(on: boolean): Promise<void> {
   } catch {
     // 某些浏览器拒绝在非用户手势里全屏
   }
+}
+
+// FCM：手机端壳里取注册 token，并监听推送事件。桌面端与浏览器里全部 no-op——
+// 桌面端没有 FCM，调用方应先 isDesktop() 再走这里；取不到 token 返回 null。
+export async function getFcmToken(): Promise<string | null> {
+  const call = invoke();
+  if (!call) return null;
+  try {
+    const res = await call<{ token: string }>("plugin:fcm|getToken");
+    return res?.token || null;
+  } catch {
+    return null;
+  }
+}
+
+// 监听 FCM 推送事件，回调拿到 { title, body, ...data }。不在壳里或注册失败时
+// 返回 null，调用方据此跳过。返回的清理函数用于卸载时退订。
+export function onFcmMessage(cb: (msg: { title: string; body: string; data?: Record<string, string> }) => void): (() => void) | null {
+  const listen = (window as any).__TAURI__?.event?.listen;
+  if (typeof listen !== "function") return null;
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen("fcm-message", (e: any) => {
+    const payload = e?.payload || {};
+    cb({ title: String(payload.title ?? ""), body: String(payload.body ?? ""), data: payload });
+  })
+    .then((dispose: () => void) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
 }

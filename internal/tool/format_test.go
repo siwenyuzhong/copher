@@ -87,3 +87,34 @@ func TestWritesWithoutFormatter(t *testing.T) {
 		t.Fatalf("unexpected content %q", data)
 	}
 }
+
+// A write whose content field never arrived (a gateway cut the argument stream)
+// must fail instead of silently replacing the file with zero bytes; an explicit
+// empty string remains a legitimate way to empty a file.
+func TestWriteWithoutContentWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := &Env{Workdir: dir, Root: dir, Config: cfg}
+	path := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(path, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in, _ := json.Marshal(map[string]any{"path": path})
+	if _, err := (Write{}).Execute(context.Background(), env, in); err == nil {
+		t.Fatal("write without content succeeded; it must refuse")
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != "keep me" {
+		t.Fatalf("refused write still touched the file: %q", data)
+	}
+	in, _ = json.Marshal(map[string]any{"path": path, "content": ""})
+	if _, err := (Write{}).Execute(context.Background(), env, in); err != nil {
+		t.Fatalf("explicit empty content must stay allowed: %v", err)
+	}
+	if data, _ := os.ReadFile(path); len(data) != 0 {
+		t.Fatalf("explicit empty content did not empty the file: %q", data)
+	}
+}

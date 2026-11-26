@@ -81,14 +81,24 @@ export function FormDialog() {
   const form = forms[0] as FormRequest | undefined;
 
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
+  // 自定义答案：有选项的题目也留一条自己写的口子。输入非空时以它为准，选项选择失效；
+  // 与 answers 分开存，选项与自填互不污染，清空自填即回到选项。
+  const [custom, setCustom] = useState<Record<string, string>>({});
   useEffect(() => {
     setAnswers({});
+    setCustom({});
   }, [form?.id]);
 
   if (!form) return null;
 
+  // 每题的最终答案：自定义文本优先，否则用选中的选项。
+  const finalAnswers: Record<string, unknown> = { ...answers };
+  for (const [id, text] of Object.entries(custom)) {
+    if (text.trim()) finalAnswers[id] = text.trim();
+  }
+
   const complete = form.questions.every((q) => {
-    const v = answers[q.id];
+    const v = finalAnswers[q.id];
     return Array.isArray(v) ? v.length > 0 : typeof v === "string" ? v.length > 0 : v !== undefined;
   });
 
@@ -117,9 +127,11 @@ export function FormDialog() {
                   <div className="space-y-1.5">
                     {q.options.map((o, i) => {
                       const oval = o.value ?? o.label;
-                      const selected = q.multiple
+                      // 写了自定义答案时，选项在视觉上让位：不再显示选中态。
+                      const customOn = !!custom[q.id]?.trim();
+                      const selected = !customOn && (q.multiple
                         ? Array.isArray(value) && value.includes(oval)
-                        : value === oval;
+                        : value === oval);
                       return (
                         <button
                           key={i}
@@ -152,6 +164,17 @@ export function FormDialog() {
                         </button>
                       );
                     })}
+                    {/* 自定义答案：以上选项都不是时，在这里写下自己的答案。
+                        与选项互斥 —— 写了文字就以它为准，选项的选中态会让位。 */}
+                    <div className="pt-0.5">
+                      <input
+                        value={custom[q.id] || ""}
+                        onChange={(e) => setCustom((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                        placeholder={t("form.customAnswer")}
+                        aria-label={t("form.customAnswer")}
+                        className={cn(inputCls, "h-9")}
+                      />
+                    </div>
                   </div>
                 ) : (
                   <input
@@ -174,7 +197,7 @@ export function FormDialog() {
           </button>
           <button
             disabled={!complete}
-            onClick={() => void replyForm(form.id, answers)}
+            onClick={() => void replyForm(form.id, finalAnswers)}
             className="rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-40"
           >
             {t("form.submit")}

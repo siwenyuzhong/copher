@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowUp, Check, Copy, Download, File, FileText, Folder, FolderOpen, Image as ImageIcon, Link2, Maximize2, Minimize2, Music, RefreshCw, Search, Video, X } from "lucide-react";
 import { btnGhost, cn, EmptyState, inputCls, Spinner } from "../ui";
 import { ErrorRow, FileRender } from "../FileRender";
@@ -24,31 +24,56 @@ export function FilesPanel() {
   const lang = useStore((s) => s.lang);
   // 服务端的项目外读取边界按当前会话的记录判定，浏览与预览都要带上它
   const sid = useStore((s) => s.currentID) || "";
-  const [dir, setDir] = useState("");
+  // 任务的项目目录：当前会话的工作目录，草稿阶段退回服务端工作区。在某个分类下
+  // 新建的任务，location 就是那个分类的目录 —— 这一列跟着它打开，而不是跟着 sidecar
+  // 启动时的那个工作区。
+  const location = useStore((s) => s.current?.location || "");
+  const workdir = useStore((s) => s.workdir);
+  const root = location || workdir || "";
+  const [dir, setDir] = useState(root);
   const [filter, setFilter] = useState("");
   const [file, setFile] = useState<FsEntry | null>(null);
+
+  // 换任务跟着换目录：浏览位置回到那个任务的项目根，而不是上一段的子目录。
+  // root 是空串（还没拿到工作区）时不折腾，等它落地再摆正。
+  useEffect(() => {
+    setDir(root);
+    setFile(null);
+    setFilter("");
+  }, [root]);
 
   const list = useFetch<{ path: string; entries: FsEntry[] }>(
     `/api/fs?path=${encodeURIComponent(dir)}${sidParam(sid)}`,
     [dir, sid],
   );
   // 媒体与 office 文档由 FileRender 自己按 rawURL 取字节，其余先取文本预览
-  const needsText = file ? !usesRawBytes(kindOf(file.path)) : false;
+  const kind = file ? kindOf(file.path) : null;
+  const needsText = kind ? !usesRawBytes(kind) : false;
+  // html 取全量：截断会切掉尾部脚本/样式，iframe 里就是一片空白（与 PreviewPanel 同策）
+  const limit = kind === "html" ? "" : `&limit=${PREVIEW_LINES}`;
   const preview = useFetch<FsFile>(
     file && needsText
-      ? `/api/fs/file?path=${encodeURIComponent(file.path)}${sidParam(sid)}&offset=1&limit=${PREVIEW_LINES}`
+      ? `/api/fs/file?path=${encodeURIComponent(file.path)}${sidParam(sid)}&offset=1${limit}`
       : null,
     [file?.path, sid],
   );
 
-  const entries = list.data?.entries ?? [];
+  // 这里始终按绝对路径浏览：一个任务可能落在别的项目目录（分类）里，服务端回的是
+  // "它接受的那个根"下的相对路径，而拼回绝对路径才不依赖服务端选中了哪个根。子项、
+  // 预览、下载都拿这份绝对路径，切换根目录时也不会串到别的项目上去。
+  const normRoot = root.replace(/\/+$/, "");
+  const join = (name: string) => (dir ? `${dir.replace(/\/+$/, "")}/${name}` : name);
+  const entries = (list.data?.entries ?? []).map((e) => ({ ...e, path: join(e.name) }));
   const needle = filter.trim().toLowerCase();
   const shown = needle ? entries.filter((e) => e.name.toLowerCase().includes(needle)) : entries;
 
+  // 往上不越过项目根：再往上一层可能已经出了这条会话能读的范围。
+  const canUp = !!dir && (!normRoot || dir !== normRoot);
   const goUp = () => {
-    if (!dir) return;
+    if (!canUp) return;
     const i = dir.lastIndexOf("/");
-    setDir(i < 0 ? "" : dir.slice(0, i));
+    const parent = i <= 0 ? "" : dir.slice(0, i);
+    setDir(normRoot && (parent === "" || !parent.startsWith(normRoot)) ? normRoot : parent);
   };
 
   const openEntry = (e: FsEntry) => {
@@ -65,7 +90,7 @@ export function FilesPanel() {
       <div className={cn("flex items-center gap-1.5 rounded-[10px] border border-line bg-sunken px-1.5 py-1")}>
         <button
           onClick={goUp}
-          disabled={!dir}
+          disabled={!canUp}
           className={cn(btnGhost, "px-1.5 disabled:opacity-30")}
           title={t("files.up")}
         >

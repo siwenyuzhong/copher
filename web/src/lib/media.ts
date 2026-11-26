@@ -1,4 +1,4 @@
-import { getToken } from "./api";
+import { getToken, apiURL } from "./api";
 import { extOf } from "./format";
 import { useStore } from "@/store/useStore";
 
@@ -15,7 +15,7 @@ import { useStore } from "@/store/useStore";
 // 响应式，取一次即可。
 export function rawURL(path: string, mime?: string, sid?: string): string {
   if (path.startsWith("data:")) return path;
-  const u = new URL("/api/fs/raw", location.origin);
+  const u = new URL(apiURL("/api/fs/raw"), location.origin);
   u.searchParams.set("path", path);
   const name = nameOf(path, mime);
   if (name !== path.split("/").pop()) u.searchParams.set("name", name);

@@ -23,7 +23,8 @@ pub struct Server {
     stopping: AtomicBool,
     /// The token handed to the live sidecar. Reusing it within one app run is what
     /// lets a workspace switch keep the window on the same URL instead of navigating;
-    /// see `lib::serve`. Memory only — it is never written to disk or to a log.
+    /// see `lib::serve`. Persisted in the desktop settings file so a phone that
+    /// stored it keeps working after the app is relaunched; never logged.
     token: Mutex<Option<String>>,
     /// The `(port, token)` the window was last pointed at, so the next start can tell
     /// whether the address it is about to build is one the window already sits on.
@@ -145,6 +146,24 @@ fn token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The token from the settings file, generating and saving one on first launch.
+///
+/// The sidecar only ever receives this value, so the phone's stored credential
+/// survives a desktop restart. A damaged settings file falls back to defaults,
+/// in which case a fresh token is generated and written back.
+fn remembered_token(app: &AppHandle) -> Result<String, String> {
+    let mut current = crate::settings::load(app);
+    if let Some(token) = current.token.clone() {
+        return Ok(token);
+    }
+    let token = token()?;
+    current.token = Some(token.clone());
+    if let Err(e) = crate::settings::save(app, &current) {
+        eprintln!("[copher-desktop] token 没能保存: {e}");
+    }
+    Ok(token)
+}
+
 /// `/healthz` needs no token, so it is the cheapest proof that the process behind
 /// the port is copher rather than whatever else grabbed it.
 fn healthy(port: u16) -> bool {
@@ -193,12 +212,13 @@ pub async fn start(app: &AppHandle, workspace: PathBuf, db: Option<String>) -> R
             },
         };
         avoid.push(port);
-        // One token for the whole app run: a workspace switch restarts the sidecar on
-        // the same port, and a different token would make the URL change, which is the
-        // reload the window is meant to avoid. A retry on a fresh port keeps it too.
+        // One token across app runs: a workspace switch restarts the sidecar on the
+        // same port, and a different token would make the URL change, which is the
+        // reload the window is meant to avoid. Persisting it also keeps a phone's
+        // stored TokenGate credential valid across desktop restarts.
         let token = match app.state::<Server>().cached_token() {
             Some(token) => token,
-            None => token()?,
+            None => remembered_token(app)?,
         };
         let started = spawn(app, port, &token, &workspace, db.clone()).await?;
         let ready = tauri::async_runtime::spawn_blocking(move || {

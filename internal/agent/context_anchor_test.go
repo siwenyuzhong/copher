@@ -99,17 +99,60 @@ func TestRenderTaskPlanStatesBlockersAndNext(t *testing.T) {
 	}
 }
 
-func TestTaskObjectiveIsTheFirstUserMessageVerbatim(t *testing.T) {
+// The objective is the task in hand, and a session that moved on must anchor the
+// new one: replaying the first request of a long session makes a compacted turn
+// resume work the user finished turns ago.
+func TestTaskObjectiveIsTheNewestUserMessage(t *testing.T) {
 	msgs := []*core.Message{
 		{Role: core.RoleUser, Parts: []*core.Part{{Type: core.PartText, Text: "第一个请求"}}},
 		{Role: core.RoleAssistant, Parts: []*core.Part{{Type: core.PartText, Text: "回答"}}},
 		{Role: core.RoleUser, Parts: []*core.Part{{Type: core.PartText, Text: "后来的插话"}}},
 	}
-	if got := taskObjective(msgs); got != "第一个请求" {
-		t.Fatalf("objective = %q, want the first user message verbatim", got)
+	if got := taskObjective(msgs); got != "后来的插话" {
+		t.Fatalf("objective = %q, want the newest user message verbatim", got)
 	}
-	if taskObjective(nil) != "" {
-		t.Fatal("no messages must yield no objective")
+	if got := sessionGoal(msgs); got != "第一个请求" {
+		t.Fatalf("goal = %q, want the first user message verbatim", got)
+	}
+	if taskObjective(nil) != "" || sessionGoal(nil) != "" {
+		t.Fatal("no messages must yield no objective and no goal")
+	}
+}
+
+// Once the session has moved on and a fold pushed the old goal out of the raw
+// window, the anchor carries both: the new objective as the task to work, the
+// old goal as the backdrop. Without the split the model replays the old task.
+func TestTaskAnchorCarriesNewObjectiveAndOriginalGoal(t *testing.T) {
+	e, _ := anchorEngine(t, nil)
+	h := &fakeHost{id: "s1", workdir: e.cfg.Workdir, msgs: []*core.Message{
+		{ID: "u1", Role: core.RoleUser, Parts: []*core.Part{{Type: core.PartText, Text: "旧任务：逆向一个 APK"}}},
+		{ID: "a1", Role: core.RoleAssistant, Parts: []*core.Part{{Type: core.PartText, Text: "完成"}}},
+		{ID: "c1", Role: core.RoleCompaction, SummaryOf: 2, Parts: []*core.Part{{Type: core.PartText, Text: "旧任务已完成"}}},
+		{ID: "u2", Role: core.RoleUser, Parts: []*core.Part{{Type: core.PartText, Text: "新任务：检查这个 lnk"}}},
+	}}
+	if !goalFolded(h.msgs) || objectiveFolded(h.msgs) {
+		t.Fatalf("goal folded = %v, objective folded = %v: the fixture needs the old goal folded and the new one raw",
+			goalFolded(h.msgs), objectiveFolded(h.msgs))
+	}
+	got := e.systemPrompt(h, config.Agent{Mode: "primary", Tools: []string{"read"}}, "旧任务已完成")
+	if !strings.Contains(got, "<session_goal>\n旧任务：逆向一个 APK\n</session_goal>") {
+		t.Errorf("the original goal is missing from the anchor:\n%s", got)
+	}
+	if strings.Contains(got, "<task_objective>") {
+		t.Errorf("the current objective is still verbatim, so the anchor must not repeat it:\n%s", got)
+	}
+
+	// Both folded: the current objective is the one the plan is worked against.
+	h.msgs = append(h.msgs, &core.Message{ID: "c2", Role: core.RoleCompaction, SummaryOf: 4,
+		Parts: []*core.Part{{Type: core.PartText, Text: "两次折叠"}}})
+	got = e.systemPrompt(h, config.Agent{Mode: "primary", Tools: []string{"read"}}, "两次折叠")
+	for _, want := range []string{
+		"<task_objective>\n新任务：检查这个 lnk\n</task_objective>",
+		"<session_goal>\n旧任务：逆向一个 APK\n</session_goal>",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("post-fold anchor missing %q:\n%s", want, got)
+		}
 	}
 }
 

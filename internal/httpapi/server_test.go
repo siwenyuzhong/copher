@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,41 @@ func TestHTTPAPI(t *testing.T) {
 	if !sawCreated {
 		t.Fatal("SSE replay did not include session.created")
 	}
+
+	// A notice is published to the live bus and deliberately never persisted. When the
+	// client came back it asked to continue from lastSeq — the durable end — and the in-
+	// memory ring handed the notice over again, so a finished sleep announced
+	// "后台等待已结束" every time the session was reopened. A replay carries what was
+	// missed, not a restatement of what already happened.
+	if actor, err := application.Sessions.Get(context.Background(), meta.ID); err != nil {
+		t.Fatal(err)
+	} else {
+		actor.Emit(core.EvNotice, map[string]any{"level": "info", "message": "后台等待已结束：sleep 180s"})
+	}
+	var durable struct {
+		LastSeq uint64 `json:"lastSeq"`
+	}
+	c.json(http.MethodGet, "/api/sessions/"+meta.ID+"/events?limit=1", nil, &durable)
+
+	rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
+	req, _ = http.NewRequestWithContext(rctx, http.MethodGet,
+		ts.URL+"/api/sessions/"+meta.ID+"/event?after="+strconv.FormatUint(durable.LastSeq, 10), nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	replay, err := ts.Client().Do(req)
+	if err != nil {
+		rcancel()
+		t.Fatal(err)
+	}
+	replayScan := bufio.NewScanner(replay.Body)
+	for replayScan.Scan() {
+		if strings.Contains(replayScan.Text(), "后台等待已结束") {
+			rcancel()
+			replay.Body.Close()
+			t.Fatal("SSE replay repeated an ephemeral notice")
+		}
+	}
+	rcancel()
+	replay.Body.Close()
 
 	// Path escaping is rejected by the FS API.
 	res, _ = c.do(http.MethodGet, "/api/fs?path=../../../../etc", c.token, nil)

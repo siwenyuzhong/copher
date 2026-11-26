@@ -8,12 +8,13 @@ import { saveTextFile } from "./desktop";
 // 桌面壳（webview 是远程 origin，锚点下载不可靠）走 save_text_file 命令弹原生「另存为」。
 // 收进文件的正文就是面板里那三格渲染的同一份数据，不另写一种讲法。
 
-export type ExportSection = "answer" | "process" | "system";
+export type ExportSection = "answer" | "process" | "system" | "full";
 
 const HEADINGS: Record<ExportSection, string> = {
   answer: "结论",
   process: "思考过程",
   system: "系统消息",
+  full: "思考过程与结论",
 };
 
 // 与 MessageItem.tsx:392 的 textOf 同一件事，不引组件只搬逻辑：notice 卡片认前缀挑
@@ -44,7 +45,15 @@ function sectionText(turn: Turn, section: ExportSection): string {
   }
   const body = processText(liveRows(process, FULL_ROWS));
   const metrics = metricsText(turn);
-  return metrics ? `${body}\n\n---\n\n${metrics}` : body;
+  const processBlock = metrics ? `${body}\n\n---\n\n${metrics}` : body;
+  if (section === "full") {
+    // 「一键下载思考过程」要的是整轮：先按屏幕顺序给过程，再单起一段放结论。
+    // 两份都走各自 tab 的同一份文本，不另造一种讲法。
+    const conclusion = answer.map((n) => n.part.text || "").filter(Boolean).join("\n\n");
+    const chunks = [processBlock, conclusion].filter(Boolean);
+    return chunks.join("\n\n---\n\n");
+  }
+  return processBlock;
 }
 
 // 回合总耗时常常是几分钟，fmtDur 只到秒，读起来是一长串小数；这里补一个分到秒的写法。

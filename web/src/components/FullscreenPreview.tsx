@@ -13,8 +13,9 @@ import { setWindowFullscreen } from "@/lib/desktop";
 //
 // 全屏要占满整个应用窗口，所以进壳要一次窗口级全屏；浏览器里没有壳，退回 DOM 全屏，
 // 两边都失败时遮罩本身仍然铺满视口（lib/desktop.ts: setWindowFullscreen）。
-export function useFullscreenPreview(resetKey?: string | null) {
+export function useFullscreenPreview(resetKey?: string | null, opts?: { exitOnEsc?: boolean }) {
   const [full, setFull] = useState(false);
+  const exitOnEsc = opts?.exitOnEsc ?? true;
 
   // 换文件不带着上一份的全屏跑：预览另一页时先回到侧栏尺寸
   useEffect(() => setFull(false), [resetKey]);
@@ -39,13 +40,13 @@ export function useFullscreenPreview(resetKey?: string | null) {
   );
 
   useEffect(() => {
-    if (!full) return;
+    if (!full || !exitOnEsc) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setFull(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [full]);
+  }, [full, exitOnEsc]);
 
   return {
     full,

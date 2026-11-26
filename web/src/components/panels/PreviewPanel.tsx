@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Copy, Download, ExternalLink, FileText, Maximize2, Minimize2, RefreshCw, ShieldCheck } from "lucide-react";
+import { ArrowUp, Check, Copy, Download, ExternalLink, FileText, FolderTree, Maximize2, Minimize2, RefreshCw, ShieldCheck } from "lucide-react";
 import { FileRender } from "../FileRender";
 import { FullscreenOverlay, useFullscreenPreview } from "../FullscreenPreview";
 import { btnGhost, cn, EmptyState } from "../ui";
@@ -9,6 +9,7 @@ import { api } from "@/lib/api";
 import { useFetch } from "@/lib/useFetch";
 import { rawURL, nameOf, sidParam } from "@/lib/media";
 import { openExternal } from "@/lib/desktop";
+import { treeTarget } from "@/lib/fs";
 import { kindOf, usesRawBytes } from "@/lib/filekind";
 import { fmtBytes, langOfPath } from "@/lib/format";
 import { useStore } from "@/store/useStore";
@@ -29,14 +30,19 @@ export function PreviewPanel() {
   const mime = useStore((s) => s.previewMime) || "";
   // 服务端拿当前会话的记录作为项目外的读取边界：点了什么，就是这次对话里出现过什么
   const sid = useStore((s) => s.currentID) || "";
+  const openTree = useStore((s) => s.openTree);
+  const workdir = useStore((s) => s.workdir);
   const [copied, setCopied] = useState(false);
   const { full, toggle } = useFullscreenPreview(path);
 
   const kind = path ? kindOf(path, mime) : null;
   const needsText = kind ? !usesRawBytes(kind) : false;
+  // html 取全量：iframe 里渲染的是文档本身，按行截断会切掉尾部的 <script>/<style>，
+  // 生成的手册正文常由尾部脚本注入，截了就是整页空白。服务端仍有 2MB 上限兜底。
+  const limit = kind === "html" ? "" : `&limit=${PREVIEW_LINES}`;
   const file = useFetch<FsFile>(
     path && needsText
-      ? `/api/fs/file?path=${encodeURIComponent(path)}${sidParam(sid)}&offset=1&limit=${PREVIEW_LINES}`
+      ? `/api/fs/file?path=${encodeURIComponent(path)}${sidParam(sid)}&offset=1${limit}`
       : null,
     [path, sid],
   );
@@ -74,6 +80,28 @@ export function PreviewPanel() {
           {copied ? <Check size={12} className="text-ok" /> : <Copy size={12} />}
         </button>
       ) : null}
+      {/* 返回上一级：预览完一个文件，最常去的下一步就是它所在的目录。以父目录为树根、
+          仍定位到这个文件 —— 树里的 ↑ 还能接着往上走。 */}
+      <button
+        onClick={() => {
+          const i = path.lastIndexOf("/");
+          openTree(i < 0 ? "" : path.slice(0, i), path);
+        }}
+        className={cn(btnGhost, "shrink-0 px-1.5")}
+        title={t("preview.upDir")}
+      >
+        <ArrowUp size={12} />
+      </button>
+      <button
+        onClick={() => {
+          const { root, focus } = treeTarget(path, workdir);
+          openTree(root, focus);
+        }}
+        className={cn(btnGhost, "shrink-0 px-1.5")}
+        title={t("preview.showTree")}
+      >
+        <FolderTree size={12} />
+      </button>
       <button
         onClick={() => void openExternal(rawURL(path, mime, sid))}
         className={cn(btnGhost, "shrink-0 px-1.5")}

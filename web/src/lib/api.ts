@@ -1,6 +1,31 @@
 const TOKEN_KEY = "copher_token";
+const BASE_KEY = "copher_base";
 
 let token = typeof localStorage !== "undefined" ? localStorage.getItem(TOKEN_KEY) || "" : "";
+
+// 远程连接地址：桌面端同源时留空，所有 /api/* 请求走相对路径；手机端连远程
+// copher serve 时，在此存 http://192.168.x.x:4096 这类地址，请求拼到该 base 上。
+// 空值与不设等价，保证桌面端行为完全不变。
+let base = typeof localStorage !== "undefined" ? localStorage.getItem(BASE_KEY) || "" : "";
+
+// 把一个 /api/... 路径拼成完整 URL。base 为空时原样返回，保持同源相对路径。
+export function apiURL(path: string): string {
+  if (!base || path.startsWith("http")) return path;
+  // 去掉 base 末尾的斜杠，避免双斜杠
+  return `${base.replace(/\/+$/, "")}${path}`;
+}
+
+export function getBase() {
+  return base;
+}
+export function setBase(b: string) {
+  base = b.trim();
+  if (typeof localStorage !== "undefined") localStorage.setItem(BASE_KEY, base);
+}
+export function clearBase() {
+  base = "";
+  if (typeof localStorage !== "undefined") localStorage.removeItem(BASE_KEY);
+}
 
 // 地址里的凭据有两种写法，都只在本页第一次打开时被收进 localStorage，之后就该抹掉：
 // 页面自己不会写 localStorage，首访不带上的话静态壳子会停在 token 卡片上，让人以为
@@ -67,7 +92,7 @@ export class ApiError extends Error {
 }
 
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(apiURL(path), {
     method: opts.method || "GET",
     headers: headers(opts.body !== undefined),
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -93,7 +118,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 
 // SSE 端点不能带 header，token 走 query（本机端口可接受，与旧版一致）
 export function eventStreamURL(sessionID: string, after?: number): string {
-  const url = new URL(`/api/sessions/${sessionID}/event`, location.origin);
+  const url = new URL(apiURL(`/api/sessions/${sessionID}/event`), location.origin);
   if (token) url.searchParams.set("token", token);
   // 从已读到的序号之后接着要。切走再切回来时，服务端内存环里那段"已经发布、还没被
   // 这次会话读过"的增量就靠这个补上；不带的话服务端只从最新一条开始推，中间会缺一截。

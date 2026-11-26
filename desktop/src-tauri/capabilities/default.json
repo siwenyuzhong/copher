@@ -36,6 +36,10 @@
     "allow-choose-workspace",
     "allow-set-window-fullscreen",
     "allow-restart-app",
-    "allow-save-text-file"
+    "allow-save-text-file",
+    "allow-freetokens-admin-token",
+    "allow-freetokens-admin-addr",
+    "allow-freetokens-restart",
+    "allow-freetokens-import-config"
   ]
 }

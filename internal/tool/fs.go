@@ -544,14 +544,20 @@ func (Write) Authorize(in json.RawMessage) (string, []string, error) {
 }
 func (Write) Execute(ctx context.Context, env *Env, in json.RawMessage) (Result, error) {
 	var a struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
+		Path    string  `json:"path"`
+		Content *string `json:"content"`
 	}
 	if err := decode(in, &a); err != nil {
 		return Result{}, err
 	}
 	if a.Path == "" {
 		return Result{}, fmt.Errorf("path is required")
+	}
+	// A call whose content never arrived (a gateway cut the argument stream, a
+	// malformed emission) must not land as an empty file: that silently destroys
+	// whatever was there. An explicit "" is still a legitimate empty write.
+	if a.Content == nil {
+		return Result{}, fmt.Errorf("content is required — this call carried no content and wrote nothing; resend with the full content (or \"\" to empty the file)")
 	}
 	p, err := resolve(env, a.Path)
 	if err != nil {
@@ -567,7 +573,7 @@ func (Write) Execute(ctx context.Context, env *Env, in json.RawMessage) (Result,
 		}
 		mode = st.Mode()
 	}
-	formatted, note := applyFormat(ctx, env, p, []byte(a.Content))
+	formatted, note := applyFormat(ctx, env, p, []byte(*a.Content))
 	out := fmt.Sprintf("Wrote %d bytes to %s.", len(formatted), relPath(env, p))
 	if note != "" {
 		out += "\n" + note

@@ -26,6 +26,8 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 	tools := map[int]*core.Part{}
 	var order []int
 	lastSave := time.Now()
+	var textWatch, reasonWatch loopWatch
+	looping := false
 
 	ensureText := func() *core.Part {
 		if textPart == nil {
@@ -71,8 +73,35 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 		return p
 	}
 
+	// settle closes out the parts this stream produced. complete=false is the
+	// cut-stream exit: a call whose arguments never arrived keeps its empty
+	// RawInput (not "{}") and its streaming state, so the engine can tell an
+	// unfinished call from a genuine no-argument one and drop it instead of
+	// running it with nothing inside.
+	settle := func(complete bool) {
+		if textPart != nil {
+			textPart.State = core.StateDone
+		}
+		if reasonPart != nil {
+			reasonPart.State = core.StateDone
+		}
+		for _, p := range tools {
+			if complete && p.Tool.State == core.StateStreaming {
+				p.Tool.State = core.StateQueued
+			}
+			if complete && p.Tool.RawInput == "" {
+				p.Tool.RawInput = "{}"
+			}
+			var input map[string]any
+			if json.Unmarshal([]byte(p.Tool.RawInput), &input) == nil {
+				p.Tool.Input = input
+			}
+		}
+	}
+
 	for {
 		if err := ctx.Err(); err != nil {
+			settle(false)
 			return collectTools(tools, order), usage, outLen, false, err
 		}
 		d, err := st.Recv()
@@ -80,6 +109,7 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 			break
 		}
 		if err != nil {
+			settle(false)
 			return collectTools(tools, order), usage, outLen, false, err
 		}
 
@@ -92,6 +122,9 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 			p.Text += d.Text
 			outLen += len(d.Text)
 			h.Delta(asst.ID, p.ID, "text", d.Text)
+			if len(tools) == 0 && textWatch.looping(p.Text) {
+				looping = true
+			}
 		case provider.DeltaReasoning:
 			if d.Text == "" {
 				continue
@@ -99,6 +132,9 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 			p := ensureReasoning()
 			p.Text += d.Text
 			h.Delta(asst.ID, p.ID, "reasoning", d.Text)
+			if len(tools) == 0 && reasonWatch.looping(p.Text) {
+				looping = true
+			}
 		case provider.DeltaToolStart:
 			p := ensureTool(d.ToolIndex, d.ToolID, d.ToolName)
 			if p.Tool.Name == "" && d.ToolName == "" {
@@ -136,6 +172,9 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 			goto finished
 		}
 
+		if looping {
+			break
+		}
 		if time.Since(lastSave) >= time.Second && (textPart != nil || reasonPart != nil) {
 			h.UpdateMessage(asst)
 			lastSave = time.Now()
@@ -143,23 +182,9 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 	}
 
 finished:
-	if textPart != nil {
-		textPart.State = core.StateDone
-	}
-	if reasonPart != nil {
-		reasonPart.State = core.StateDone
-	}
-	for _, p := range tools {
-		if p.Tool.State == core.StateStreaming {
-			p.Tool.State = core.StateQueued
-		}
-		if p.Tool.RawInput == "" {
-			p.Tool.RawInput = "{}"
-		}
-		var input map[string]any
-		if json.Unmarshal([]byte(p.Tool.RawInput), &input) == nil {
-			p.Tool.Input = input
-		}
+	settle(true)
+	if looping {
+		return collectTools(tools, order), usage, outLen, false, errRepetition
 	}
 	return collectTools(tools, order), usage, outLen, false, nil
 }

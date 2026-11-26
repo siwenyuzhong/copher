@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"copher/internal/config"
+	"copher/internal/secret"
 )
 
 // The panel writes the one file the TUI also writes — the user-level JSON config
@@ -23,13 +24,44 @@ import (
 // mark would make a ref nobody can parse back.
 var providerIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
 
-// addModelBody is the four-field form. The API key is accepted here and nowhere
-// else: it is sealed on the way to the file and never written to a log or a response.
+// addModelBody is the addition form. The API key is accepted here and nowhere
+// else: it is sealed on the way to the file and never written to a log or a
+// response. reasoningEffort pins the thinking level ("" = provider default).
+// Vision is a pointer for the same reason ReasoningEffort is: absent leaves whatever
+// the file (and the published table behind it) already answers, while an explicit
+// false is a model the operator knows is blind.
 type addModelBody struct {
-	Provider string `json:"provider"`
-	BaseURL  string `json:"baseURL"`
-	APIKey   string `json:"apiKey"`
-	Model    string `json:"model"`
+	Provider        string `json:"provider"`
+	BaseURL         string `json:"baseURL"`
+	APIKey          string `json:"apiKey"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoningEffort"`
+	Vision          *bool  `json:"vision"`
+}
+
+// updateModelBody carries the edit form. ReasoningEffort is a pointer so an absent
+// field leaves the thinking settings alone while an explicit "" clears the pin —
+// a client that never learned the field must not silently unpin a model.
+type updateModelBody struct {
+	Provider        string  `json:"provider"`
+	NewProvider     string  `json:"newProvider"`
+	OldModelID      string  `json:"oldModel"`
+	BaseURL         string  `json:"baseURL"`
+	APIKey          string  `json:"apiKey"`
+	NewModelID      string  `json:"model"`
+	ReasoningEffort *string `json:"reasoningEffort"`
+	Vision          *bool   `json:"vision"`
+}
+
+// reasoningEffortOrBad normalizes the effort field and answers the request itself
+// when the value is outside the ladder every surface shares.
+func (s *Server) reasoningEffortOrBad(w http.ResponseWriter, raw string) (string, bool) {
+	effort, ok := config.NormalizeReasoningEffort(raw)
+	if !ok {
+		s.bad(w, "思考强度只支持 off/minimal/low/medium/high（留空用模型默认）")
+		return "", false
+	}
+	return effort, true
 }
 
 func (s *Server) addModel(w http.ResponseWriter, r *http.Request) {
@@ -55,17 +87,23 @@ func (s *Server) addModel(w http.ResponseWriter, r *http.Request) {
 		s.bad(w, err.Error())
 		return
 	}
-	if err := validBaseURL(baseURL); err != nil {
-		s.bad(w, err.Error())
-		return
-	}
-	kind, configured, err := config.GlobalProviderKind(pid)
+	kind, existingBaseURL, configured, err := config.GlobalProviderSettings(pid)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	// The writer replaces the whole provider entry, keeping only its model list, so
-	// taking over an entry that speaks another protocol would quietly drop whatever
+	if baseURL == "" {
+		if !configured {
+			s.bad(w, "新增 provider 时必须填写 Base URL；已有 provider 可留空沿用原配置")
+			return
+		}
+		baseURL = existingBaseURL
+	}
+	if err := validBaseURL(baseURL); err != nil {
+		s.bad(w, err.Error())
+		return
+	}
+	// Taking over an entry that speaks another protocol would quietly drop whatever
 	// that protocol needs (its key source, its headers) and leave a broken provider
 	// behind. Refuse and say which one it is.
 	if configured && kind != "" && kind != "openai-compatible" {
@@ -75,16 +113,181 @@ func (s *Server) addModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := strings.TrimSpace(in.APIKey)
+	effort, ok := s.reasoningEffortOrBad(w, in.ReasoningEffort)
+	if !ok {
+		return
+	}
 
-	path, err := config.SaveProvider(s.d.StateDir, pid, baseURL, key, modelID)
+	path, err := config.SaveProvider(s.d.StateDir, pid, baseURL, key, modelID, effort, in.Vision)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.d.Log.Info("模型已新增", "provider", pid, "model", modelID, "path", path, "key", key != "")
+	s.d.Log.Info("模型已新增", "provider", pid, "model", modelID, "path", path, "key", key != "", "effort", effort)
 
 	ref := pid + "/" + modelID
 	s.finish(w, http.StatusCreated, ref, path, s.reloadCatalog(), "")
+}
+
+// updateModel edits an existing model that was added through this same global
+// config file. It can change the model id, the provider it belongs to, the baseURL
+// and the API key. A model defined in a hand-authored .jsonc or a project config
+// cannot be edited here — the same guard as delete, for the same reason.
+func (s *Server) updateModel(w http.ResponseWriter, r *http.Request) {
+	if !s.ownerOnly(w, r) {
+		return
+	}
+	var in updateModelBody
+	if !s.decode(w, r, &in) {
+		return
+	}
+	pid := strings.ToLower(strings.TrimSpace(in.Provider))
+	npid := strings.ToLower(strings.TrimSpace(in.NewProvider))
+	if npid == "" {
+		npid = pid
+	}
+	oldModelID := strings.TrimSpace(in.OldModelID)
+	newModelID := strings.TrimSpace(in.NewModelID)
+	baseURL := strings.TrimSpace(in.BaseURL)
+	for _, p := range []string{pid, npid} {
+		if !providerIDPattern.MatchString(p) {
+			s.bad(w, "provider 名称只能是字母、数字、点、下划线和短横线，以字母或数字开头，最长 32 个字符")
+			return
+		}
+		if p == config.OfflineProviderID {
+			s.bad(w, "provider 名称 fake 是内置的离线 provider，不能占用")
+			return
+		}
+	}
+	if oldModelID == "" {
+		s.bad(w, "oldModel 不能为空")
+		return
+	}
+	if err := validModelID(newModelID); err != nil {
+		s.bad(w, err.Error())
+		return
+	}
+	// Only validate the baseURL when the caller actually sends one; an empty
+	// baseURL means "leave it as it is", not "clear it".
+	if baseURL != "" {
+		if err := validBaseURL(baseURL); err != nil {
+			s.bad(w, err.Error())
+			return
+		}
+	}
+	// Same kind guard as addModel: replacing a provider entry that speaks another
+	// protocol would drop whatever that protocol needs. The move target gets the
+	// same check — a model cannot be moved into an entry this writer may not rewrite.
+	for _, p := range []string{pid, npid} {
+		kind, configured, err := config.GlobalProviderKind(p)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if configured && kind != "" && kind != "openai-compatible" {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": fmt.Sprintf("provider %q 在全局配置里是 %s 类型，这里只能编辑 openai-compatible 的条目，请手动修改配置文件", p, kind),
+			})
+			return
+		}
+	}
+	// A ref change strands the same readers a delete would: cfg.Model is not
+	// hot-reloaded, and a turn in flight re-reads its model per call. Editing only
+	// the baseURL or the key keeps the ref valid, so those stay allowed.
+	oldRef := pid + "/" + oldModelID
+	newRef := npid + "/" + newModelID
+	if newRef != oldRef {
+		if oldRef == s.d.Cfg.Model {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": fmt.Sprintf("默认模型 %s 不可改名或更换 provider — 先在配置里换一个默认模型", oldRef),
+			})
+			return
+		}
+		for _, busy := range s.d.Sessions.BusyModels() {
+			if busy == oldRef {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error": fmt.Sprintf("%s 正在被一个运行中的任务使用 — 等这一轮结束再编辑", oldRef),
+				})
+				return
+			}
+		}
+	}
+	key := strings.TrimSpace(in.APIKey)
+	var effort *string
+	if in.ReasoningEffort != nil {
+		normalized, ok := s.reasoningEffortOrBad(w, *in.ReasoningEffort)
+		if !ok {
+			return
+		}
+		effort = &normalized
+	}
+
+	path, updated, err := config.UpdateModel(s.d.StateDir, pid, oldModelID, npid, baseURL, key, newModelID, effort, in.Vision)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !updated {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": fmt.Sprintf("%s/%s 不在全局配置 %s 中 — 来自 .jsonc、项目配置或环境变量，请手动编辑后重启", pid, oldModelID, path),
+		})
+		return
+	}
+	s.d.Log.Info("模型已编辑", "provider", pid, "newProvider", npid, "oldModel", oldModelID, "newModel", newModelID, "path", path, "key", key != "")
+
+	s.finish(w, http.StatusOK, newRef, path, s.reloadCatalog(), "")
+}
+
+// modelDetail answers the edit form's prefill: the provider-level baseURL and the
+// API key in plaintext, read from the one file the editor writes. Owner-only for the
+// same reason the mutations are — a scoped key must not be able to read a provider's
+// key out of this process. A key this machine cannot unlock comes back empty, which
+// the form reads as "ask for it again", never as ciphertext.
+func (s *Server) modelDetail(w http.ResponseWriter, r *http.Request) {
+	if !s.ownerOnly(w, r) {
+		return
+	}
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	pid, modelID, ok := strings.Cut(ref, "/")
+	if !ok || pid == "" || modelID == "" {
+		s.bad(w, "ref 需要是 provider/model 的形式")
+		return
+	}
+	m, found, path, err := config.GlobalModelEntry(pid, modelID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": fmt.Sprintf("%s 不在全局配置 %s 中 — 来自 .jsonc、项目配置或环境变量，请手动编辑后重启", ref, path),
+		})
+		return
+	}
+	apiKey := m.APIKey
+	if secret.Sealed(apiKey) {
+		plain := ""
+		if s.d.Secrets != nil {
+			if opened, err := s.d.Secrets.Open(apiKey); err == nil {
+				plain = opened
+			} else {
+				s.d.Log.Warn("模型详情里的 apiKey 无法解密，按未配置返回", "provider", pid, "err", err)
+			}
+		}
+		apiKey = plain
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"provider":        pid,
+		"model":           modelID,
+		"baseURL":         m.BaseURL,
+		"apiKey":          apiKey,
+		"reasoning":       m.Reasoning,
+		"reasoningEffort": m.ReasoningEffort,
+		// The file's own answer, so a form that sends it back cannot turn a model
+		// the table publishes as multimodal into a blind one by accident.
+		"vision": m.Vision,
+		"path":   path,
+	})
 }
 
 func (s *Server) deleteModel(w http.ResponseWriter, r *http.Request) {

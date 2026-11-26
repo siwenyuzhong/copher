@@ -5,7 +5,7 @@ import { Download, ExternalLink, RefreshCw } from "lucide-react";
 import { Markdown } from "./Markdown";
 import { btnGhost, cn, Spinner } from "./ui";
 import { kindOf, usesRawBytes, type FileKind } from "@/lib/filekind";
-import { isDesktop, openExternal } from "@/lib/desktop";
+import { openExternal } from "@/lib/desktop";
 import { extOf, langOfPath } from "@/lib/format";
 import { rawURL } from "@/lib/media";
 import { useStore } from "@/store/useStore";
@@ -45,6 +45,7 @@ export function FileRender({
   mime?: string;
 }) {
   const t = useStore((s) => s.t);
+  const openLightbox = useStore((s) => s.openLightbox);
   const name = path.split("/").pop() || path;
   const kind = kindOf(path, mime);
   const needsText = !usesRawBytes(kind);
@@ -66,18 +67,14 @@ export function FileRender({
       if (imgErr)
         return <ErrorRow message={t("preview.imageFailed")} onRetry={() => setImgErr(false)} retryLabel={t("panel.retry")} />;
       return (
-        <a
-          href={rawURL(path, mime)}
-          target="_blank"
-          rel="noreferrer noopener"
-          onClick={(e) => {
-            // 壳里的 webview 开不出新标签页，交给系统浏览器；浏览器里让 <a> 照常工作
-            if (isDesktop()) {
-              e.preventDefault();
-              void openExternal(rawURL(path, mime));
-            }
-          }}
-          className={cn("block", fill && "min-h-0 flex-1")}
+        // 点开的是弹窗放大层，不是新标签页：以前这里是 <a target=_blank>，壳里锚点
+        // 和 openExternal 会各开一页，系统浏览器里落下两个标签。去浏览器只留预览
+        // 面板工具栏和弹窗里那两颗显式按钮。
+        <button
+          type="button"
+          onClick={() => openLightbox(path, mime, name)}
+          title={t("preview.clickToZoom")}
+          className={cn("block w-full cursor-zoom-in", fill && "min-h-0 flex-1")}
         >
           <img
             src={rawURL(path, mime)}
@@ -88,7 +85,7 @@ export function FileRender({
               fill ? "h-full max-h-full" : full ? "max-h-[calc(100vh-190px)]" : "max-h-64",
             )}
           />
-        </a>
+        </button>
       );
     case "pdf":
       // 交给 WKWebView / WebView2 自带的 PDF 查看器：自己渲染 PDF 要拖进几 MB 的 wasm。

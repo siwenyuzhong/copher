@@ -125,6 +125,16 @@ func (e *Engine) buildRequest(ag config.Agent, system, model string, msgs []*cor
 	converted := convertMessages(msgs)
 	converted = trimOldToolOutputs(converted)
 	converted = fitProviderMessages(converted, budget)
+	if len(converted) > 0 && converted[0].Role != "user" {
+		// A fold can cut inside a turn, and trimming can then drop the turn's own
+		// opening message. Both major APIs require the conversation to start with
+		// a user message, so the shortened tail gets an anchor — the summary and
+		// task state live in the system prompt either way.
+		converted = append([]provider.Message{{
+			Role: "user",
+			Text: "[系统] 较早的对话已压缩进摘要，下面是压缩之后继续的最新记录。",
+		}}, converted...)
+	}
 
 	return provider.Request{
 		System:          system,
@@ -379,24 +389,24 @@ func messageText(m *core.Message) string {
 }
 
 // windowTokens estimates what the next request carries: the newest compaction
-// summary plus the messages it kept verbatim after it. Counting the raw history
-// instead would keep reporting a session as full after a compaction that just
-// emptied it, and the trigger would fire on every turn from then on.
+// summary plus the messages it kept verbatim after it, measured the way
+// buildRequest will actually send them. Counting the raw history instead would
+// keep reporting a session as full after a compaction that just emptied it, and
+// counting raw tool output would fold a transcript over bytes the request clips
+// away: read returns up to 50 KiB, only the newest four results travel whole,
+// and older ones are cut to toolKeepBytes — a project reading session looked
+// twice its real weight and folded on every step.
 func (e *Engine) windowTokens(msgs []*core.Message) int {
-	cut, summary := 0, 0
+	summary := 0
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i] != nil && msgs[i].Role == core.RoleCompaction {
 			summary = messageTokens(msgs[i])
-			cut = min(msgs[i].SummaryOf, len(msgs))
 			break
 		}
 	}
 	n := summary
-	for _, m := range msgs[cut:] {
-		if m == nil || m.Role == core.RoleCompaction {
-			continue
-		}
-		n += messageTokens(m) + 8
+	for _, m := range trimOldToolOutputs(convertMessages(msgs)) {
+		n += providerMessageTokens(m) + 6
 	}
 	return n
 }
@@ -411,40 +421,80 @@ func latestSummary(msgs []*core.Message) string {
 	return ""
 }
 
-// taskObjective returns the original request, verbatim: the first user message
-// with text. Compaction never deletes messages, only marks where the verbatim
-// zone resumes, so this anchor is readable no matter how many folds happened.
-// It is what a summary-of-summary erodes first, and the reason a long session
-// ends by asking the user to restate a task they already gave.
+// taskObjective returns the request the session is working on now, verbatim:
+// the newest user message with text. Compaction never deletes messages, only
+// marks where the verbatim zone resumes, so this anchor is readable no matter
+// how many folds happened. It is what a summary-of-summary erodes first, and
+// the reason a long session ends by asking the user to restate a task they
+// already gave. The newest message, not the first: once the user moves on to a
+// new task, anchoring the first one makes the model resume work that is over.
 func taskObjective(msgs []*core.Message) string {
-	for _, m := range msgs {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
 		if m == nil || m.Role != core.RoleUser {
 			continue
 		}
 		if t := strings.TrimSpace(messageText(m)); t != "" {
-			return clipRunes(t, 4000)
+			return t
 		}
 	}
 	return ""
 }
 
-// objectiveFolded reports whether the original request has left the verbatim
-// window. Before the first compaction the first user message is still sent raw,
-// so re-injecting it as an anchor would only duplicate it — the "smallest set of
-// high-signal tokens" principle says pay for it once it is actually gone. The
-// plan anchor is not gated this way: live todo state is trimmed out of old tool
-// results within a few calls, so it is resident whenever a plan exists.
-func objectiveFolded(msgs []*core.Message) bool {
-	start := verbatimStart(msgs)
+// sessionGoal returns the request the session started from, verbatim. It is
+// the backdrop the current objective is being carried out against — the
+// objective says what to do now, the goal says what all of it is for. The
+// clip is applied where the anchor is rendered, so the two can be compared
+// as wholes first.
+func sessionGoal(msgs []*core.Message) string {
+	for _, m := range msgs {
+		if m == nil || m.Role != core.RoleUser {
+			continue
+		}
+		if t := strings.TrimSpace(messageText(m)); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// userBounds reports the indexes of the first and last text-bearing user
+// messages, or -1 when there are none.
+func userBounds(msgs []*core.Message) (first, last int) {
+	first, last = -1, -1
 	for i, m := range msgs {
 		if m == nil || m.Role != core.RoleUser {
 			continue
 		}
-		if strings.TrimSpace(messageText(m)) != "" {
-			return i < start
+		if strings.TrimSpace(messageText(m)) == "" {
+			continue
 		}
+		if first < 0 {
+			first = i
+		}
+		last = i
 	}
-	return false
+	return first, last
+}
+
+// objectiveFolded reports whether the current request has left the verbatim
+// window. Before the first compaction the newest user message is still sent
+// raw, so re-injecting it as an anchor would only duplicate it — the "smallest
+// set of high-signal tokens" principle says pay for it once it is actually
+// gone. The plan anchor is not gated this way: live todo state is trimmed out
+// of old tool results within a few calls, so it is resident whenever a plan
+// exists.
+func objectiveFolded(msgs []*core.Message) bool {
+	_, last := userBounds(msgs)
+	return last >= 0 && last < verbatimStart(msgs)
+}
+
+// goalFolded reports whether the session's original request has left the
+// verbatim window. It is usually a fold or two behind objectiveFolded: the
+// current request sits later in the transcript.
+func goalFolded(msgs []*core.Message) bool {
+	first, _ := userBounds(msgs)
+	return first >= 0 && first < verbatimStart(msgs)
 }
 
 // renderTaskPlan renders the live todo list as the model's plan of record: each
@@ -502,18 +552,24 @@ func renderTaskPlan(tasks []core.Task) string {
 }
 
 // taskAnchors assembles the durable task state that must survive compaction: the
-// original objective and the live plan. Both are read from sources compaction
-// cannot erode (the first user message and the todo store), so they are rebuilt
-// identically on every turn and handed to the summarizer as ground truth.
-// includeObjective is false on a live turn whose objective is still verbatim in
-// the request (no point paying for it twice); the summarizer always passes true,
-// because it needs the authoritative objective even when the transcript has it.
-func (e *Engine) taskAnchors(h core.Host, includeObjective bool) string {
+// current objective, the session goal and the live plan. All three are read from
+// sources compaction cannot erode (the user messages and the todo store), so they
+// are rebuilt identically on every turn and handed to the summarizer as ground
+// truth. The include flags are false on a live turn whose message is still
+// verbatim in the request (no point paying for it twice); the summarizer always
+// passes true, because it needs the authoritative state even when the transcript
+// has it.
+func (e *Engine) taskAnchors(h core.Host, includeObjective, includeGoal bool) string {
 	var b strings.Builder
-	if includeObjective {
-		if obj := taskObjective(h.Messages()); obj != "" {
-			b.WriteString("<task_objective>\n" + obj + "\n</task_objective>\n")
-		}
+	// Compare the raw texts: two clips of the same request at different limits
+	// would look like two different tasks and render the prompt twice.
+	rawObjective := taskObjective(h.Messages())
+	rawGoal := sessionGoal(h.Messages())
+	if includeObjective && rawObjective != "" {
+		b.WriteString("<task_objective>\n" + clipRunes(rawObjective, 4000) + "\n</task_objective>\n")
+	}
+	if includeGoal && rawGoal != "" && rawGoal != rawObjective {
+		b.WriteString("<session_goal>\n" + clipRunes(rawGoal, 1000) + "\n</session_goal>\n")
 	}
 	if e.tasks != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -539,10 +595,18 @@ func clipRunes(s string, n int) string {
 
 // splitIndex picks where a compaction cuts the history. Messages before the
 // cut are rolled into the new summary; messages from the cut on are kept
-// verbatim, as close to keepTokens as possible without exceeding it. The cut
-// lands on a turn-start (user/synthetic) message so tool-call pairs are never
-// split, and always after the newest existing compaction message so old
-// summaries are folded into the new one instead of lingering in the raw zone.
+// verbatim, as close to keepTokens as possible without exceeding it, and always
+// after the newest existing compaction message so old summaries are folded into
+// the new one instead of lingering in the raw zone.
+//
+// The cut prefers a turn start (user/synthetic), but a turn start is only worth
+// taking when one exists inside the budgeted slice. A project analysis is one
+// prompt followed by dozens of tool steps: advancing to the next turn start
+// would run off the end of that single turn, and falling back to keeping the
+// whole turn made an over-window turn unfoldable — the trigger then fired on
+// every step while compact() rolled up nothing. In that case the cut stays where
+// the budget put it, mid-turn; the request builder anchors the shortened
+// history with a synthetic user line, which a provider requires anyway.
 func splitIndex(msgs []*core.Message, keepTokens int) int {
 	n := len(msgs)
 	if keepTokens <= 0 {
@@ -567,29 +631,27 @@ func splitIndex(msgs []*core.Message, keepTokens int) int {
 		}
 		k = j
 	}
-	if k <= last {
-		k = last + 1
+	// Advance to a turn start if the tail holds one; otherwise keep the walked
+	// cut. Never advance past the whole slice to find one.
+	cut := k
+	for cut > last+1 && cut < n && (msgs[cut] == nil || (msgs[cut].Role != core.RoleUser && msgs[cut].Role != core.RoleSynthetic)) {
+		cut++
 	}
-	// Advance to a turn start. Stop at last+1: the message right after the
-	// newest compaction is already a safe boundary in practice.
-	for k > last+1 && k < n && (msgs[k] == nil || (msgs[k].Role != core.RoleUser && msgs[k].Role != core.RoleSynthetic)) {
-		k++
+	if cut >= n {
+		cut = k
 	}
-	// If the budget swallowed the whole tail, force-keep the most recent
-	// complete turn: slightly overshooting keepTokens beats losing all
-	// verbatim history. An empty src (k==0) is rejected upstream.
-	if k >= n && last < n-1 {
-		for j := n - 1; j > last; j-- {
-			if msgs[j] != nil && (msgs[j].Role == core.RoleUser || msgs[j].Role == core.RoleSynthetic) {
-				k = j
-				break
-			}
-		}
+	if cut >= n && n > 0 {
+		// The newest message alone exceeds the budget. Folding the answer the
+		// turn is being built on is worse than overshooting keepTokens by it.
+		cut = n - 1
 	}
-	if k > n {
-		k = n
+	if cut <= last {
+		cut = last + 1
 	}
-	return k
+	if cut > n {
+		cut = n
+	}
+	return cut
 }
 
 // buildTranscript renders messages for the compaction model.
@@ -796,15 +858,18 @@ func (e *Engine) systemPrompt(h core.Host, ag config.Agent, summary string) stri
 
 	// The durable task anchor sits above the rolling summary on purpose: the
 	// summary is a lossy narrative that degrades with every fold, while the
-	// objective and the live plan are rebuilt from sources compaction cannot
-	// touch. A long session must keep working the task it was given, not wake up
-	// asking the user to restate it. The objective half is only injected once it
-	// has been folded out of the verbatim window — until then it is already in the
-	// request raw, and duplicating it would dilute attention for no gain.
+	// objective, the goal and the live plan are rebuilt from sources compaction
+	// cannot touch. A long session must keep working the task it was given, not
+	// wake up asking the user to restate it. Each message half is only injected
+	// once it has been folded out of the verbatim window — until then it is
+	// already in the request raw, and duplicating it would dilute attention for
+	// no gain.
 	if ag.Mode != "internal" {
-		if anchors := e.taskAnchors(h, objectiveFolded(h.Messages())); anchors != "" {
+		if anchors := e.taskAnchors(h, objectiveFolded(h.Messages()), goalFolded(h.Messages())); anchors != "" {
 			b.WriteString("\n\n<task_anchor>\n")
-			b.WriteString("Durable task state, independent of context compaction: what is below is authoritative even where the conversation summary differs. Keep working the objective and the plan in order; never ask the user to restate the task.\n")
+			b.WriteString("Durable task state, independent of context compaction: what is below is authoritative even where the conversation summary differs. " +
+				"The task objective is what the user is asking for now, the session goal is what the session set out to do, and the task plan is the live todo state. " +
+				"Keep working the objective and the plan in order; never ask the user to restate the task.\n")
 			b.WriteString(anchors)
 			b.WriteString("\n</task_anchor>")
 		}

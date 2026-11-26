@@ -74,6 +74,59 @@ func TestReloadUsesTheSameWindowsAsNewRegistry(t *testing.T) {
 	}
 }
 
+// A config entry that lists only an id says nothing about pictures, and treating
+// that silence as "blind" strips the image out of every request a multimodal model
+// gets. Xiaomi's MiMo is the case that surfaced it: written by hand, listed as
+// ordinary text in every panel, and never able to see an attachment.
+func TestCatalogAnswersVisionForAModelTheFileDidNotDescribe(t *testing.T) {
+	cfg := &config.Config{Providers: map[string]config.Provider{
+		"xiaomi": {Type: "openai-compatible", BaseURL: "http://127.0.0.1:1", APIKey: "k", Models: []config.ModelConfig{
+			{ID: "xiaomi/mimo-v2.6-pro"},
+			{ID: "mimo-v2.6-flash"},
+			// A model the table does not know, and one nobody can see.
+			{ID: "some-70b-on-my-laptop"},
+			{ID: "mimo-v1-7b"},
+		}},
+		// An explicit false is a model its owner knows is blind, and no table gets to
+		// override that.
+		"blind": {Type: "openai-compatible", BaseURL: "http://127.0.0.1:1", APIKey: "k", Models: []config.ModelConfig{
+			{ID: "gpt-4o", Vision: false, VisionSet: true},
+			{ID: "gpt-4.1", Vision: false, VisionSet: true},
+		}},
+	}}
+	r, err := NewRegistry(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]bool{
+		"xiaomi/xiaomi/mimo-v2.6-pro":  true,
+		"xiaomi/mimo-v2.6-flash":       true,
+		"xiaomi/some-70b-on-my-laptop": false,
+		"xiaomi/mimo-v1-7b":            false,
+		// Published multimodal, and the file says otherwise: the file wins. An entry
+		// that never mentioned vision is the other half; that case is the load's to
+		// fill in, and TestLoadTellsSilenceFromAFalseVision is where it is checked.
+		"blind/gpt-4o":  false,
+		"blind/gpt-4.1": false,
+	} {
+		mi, ok := r.Model(ref)
+		if !ok {
+			t.Fatalf("%s is not in the catalog", ref)
+		}
+		if mi.Vision != want {
+			t.Errorf("%s vision = %v, want %v", ref, mi.Vision, want)
+		}
+	}
+}
+
+// The window MiMo publishes beats the flat default, or a long transcript is folded
+// a hundred thousand tokens early.
+func TestCatalogKnowsTheMiMoWindow(t *testing.T) {
+	if got, ok := config.ContextWindow("xiaomi/xiaomi/mimo-v2.6-pro"); !ok || got != 131072 {
+		t.Fatalf("mimo window = %d (known=%v), want 131072", got, ok)
+	}
+}
+
 // Only the provider the shipped config defines is kept out of the picker. A fake
 // provider somebody wrote into a config on purpose stays listed: hiding what an
 // operator typed is not what this flag is for.

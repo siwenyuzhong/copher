@@ -23,8 +23,10 @@ import (
 	"copher/internal/lsp"
 	"copher/internal/mcp"
 	"copher/internal/metrics"
+	"copher/internal/mobile"
 	"copher/internal/plugin"
 	"copher/internal/provider"
+	"copher/internal/push"
 	"copher/internal/sandbox"
 	"copher/internal/secret"
 	"copher/internal/session"
@@ -36,6 +38,28 @@ import (
 	"copher/internal/undo"
 	"copher/internal/vcs"
 )
+
+// mcpResourcesAdapter adapts *mcp.Manager to the tool.MCPResources interface.
+// ReadResource matches exactly, but AllResources returns mcp.ResourceInfo
+// rather than tool.MCPResourceInfo, so the mapping happens here.
+type mcpResourcesAdapter struct{ m *mcp.Manager }
+
+func (a mcpResourcesAdapter) AllResources(ctx context.Context) map[string][]tool.MCPResourceInfo {
+	src := a.m.AllResources(ctx)
+	out := make(map[string][]tool.MCPResourceInfo, len(src))
+	for name, list := range src {
+		items := make([]tool.MCPResourceInfo, len(list))
+		for i, r := range list {
+			items[i] = tool.MCPResourceInfo{URI: r.URI, Name: r.Name, Description: r.Description, MIMEType: r.MIMEType}
+		}
+		out[name] = items
+	}
+	return out
+}
+
+func (a mcpResourcesAdapter) ReadResource(ctx context.Context, server, uri string) (string, []byte, string, error) {
+	return a.m.ReadResource(ctx, server, uri)
+}
 
 // App is a fully wired copher instance.
 type App struct {
@@ -78,6 +102,13 @@ type App struct {
 	Sandbox *sandbox.Manager
 	VCS     *vcs.Repo
 	HTTP    *httpapi.Server
+	// Push is the FCM manager. Nil when push is disabled; the actor checks for it
+	// before sending, so a server without FCM pays nothing for the field.
+	Push *push.Manager
+	// Mobile is the cross-session SSE bridge the mobile client subscribes to.
+	// It is always non-nil when the server is built: the phone keeps a long
+	// connection here and the session layer broadcasts permission requests to it.
+	Mobile *mobile.Hub
 
 	closeOnce sync.Once
 	// retentionCancel is how Close reaches the pruning goroutine, and retentionWG is
@@ -277,7 +308,24 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 	engine.SetTerminals(a.Terminals)
 	engine.SetBackgrounds(a.Background)
 	engine.SetSandbox(box)
+	engine.SetMCP(mcpResourcesAdapter{a.MCP})
 	a.Engine = engine
+
+	// The push manager is built from the FCM config section. A disabled or
+	// unconfigured server gets a nil Push, and the actor treats nil as "no
+	// push" without error — a server that never runs a mobile client pays
+	// nothing for having the capability present.
+	if cfg.FCM.Enabled {
+		pm, err := push.New(StateDir(), cfg.FCM)
+		if err != nil {
+			log.Warn("FCM push is disabled for this run", "reason", err)
+		} else {
+			a.Push = pm
+			if pm.Enabled() {
+				log.Info("FCM push is enabled for mobile permission notifications")
+			}
+		}
+	}
 
 	mgr := session.NewManager(st, cfg, log)
 	mgr.SetUndo(a.Undo)
@@ -289,6 +337,16 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		a.Sandbox.CloseSession(scope)
 	})
 	a.Sessions = mgr
+	// The push manager rides on the session manager so the actor can notify mobile
+	// devices at the moment a permission request is raised. Nil is fine: the actor
+	// checks for it and skips.
+	mgr.SetPush(a.Push)
+	// The mobile bridge is the self-built alternative to FCM: the phone keeps a
+	// long SSE connection and the session layer broadcasts permission requests to
+	// it directly. It rides on the session manager for the same reason push does —
+	// the actor raises the event, so the actor needs the handle.
+	a.Mobile = mobile.New()
+	mgr.SetMobile(a.Mobile)
 	engine.SetSpawner(func(ctx context.Context, parent core.Session, agentName, prompt string, opts core.SpawnOptions) (core.SpawnResult, error) {
 		return mgr.Spawn(ctx, parent, agentName, prompt, opts)
 	})
@@ -372,6 +430,8 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		Metrics:   a.Metrics,
 		Log:       log,
 		Started:   time.Now(),
+		Push:      a.Push,
+		Mobile:    a.Mobile,
 	})
 	return a, nil
 }

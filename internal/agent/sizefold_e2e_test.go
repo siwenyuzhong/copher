@@ -35,6 +35,15 @@ type oversizeProvider struct {
 	refuse  int
 	refused int
 	folds   int
+	// reqs keeps every inference request that reached the provider, in order.
+	// The fold's effect on the *next* request is what the reported bug is about.
+	reqs []provider.Request
+}
+
+func (p *oversizeProvider) lastRequest() provider.Request {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reqs[len(p.reqs)-1]
 }
 
 func isSummaryRequest(req provider.Request) bool {
@@ -48,6 +57,11 @@ func (p *oversizeProvider) Stream(ctx context.Context, req provider.Request) (pr
 			{Kind: provider.DeltaText, Text: "（摘要是：前面的工作已经折叠。）"},
 			{Kind: provider.DeltaDone},
 		}, finish: "stop"}, nil
+	}
+	if req.MaxTokens > 64 {
+		p.mu.Lock()
+		p.reqs = append(p.reqs, req)
+		p.mu.Unlock()
 	}
 	if p.armed && req.MaxTokens > 64 && p.refuse != 0 {
 		if p.refuse > 0 {
@@ -168,6 +182,47 @@ func TestOversizeFoldBudgetEndsTheTurn(t *testing.T) {
 	joined := strings.Join(notices, "\n")
 	if !strings.Contains(joined, "（4/4）") {
 		t.Fatalf("the last fold did not say it was the last: %q", joined)
+	}
+}
+
+// The reported failure: a fold landed mid-turn and the retry was sent with the
+// system prompt built before it. The summary and the durable task anchor live
+// only there, so the step woke up with no task at all — the transcript asked the
+// user to restate a task they had already given, with the todo list still drawn
+// on screen. Every request after a fold must carry the new summary; when the
+// fold swallowed the current request too, the anchor must hand it back.
+func TestMidTurnFoldRebuildsTheSystemPrompt(t *testing.T) {
+	h, p := oversizeHarness(t,
+		scriptTurn{text: "第一条回答"},
+		scriptTurn{text: "第二条回答"},
+		scriptTurn{text: "第三条回答", finish: "stop"},
+		scriptTurn{text: "压缩之后仍按原任务收尾。", finish: "stop"},
+	)
+	// A zero keep budget is the fold that swallows everything: no turn start
+	// survives, so the summary and the anchor are the only memory left.
+	h.cfg.Compaction.Keep = 0
+	a := limitedSession(t, h)
+	for _, prompt := range []string{"先做第一步", "再做第二步", "再做第三步"} {
+		if fail, _ := limitedPrompt(t, a, prompt); fail != "" {
+			t.Fatalf("seeding turn failed: %s", fail)
+		}
+	}
+	const task = "最后一步：把结论写进报告"
+	p.armed, p.refuse = true, 1
+	if fail, _ := limitedPrompt(t, a, task); fail != "" {
+		t.Fatalf("the turn died on a fold it can recover from: %s", fail)
+	}
+
+	last := p.lastRequest()
+	if !strings.Contains(last.System, "<conversation_summary>") ||
+		!strings.Contains(last.System, "前面的工作已经折叠") {
+		t.Fatalf("the request after the fold was built without the new summary:\n%s", last.System)
+	}
+	if !strings.Contains(last.System, "<task_objective>") || !strings.Contains(last.System, task) {
+		t.Fatalf("the current request was folded away and the anchor did not hand it back:\n%s", last.System)
+	}
+	if len(last.Messages) == 0 {
+		t.Fatal("the retried request carries no messages at all")
 	}
 }
 

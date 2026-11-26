@@ -2,7 +2,7 @@
   <rect width="64" height="64" rx="15" fill="#0b0d11" />
   <rect x="4.5" y="4.5" width="55" height="55" rx="12" fill="none" stroke="#232830" stroke-width="3" />
   <path
-    d="M25 22a11 11 0 1 0 0 20"
+    d="M29 22a11 11 0 1 0 0 20"
     fill="none"
     stroke="#5b8cff"
     stroke-width="7"

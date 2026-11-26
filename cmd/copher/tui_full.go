@@ -569,7 +569,7 @@ var fullCmdDesc = map[string]string{
 	"/connect":       "add provider with API key",
 	"/reload":        "reload config & providers",
 	"/config":        "show config file path",
-	"/theme":         "switch colour theme (dark|light|monokai)",
+	"/theme":         "switch colour theme (dark|light|monokai|beige)",
 	"/agents":        "list agents",
 	"/agent":         "switch agent",
 	"/sessions":      "pick a conversation (d 删除)",
@@ -1167,6 +1167,7 @@ type connectWizard struct {
 	baseURL string
 	apiKey  string
 	modelID string
+	effort  string
 }
 
 func (w *connectWizard) question() string {
@@ -1179,6 +1180,8 @@ func (w *connectWizard) question() string {
 		return "API key (leave empty for local servers like Ollama):"
 	case 3:
 		return "Model id (e.g. qwen-plus):"
+	case 4:
+		return "Thinking effort off/minimal/low/medium/high (empty = model default):"
 	}
 	return ""
 }
@@ -1493,6 +1496,11 @@ type fullModel struct {
 	paletteSel       int
 	paletteItems     []paletteItem
 	paletteLast      string
+	// palClickRow/palClickAt remember the last palette row a stationary click
+	// landed on and when. A second click on that same row inside the double-click
+	// window confirms it, the way Enter does; the first click only aims.
+	palClickRow int
+	palClickAt  time.Time
 
 	// generic picker overlay (/models, /session)
 	picker *picker
@@ -4593,7 +4601,7 @@ func (m *fullModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if m.overlayActive() {
 						ol := m.overlayLineAt(msg.Y)
 						if ol >= 0 && ol == m.overlayLineAt(m.clickY) && abs(msg.X-m.clickX) <= 3 && ol < len(m.ovMap) {
-							m.overlaySelect(m.ovMap[ol])
+							return m, m.overlaySelect(m.ovMap[ol])
 						}
 						return m, nil
 					}
@@ -4620,7 +4628,7 @@ func (m *fullModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					// A stationary pair is a click on the row, not a drag.
 					m.clearSel()
 					if start < len(m.ovMap) {
-						m.overlaySelect(m.ovMap[start])
+						return m, m.overlaySelect(m.ovMap[start])
 					}
 					return m, nil
 				}
@@ -5013,18 +5021,7 @@ func (m *fullModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// command palette selection takes priority
 			if m.paletteVisible && len(m.paletteItems) > 0 {
-				c := m.paletteItems[m.paletteSel].cmd
-				m.textarea.Reset()
-				if c == "/model" || c == "/agent" {
-					m.textarea.SetValue(c + " ")
-					m.render()
-					return m, nil
-				}
-				if h := m.runCommand(c); h == "exit" {
-					return m, tea.Quit
-				}
-				m.render()
-				return m, m.takePendingCmd()
+				return m, m.confirmPalette()
 			}
 			m.textarea.Reset()
 			if strings.HasPrefix(v, "/") {
@@ -5167,10 +5164,10 @@ func (m *fullModel) runCommand(v string) string {
   /model <ref>     switch model (e.g. /model qwen/qwen-plus)
   /sessions        list, switch & delete conversations (picker; d 删除, y 确认)
   /session <id>    switch conversation by id or prefix
-  /connect         add a provider interactively (id, base URL, api key, model)
+  /connect         add a provider interactively (id, base URL, api key, model, thinking effort)
   /reload          reload config + providers from disk
   /config          show config file location
-  /theme [name]    switch colour theme: dark | light | monokai (bare /theme picks from a list)
+  /theme [name]    switch colour theme: dark | light | monokai | beige (bare /theme picks from a list)
   /agents          list agents
   /agent <name>    switch agent
   /new             open a new conversation in a new tab (the running one keeps going)
@@ -5625,9 +5622,21 @@ func (m *fullModel) wizardInput(v string) tea.Cmd {
 			return nil
 		}
 		w.modelID = v
+	case 4:
+		effort, ok := config.NormalizeReasoningEffort(v)
+		if !ok {
+			m.textarea.SetValue(v)
+			return nil
+		}
+		w.effort = effort
+		if effort == "" {
+			echo = "thinking: model default"
+		} else {
+			echo = "thinking: " + effort
+		}
 		m.wizard = nil
 		m.textarea.Placeholder = inputPlaceholder
-		path, err := config.SaveProvider(app.StateDir(), w.id, w.baseURL, w.apiKey, w.modelID)
+		path, err := config.SaveProvider(app.StateDir(), w.id, w.baseURL, w.apiKey, w.modelID, w.effort, nil)
 		if err != nil {
 			m.push(errStyle.Render("could not save provider: " + err.Error()))
 			return nil
@@ -5661,7 +5670,9 @@ func (m *fullModel) openModelPicker() {
 		if !strings.Contains(mm.Ref, mm.Name) {
 			bits = append(bits, mm.Name)
 		}
-		if mm.Reasoning {
+		if mm.ReasoningEffort != "" {
+			bits = append(bits, "reasoning:"+mm.ReasoningEffort)
+		} else if mm.Reasoning {
 			bits = append(bits, "reasoning")
 		}
 		cur := mm.Ref == m.model
@@ -7374,10 +7385,33 @@ func (m *fullModel) overlayMove(d int) {
 	}
 }
 
-// overlaySelect moves a dialog's highlight onto a clicked list row. The click
-// only aims: Enter (or a second click on the highlighted row) still confirms,
-// so a stray press cannot switch the model away under the user.
-func (m *fullModel) overlaySelect(i int) {
+// confirmPalette takes the highlighted palette row the way Enter does: the
+// argument-taking commands (/model, /agent) are filled into the composer for
+// completion, everything else runs at once. It returns the tea.Cmd the command
+// asked for (tea.Quit on exit, a pending cmd otherwise), so both the Enter key
+// and a confirming double-click hand the same thing back to the event loop.
+func (m *fullModel) confirmPalette() tea.Cmd {
+	c := m.paletteItems[m.paletteSel].cmd
+	m.textarea.Reset()
+	if c == "/model" || c == "/agent" {
+		m.textarea.SetValue(c + " ")
+		m.render()
+		return nil
+	}
+	if h := m.runCommand(c); h == "exit" {
+		return tea.Quit
+	}
+	m.render()
+	return m.takePendingCmd()
+}
+
+// overlaySelect moves a dialog's highlight onto a clicked list row. For the
+// pickers a click only aims — Enter still confirms, so a stray press cannot
+// switch the model away under the user. The command palette is the exception:
+// a second stationary click on the same row inside the double-click window
+// confirms it outright, because a palette row is a command the user typed "/"
+// to reach and clicking it twice is an unambiguous "run this".
+func (m *fullModel) overlaySelect(i int) tea.Cmd {
 	switch {
 	case m.form != nil:
 		if q, ok := m.form.q(); ok {
@@ -7396,9 +7430,17 @@ func (m *fullModel) overlaySelect(i int) {
 		}
 	case m.paletteVisible:
 		if i >= 0 && i < len(m.paletteItems) {
+			now := time.Now()
+			dbl := i == m.palClickRow && now.Sub(m.palClickAt) < 600*time.Millisecond
 			m.paletteSel = i
+			m.palClickRow, m.palClickAt = i, now
+			if dbl {
+				m.palClickRow = -1
+				return m.confirmPalette()
+			}
 		}
 	}
+	return nil
 }
 
 // copyOverlayLines puts a dragged range of dialog lines on the clipboard. With
@@ -8480,7 +8522,8 @@ func (m *fullModel) paletteView() string {
 	}
 	const nameW = 10
 	selStyle := lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("255")).Bold(true)
-	dimBg := lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("245"))
+	// The selected description wears the same white as the name, minus the bold.
+	selDesc := lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("255"))
 	w := min(m.width-4, 64)
 	innerW := max(1, w-4)
 	n := len(m.paletteItems)
@@ -8514,7 +8557,7 @@ func (m *fullModel) paletteView() string {
 		it := m.paletteItems[i]
 		cmdCol := fmt.Sprintf("%-*s", nameW, it.cmd)
 		if i == m.paletteSel {
-			push(selStyle.Render("▶ "+cmdCol)+dimBg.Render(" "+it.desc), i)
+			push(selStyle.Render("▶ "+cmdCol)+selDesc.Render(" "+it.desc), i)
 		} else {
 			push("   "+hintBoxStyle.Render(cmdCol)+dimStyle.Render(it.desc), i)
 		}
@@ -8820,17 +8863,20 @@ func (m *fullModel) View() string {
 	if m.app.Skills != nil {
 		nSkills = len(m.app.Skills.List())
 	}
-	right := dimStyle.Render(fmt.Sprintf("%d MCP server%s · %d skills", nMCP, plural(nMCP), nSkills))
-	// When the right group does not fit next to the chips it is ellipsized
-	// rather than dropped whole, and one cell at the screen edge stays empty:
-	// a row that fills the terminal exactly trips the terminal's pending-wrap,
-	// which repaints the last glyph twice ("skills" ending as "skillss").
+	right := dimStyle.Render(fmt.Sprintf("%d MCP · %d skill%s", nMCP, nSkills, plural(nSkills)))
+	// The counts must survive the frame pipeline: JoinVertical below pads this
+	// row out to the rule's full width, and tabbedModel.View then crops every
+	// row one cell short of the edge. Laid out at width-1 the crop would eat
+	// the last glyph — the plural "s" of "skills" — and a row reaching the edge
+	// trips the terminal's pending-wrap, which repaints that glyph over and
+	// over ("skill" ending as "skillll"). Two cells short keep the word whole
+	// after the pad-and-crop. The right group is ellipsized, not dropped whole.
 	top := left
-	if avail := m.width - lipgloss.Width(left) - 2; avail > 1 {
+	if avail := m.width - 2 - lipgloss.Width(left) - 1; avail > 1 {
 		if lipgloss.Width(right) > avail {
 			right = ansi.Truncate(right, avail, "…")
 		}
-		if gap := m.width - lipgloss.Width(left) - lipgloss.Width(right); gap > 1 {
+		if gap := m.width - 2 - lipgloss.Width(left) - lipgloss.Width(right); gap > 0 {
 			top = left + strings.Repeat(" ", gap) + right
 		}
 	}
@@ -9558,7 +9604,7 @@ func progressBarWidth(pct, cells int) string {
 // context gauge: grey while only the first third is done, amber once more than
 // that has landed, green when nothing is left. These four styles sit out of
 // applyTheme on purpose — the plan's progress has to read identically under
-// dark, light and monokai.
+// dark, light, monokai and beige.
 func taskProgressBar(pct, cells int) string {
 	pct = max(0, min(100, pct))
 	fill := taskBarLow

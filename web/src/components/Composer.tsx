@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, CircleAlert, Cpu, Loader, Paperclip, Sparkles, Square, Timer, X } from "lucide-react";
-import { cn, inputCls, Pill } from "./ui";
+import { ChevronDown, CircleAlert, Cpu, Loader, Paperclip, Quote, Sparkles, Square, Timer, X, Zap } from "lucide-react";
+import { cn, inputCls, Pill, Spin } from "./ui";
+import { UsageBar } from "./UsageBar";
 import { api } from "@/lib/api";
 import { chooseWorkspace, isDesktop } from "@/lib/desktop";
+import { gatewayModelSources } from "@/components/freetokens/api";
 import { useStore } from "@/store/useStore";
 import type { AttachmentDraft, SkillInfo } from "@/lib/types";
 
@@ -48,13 +50,17 @@ export function Composer() {
   const cancelQueued = useStore((s) => s.cancelQueued);
   const patchSession = useStore((s) => s.patchSession);
   const interrupt = useStore((s) => s.interrupt);
+  const forceSteer = useStore((s) => s.forceSteer);
   const wait = useStore((s) => s.wait);
   const inbox = useStore((s) => s.inbox);
+  const background = useStore((s) => s.background);
   const workdir = useStore((s) => s.workdir);
   const project = useStore((s) => s.project);
   const serverUp = useStore((s) => s.serverUp);
   const toast = useStore((s) => s.toast);
   const setPanel = useStore((s) => s.setPanel);
+  const quote = useStore((s) => s.quote);
+  const setQuote = useStore((s) => s.setQuote);
 
   // 换工作目录归桌面壳管：命令弹目录选择器、在新目录上重启 sidecar，起来后给本页发一个
   // workspace-changed，由 page.tsx 重新走一遍 boot() —— 地址不变、不重载，workdir 是
@@ -69,11 +75,15 @@ export function Composer() {
 
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<AttachmentDraft[]>([]);
+  // 悬浮预览：鼠标停在图片附件缩略图上时，在它上方弹一张大图。存的是图片 data URL，
+  // 移出缩略图（或发送/清空附件）即消失。base64 已在草稿里，不必走 objectURL。
+  const [hoverImage, setHoverImage] = useState<{ src: string; name: string } | null>(null);
   const [delivery, setDelivery] = useState<"queue" | "steer">("queue");
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
   // 展开的那份待处理清单
   const [pendingOpen, setPendingOpen] = useState(false);
+  const [followup, setFollowup] = useState(false);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // 输入法组合态：WKWebView 里选词的那个回车到时既不带 isComposing 也可能带着
@@ -176,6 +186,41 @@ export function Composer() {
 
   const modelVal = current ? current.model || "" : draft.model;
   const modeVal = (current ? current.mode : draft.mode) || "default";
+
+  // copher 只是网关的入口名，真正答题的是它路由到的上游。芯片和下拉里把
+  // "copher/xxx" 报成 "copher/xxx · 上游"，选人时不用再去 M 面板对一遍路由。
+  const [modelSources, setModelSources] = useState<Record<string, string>>({});
+  const hasCopher = useMemo(() => pickable.some((m) => m.ref.toLowerCase().startsWith("copher/")), [pickable]);
+  useEffect(() => {
+    if (!desktop || !hasCopher) return;
+    let alive = true;
+    let timer = 0;
+    // 壳启动时网关 sidecar 可能还没起监听，首查落空不能整会话抱着空表：
+    // 退避重试几轮，models 刷新（含 M 面板重启网关）后再从头查。
+    const attempt = (delay: number, tries: number) => {
+      void gatewayModelSources(tries > 0).then((m) => {
+        if (!alive) return;
+        if (Object.keys(m).length || tries >= 5) {
+          setModelSources(m);
+          return;
+        }
+        timer = window.setTimeout(() => attempt(delay * 2, tries + 1), delay);
+      });
+    };
+    attempt(1200, 0);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [desktop, hasCopher, models]);
+  const modelLabel = (ref: string) => {
+    const slash = ref.indexOf("/");
+    if (slash > 0 && ref.slice(0, slash).toLowerCase() === "copher") {
+      const src = modelSources[ref.slice(slash + 1)];
+      if (src) return `${ref} · ${src}`;
+    }
+    return ref;
+  };
   // 这条会话有没有一个真能用的模型。服务端不会把测试用的离线模型报进 models，所以
   // "不在列表里"就是"没配 / 已经删了 / 是老会话留下的假模型"这三种情况的并集 —— 此时
   // 发送只会让后端拿配置里的默认去回显一段没人写的东西，那比报错更糟，直接拦下来。
@@ -192,10 +237,12 @@ export function Composer() {
   // 这条 chip 报的是"话会写进哪个目录"。它过去恒显示 sidecar 的 workdir，于是点开别的工作区
   // 的历史会话时标签写着 work、消息进了 test。projectID 是服务端的租户键，判归属最准。
   const foreign = !!current && !!project && current.projectID !== project;
-  // foreign 已经含住"有 current"，但类型上看不出这层关系，所以这里再判一次才收窄
-  const shownDir = current && foreign ? current.location : workdir;
+  // foreign 已经含住"有 current"，但类型上看不出这层关系，所以这里再判一次才收窄。
+  // 草稿带着目标目录（在别的工作区的「+」上开的）时也要报那个目录，不能报 serve 的。
+  const shownDir = current && foreign ? current.location : (!current && draft.location) || workdir;
 
   const running = current?.status === "running" || current?.status === "waiting";
+  const runningBackground = background.some((task) => task.state === "running");
   // 插话和排队分开数。它们等到的东西不同：插话已经交给当前回合，只等下一个步骤边界
   // 读入；排队的那条要等这一回合结束、另起一回合。合成一个“排队中”就把插话说成了
   // 没生效，而那是错的。
@@ -209,6 +256,27 @@ export function Composer() {
     el.style.height = Math.min(el.scrollHeight, 224) + "px";
   }, [text]);
 
+  function insertFollowup() {
+    const value = t("composer.backgroundFollowup");
+    setText(value);
+    setFollowup(false);
+    requestAnimationFrame(() => {
+      const el = areaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(value.length, value.length);
+    });
+  }
+
+  useEffect(() => {
+    if (!runningBackground || text.trim()) {
+      setFollowup(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setFollowup(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [runningBackground, text]);
+
   useEffect(() => {
     if (!waiting) return;
     if (current?.status === "idle" || current?.status === "error") setWaiting(false);
@@ -218,6 +286,11 @@ export function Composer() {
   useEffect(() => {
     if (!inbox.length) setPendingOpen(false);
   }, [inbox.length]);
+
+  // 挂上引用就把光标接进输入框：点「引用」的人下一步就是打字。
+  useEffect(() => {
+    if (quote) areaRef.current?.focus();
+  }, [quote]);
 
   async function submit() {
     const body = text.trim();
@@ -231,16 +304,27 @@ export function Composer() {
     setBusy(true);
     const atts = attachments.map((a) => ({ type: a.kind, name: a.name, mime: a.mime, data: a.data }));
     const prevAttachments = attachments;
+    // 引用以 blockquote 前缀随正文发出：模型读得到被引的那段话，气泡里画成引文卡。
+    // 超长引用截断 —— 一次引用不该把整轮上下文吃掉。
+    let payload = body;
+    if (quote) {
+      const cut = quote.text.length > 8000;
+      const quoted = (cut ? quote.text.slice(0, 8000) : quote.text).split("\n").map((l) => `> ${l}`).join("\n");
+      payload = `> ${t("composer.quoteOf", { name: quote.name })}\n${quoted}${cut ? `\n> ${t("composer.quoteTruncated")}` : ""}\n\n${body}`;
+    }
     setText("");
     setAttachments([]);
+    setHoverImage(null);
     setMention(null);
     try {
-      const sent = await sendPrompt(body, atts, running ? delivery : undefined);
+      const sent = await sendPrompt(payload, atts, running ? delivery : undefined);
       // 没发出去（草稿落库失败、服务重启中）就把正文和附件放回输入框：清空只是乐观显示，
-      // 不该变成"你这遍白打了"。
+      // 不该变成"你这遍白打了"。引用同理，发出去了才摘掉。
       if (!sent) {
         setText(body);
         setAttachments(prevAttachments);
+      } else if (quote) {
+        setQuote(null);
       }
     } finally {
       setBusy(false);
@@ -248,8 +332,8 @@ export function Composer() {
     }
   }
 
-  async function pickFiles(files: FileList | null) {
-    if (!files?.length) return;
+  async function pickFiles(files: FileList | File[] | null) {
+    if (!files || !files.length) return;
     const next: AttachmentDraft[] = [];
     for (const f of Array.from(files)) {
       if (f.size > 8 << 20) {
@@ -263,10 +347,19 @@ export function Composer() {
     if (fileRef.current) fileRef.current.value = "";
   }
 
+  // 拖拽进输入卡：dragenter/leave 在子元素间穿行时成对触发，用深度计数才不会
+  // 每掠过一行字就把提示闪掉。只有真的带着文件（types 含 Files）才接管，
+  // 选中文本的拖动照旧。
+  const dragDepth = useRef(0);
+  const [dragging, setDragging] = useState(false);
+  const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+
   if (!current && !drafting) return null;
 
   return (
-    <div className="relative border-t border-line bg-surface/70 px-3 pb-3 pt-2.5 backdrop-blur">
+    // 输入框区在文档流里，背景是不透明的 surface：backdrop-blur 在这里既看不见效果，
+    // 又逼 WebKit 每帧取背景快照，长会话切换的卡顿与「先模糊后清晰」都有它一份。
+    <div className="relative border-t border-line bg-surface px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5">
       {attachments.length ? (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {attachments.map((a, i) => (
@@ -276,11 +369,14 @@ export function Composer() {
             >
               {a.mime.startsWith("image/") ? (
                 // 选完图要给一眼"就是这张"：光一个名字看不出来。base64 已经在草稿里了，
-                // 直接内联，省掉 objectURL 那套 revoke 记账
+                // 直接内联，省掉 objectURL 那套 revoke 记账。悬浮再看大图。
                 <img
                   src={`data:${a.mime};base64,${a.data}`}
                   alt={a.name}
-                  className="h-7 w-7 shrink-0 rounded-[5px] border border-line object-cover"
+                  title={t("composer.hoverPreview")}
+                  onMouseEnter={() => setHoverImage({ src: `data:${a.mime};base64,${a.data}`, name: a.name })}
+                  onMouseLeave={() => setHoverImage(null)}
+                  className="h-7 w-7 shrink-0 cursor-zoom-in rounded-[5px] border border-line object-cover"
                 />
               ) : null}
               <span className="max-w-[180px] truncate font-mono">{a.name}</span>
@@ -294,6 +390,15 @@ export function Composer() {
               </button>
             </span>
           ))}
+        </div>
+      ) : null}
+
+      {/* 图片附件悬浮预览：贴在缩略图上方，最多占到视口 60%，看好就移开鼠标。
+          z-50 盖住输入框与消息区，但低于问卷弹窗（同样是 z-50，此处只在输入框内出现）。 */}
+      {hoverImage ? (
+        <div className="pointer-events-none absolute bottom-full left-3 z-50 mb-2 max-w-[min(90vw,520px)] rounded-[10px] border border-line bg-surface p-2 shadow-pop">
+          <div className="mb-1.5 truncate font-mono text-[11px] text-muted">{hoverImage.name}</div>
+          <img src={hoverImage.src} alt={hoverImage.name} className="max-h-[60vh] max-w-full rounded-md object-contain" />
         </div>
       ) : null}
 
@@ -333,7 +438,35 @@ export function Composer() {
               <ChevronDown size={11} className={cn("text-faint transition-transform", pendingOpen && "rotate-180")} />
             </button>
           ) : null}
+          {/* 插话已交给回合，但一个长流式回答或子智能体可能一直够不到步骤边界。
+              「立即」就在插话计数旁：点一下掐断当前挡路的步骤、马上采纳，不等强制窗口。
+              只有确有插话待读时才出现——没有可采纳的东西时按钮不该在那里。 */}
+          {steerCount ? (
+            <button
+              onClick={() => void forceSteer()}
+              title={t("composer.steerForceHint")}
+              className="flex items-center gap-1 rounded-md border border-accent/40 bg-accent-soft px-2 py-0.5 font-medium text-accent transition-colors hover:border-accent hover:bg-accent hover:text-accent-fg"
+            >
+              <Zap size={11} />
+              {t("composer.steerForce")}
+            </button>
+          ) : null}
         </div>
+      ) : null}
+
+      {followup && runningBackground && !text.trim() ? (
+        <button
+          onMouseDown={(e) => {
+            e.preventDefault();
+            insertFollowup();
+          }}
+          title={t("composer.backgroundFollowupHint")}
+          className="anim-fade mb-1.5 flex w-full items-center gap-2 rounded-md border border-line bg-raised/60 px-2.5 py-1.5 text-left text-[11.5px] text-muted transition-colors hover:border-line-strong hover:text-fg"
+        >
+          <Timer size={12} className="shrink-0 text-accent" />
+          <span className="min-w-0 flex-1 truncate">{t("composer.backgroundFollowup")}</span>
+          <kbd className="rounded border border-line bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-faint">Tab</kbd>
+        </button>
       ) : null}
 
       {/* 那一格计数点开后的清单：只有数字的话，用户无法判断“插话”到底进了当前回合
@@ -366,10 +499,44 @@ export function Composer() {
         </div>
       ) : null}
 
-      {/* 输入卡两行：上行是 附件 + 文本 + 发送，下行左边是工作区目录。目录留在框内而不是
-          挂到框外：右栏固定 440px 会把中间列整个挤窄，框外那排带 flex-wrap 的（模型/agent/
-          权限档位）容不下它，被挤到第二行的总是它；框内这行不 wrap，路径只会截断 */}
-      <div className="relative rounded-panel border border-line bg-canvas px-2 py-1.5 transition-colors focus-within:border-line-strong">
+      {/* 输入卡两行：上行是 附件 + 文本，下行是左边工作区目录、右边发送（和等待/中断）。
+          目录留在框内而不是挂到框外：右栏固定 440px 会把中间列整个挤窄，框外那排带
+          flex-wrap 的（模型/agent/权限档位）容不下它，被挤到第二行的总是它；框内这行不
+          wrap，路径只会截断 */}
+      <div
+        className={cn(
+          "relative rounded-panel border bg-canvas px-2 py-1.5 transition-colors focus-within:border-line-strong",
+          dragging ? "border-accent" : "border-line",
+        )}
+        onDragEnter={(e) => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          dragDepth.current++;
+          setDragging(true);
+        }}
+        onDragOver={(e) => {
+          if (hasFiles(e)) e.preventDefault();
+        }}
+        onDragLeave={(e) => {
+          if (!hasFiles(e)) return;
+          dragDepth.current = Math.max(0, dragDepth.current - 1);
+          if (dragDepth.current === 0) setDragging(false);
+        }}
+        onDrop={(e) => {
+          if (!hasFiles(e)) return;
+          e.preventDefault();
+          dragDepth.current = 0;
+          setDragging(false);
+          void pickFiles(e.dataTransfer.files);
+        }}
+      >
+        {/* 拖文件进来时整卡接管：虚线框 + 一句明确的话，松手前就知道会发生什么 */}
+        {dragging ? (
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center gap-2 rounded-panel border-2 border-dashed border-accent bg-canvas/95 text-[12.5px] font-medium text-accent">
+            <Paperclip size={14} />
+            {t("composer.dropHint")}
+          </div>
+        ) : null}
         {/* @ 一打出来就把能选的技能摊在输入框上方：让人看见"有哪些"，而不是
             记住一串 id。选中后正文由服务端加载，这里只负责把 @id 打进文本 */}
         {mentionRowOpen ? (
@@ -383,7 +550,7 @@ export function Composer() {
             </div>
             {!skillList ? (
               <div className="flex items-center gap-2 px-2.5 py-2 text-[11.5px] text-faint">
-                <Loader size={12} className="anim-spin" />
+                <Spin><Loader size={12} /></Spin>
                 {t("panel.loading")}
               </div>
             ) : filteredSkills.length ? (
@@ -429,6 +596,23 @@ export function Composer() {
             )}
           </div>
         ) : null}
+        {/* 引用卡：点消息上的「引用」挂到这里，随下一条消息发出；叉掉即作废 */}
+        {quote ? (
+          <div className="anim-fade mb-1.5 flex items-start gap-2 rounded-lg border border-line bg-sunken/60 px-2.5 py-1.5">
+            <Quote size={12} className="mt-0.5 shrink-0 text-accent" />
+            <div className="min-w-0 flex-1">
+              <div className="text-[10.5px] font-medium text-accent">{t("composer.quoteOf", { name: quote.name })}</div>
+              <div className="line-clamp-2 whitespace-pre-wrap break-words text-[11.5px] leading-snug text-muted">{quote.text}</div>
+            </div>
+            <button
+              onClick={() => setQuote(null)}
+              title={t("composer.removeQuote")}
+              className="shrink-0 rounded p-0.5 text-faint transition-colors hover:text-err"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        ) : null}
         <div className="flex items-end gap-2">
           <input ref={fileRef} type="file" multiple className="hidden" onChange={(e) => pickFiles(e.target.files)} />
           <button
@@ -443,6 +627,13 @@ export function Composer() {
             ref={areaRef}
             rows={1}
             value={text}
+            onFocus={() => {
+              // 软键盘弹出后把输入区顶进可视范围：Android WebView 里 resizes-content
+              // 会收缩布局视口，但输入区若贴着底部仍可能被盖住，这里主动滚一下。
+              window.setTimeout(() => {
+                areaRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+              }, 250);
+            }}
             onChange={(e) => {
               setText(e.target.value);
               syncMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
@@ -455,6 +646,13 @@ export function Composer() {
               }
             }}
             onBlur={() => setMention(null)}
+            onPaste={(e) => {
+              // 剪贴板里带着文件（截图、复制的文件）就收作附件；纯文本粘贴不拦。
+              if (e.clipboardData?.files?.length) {
+                e.preventDefault();
+                void pickFiles(e.clipboardData.files);
+              }
+            }}
             onCompositionStart={() => {
               composingRef.current = true;
             }}
@@ -492,6 +690,12 @@ export function Composer() {
                   return;
                 }
               }
+              if (e.key === "Tab" && followup && !text.trim()) {
+                if (composingRef.current || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                insertFollowup();
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                 e.preventDefault();
@@ -502,7 +706,33 @@ export function Composer() {
             className="max-h-[224px] min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
           />
 
-          <div className="mb-0.5 flex shrink-0 items-center gap-1.5">
+        </div>
+
+        <div className="mt-1 flex items-end justify-between gap-2">
+          <span
+            role={desktop ? "button" : undefined}
+            onClick={desktop ? changeWorkspace : undefined}
+            title={foreign ? `${t("composer.foreignWorkspace")} · ${shownDir}` : desktop ? t("nav.changeWorkspace") : shownDir}
+            className={cn(
+              // 手机只操作电脑，不需要（也没有）在本机换工作目录：窄屏彻底隐藏这个
+              // "选择工作区"的位置，桌面宽度仍保留状态点与点击换目录入口。
+              "hidden shrink-0 max-w-[260px] items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px] md:flex",
+              !serverUp ? "border-err/40 text-err" : foreign ? "border-warn/40 text-warn" : "border-line text-faint",
+              desktop && "cursor-pointer transition-colors hover:border-line-strong hover:text-fg",
+            )}
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                !serverUp ? "bg-err" : foreign ? "bg-warn" : running ? "bg-accent animate-pulse" : "bg-ok",
+              )}
+            />
+            <span className="min-w-0 truncate font-mono">{shownDir.split("/").filter(Boolean).slice(-2).join("/") || "/"}</span>
+          </span>
+          {/* 等待/中断和发送归成一组贴右边：三个子元素摊在 justify-between 里会把
+              等待/中断顶到整行中间，离发送按钮半个输入框远。工作区 chip 在手机端
+              隐藏后这一组是行里唯一子元素，ml-auto 保证发送按钮仍贴最右。 */}
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {running ? (
               <>
                 <button
@@ -514,7 +744,7 @@ export function Composer() {
                   className={cn(inputCls, "h-8 w-auto border-line px-2.5 text-[12px]")}
                   title={t("composer.wait")}
                 >
-                  {waiting ? <Loader size={13} className="anim-spin" /> : <Timer size={13} />}
+                  {waiting ? <Spin><Loader size={13} /></Spin> : <Timer size={13} />}
                 </button>
                 <button
                   onClick={() => interrupt()}
@@ -534,41 +764,23 @@ export function Composer() {
             </button>
           </div>
         </div>
-
-        <div className="mt-1 flex items-center">
-          <span
-            role={desktop ? "button" : undefined}
-            onClick={desktop ? changeWorkspace : undefined}
-            title={foreign ? `${t("composer.foreignWorkspace")} · ${shownDir}` : desktop ? t("nav.changeWorkspace") : workdir}
-            className={cn(
-              "flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px]",
-              !serverUp ? "border-err/40 text-err" : foreign ? "border-warn/40 text-warn" : "border-line text-faint",
-              desktop && "cursor-pointer transition-colors hover:border-line-strong hover:text-fg",
-            )}
-          >
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                !serverUp ? "bg-err" : foreign ? "bg-warn" : running ? "bg-accent animate-pulse" : "bg-ok",
-              )}
-            />
-            <span className="min-w-0 max-w-[520px] truncate font-mono">{shownDir.split("/").filter(Boolean).slice(-2).join("/") || "/"}</span>
-          </span>
-        </div>
       </div>
 
-      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px]">
+      <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11.5px] lg:gap-2">
         <SelectChip
           icon={<Cpu size={11} />}
           value={shownModel}
           onChange={(v) => patch({ model: v })}
-          title={t("composer.model")}
-          className="max-w-[320px]"
+          title={shownModel ? modelLabel(shownModel) : t("composer.model")}
+          onOpen={() => {
+            if (desktop && hasCopher) void gatewayModelSources(true).then(setModelSources);
+          }}
+          className="min-w-0 flex-1 md:w-[148px] md:flex-none lg:w-[200px] xl:w-[232px]"
         >
           {!shownModel ? <option value="">—</option> : null}
           {pickable.map((m) => (
-            <option key={m.ref} value={m.ref}>
-              {m.ref}
+            <option key={m.ref} value={m.ref} title={modelLabel(m.ref)}>
+              {modelLabel(m.ref)}
             </option>
           ))}
         </SelectChip>
@@ -577,7 +789,7 @@ export function Composer() {
           <button
             onClick={() => setPanel("models")}
             title={noModelTip}
-            className="flex items-center gap-1 rounded-md border border-warn/40 px-1.5 py-0.5 text-[11px] text-warn transition-colors hover:border-warn"
+            className="flex shrink-0 items-center gap-1 rounded-md border border-warn/40 px-1.5 py-0.5 text-[11px] text-warn transition-colors hover:border-warn"
           >
             <CircleAlert size={11} />
             <span className="max-w-[260px] truncate">{noModelTip}</span>
@@ -588,23 +800,21 @@ export function Composer() {
             工具委派），运行状态由 RunningHint 的智能体条实时展示。会话恒用默认
             primary agent（build），plan/explore/general/review 由模型按需调用 */}
 
-        <div className="flex items-center gap-0.5 rounded-lg border border-line bg-sunken/70 p-0.5">
+        <SelectChip
+          icon={<Zap size={11} />}
+          value={modeVal}
+          onChange={(m) => patch({ mode: m })}
+          title={t("composer.mode")}
+          className="min-w-0 flex-1 md:w-[104px] md:flex-none lg:w-[124px] xl:w-[136px]"
+        >
           {MODES.map((m) => (
-            <button
-              key={m}
-              onClick={() => patch({ mode: m })}
-              className={cn(
-                "rounded-md px-2 py-[3px] text-[11px] transition-colors",
-                modeVal === m
-                  ? "bg-raised font-medium text-accent shadow-raise"
-                  : "text-faint hover:text-muted",
-              )}
-              title={t(`mode.${m}` as never)}
-            >
+            <option key={m} value={m}>
               {t(`mode.${m}` as never)}
-            </button>
+            </option>
           ))}
-        </div>
+        </SelectChip>
+
+        <UsageBar inline />
       </div>
     </div>
   );
@@ -619,6 +829,7 @@ function SelectChip({
   value,
   onChange,
   title,
+  onOpen,
   className,
   children,
 }: {
@@ -626,6 +837,7 @@ function SelectChip({
   value: string;
   onChange: (v: string) => void;
   title: string;
+  onOpen?: () => void;
   className?: string;
   children: React.ReactNode;
 }) {
@@ -635,6 +847,7 @@ function SelectChip({
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onFocus={onOpen}
         title={title}
         className="h-full w-full appearance-none truncate rounded-md border border-line bg-surface pl-[22px] pr-5 text-[11.5px] text-fg outline-none transition-colors hover:border-line-strong focus:border-accent"
       >

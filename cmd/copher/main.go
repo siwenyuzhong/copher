@@ -345,6 +345,78 @@ func checkBind(addr net.Addr, cfg *config.Config, getenv func(string) string, lo
 		addr)
 }
 
+// printAccessAddrs tells a person who just started a server how to reach it from another
+// device on the same network. A loopback bind is reachable only on this machine, so there
+// is nothing to print; a bind that reaches beyond it (0.0.0.0, a LAN IP, a wildcard) means
+// the port is answering on every interface, and the useful thing to read is which of those
+// interfaces a phone on the same Wi-Fi can dial. The token reminder follows because a
+// non-loopback address is exactly the case where one is required.
+func printAccessAddrs(addr net.Addr, token string) {
+	if core.AddrIsLoopback(addr) {
+		return
+	}
+	port := 0
+	if ta, ok := addr.(*net.TCPAddr); ok {
+		port = ta.Port
+	} else {
+		fmt.Printf("access:  http://%s (reachable beyond this machine)\n", addr.String())
+		if token != "" {
+			fmt.Println("          open the page on a phone, then add it to the home screen")
+		}
+		return
+	}
+	ips := lanIPs()
+	if len(ips) == 0 {
+		fmt.Printf("access:  http://%s (reachable beyond this machine)\n", addr.String())
+	} else {
+		fmt.Println("access:  reachable from the local network —")
+		for _, ip := range ips {
+			fmt.Printf("          http://%s:%d\n", ip, port)
+		}
+	}
+	if token != "" {
+		fmt.Println("          open the page on a phone, then add it to the home screen")
+	} else {
+		fmt.Println("          no token configured: anyone who can route to this port owns this workspace")
+	}
+}
+
+// lanIPs lists the IPv4 addresses of this machine's non-loopback, non-link-local
+// interfaces — the ones a phone on the same Wi-Fi can dial. IPv6 link-local and loopback
+// are skipped: they do not reach a phone.
+func lanIPs() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipnet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() {
+				continue
+			}
+			// Skip the 169.254/16 link-local range: it is not routable to a phone.
+			if ip4[0] == 169 && ip4[1] == 254 {
+				continue
+			}
+			out = append(out, ip4.String())
+		}
+	}
+	return out
+}
+
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", "", "listen address")
@@ -399,6 +471,10 @@ func serve(args []string) error {
 	if cfg.Server.Token != "" {
 		fmt.Println("auth:    bearer token required")
 	}
+	// A server bound beyond loopback is exactly the case where a phone on the same
+	// network can dial it; print the addresses that reach, so the user does not have
+	// to dig for the machine's IP before opening the page on a phone.
+	printAccessAddrs(ln.Addr(), cfg.Server.Token)
 	// The warning in app.New names which secret failed; this says the thing a person
 	// reading the banner needs first: the server is up, and some of it is not configured.
 	if n := len(cfg.SecretProblems); n > 0 {

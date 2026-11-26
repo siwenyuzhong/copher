@@ -1,6 +1,6 @@
 # copher
 
-`copher` 是一个用 Go 编写的、面向高并发的编码智能体服务端。它把会话、流式模型输出、工具调用、权限审批、MCP、Skills、子智能体、上下文压缩和 Git 快照放在一个单二进制里，通过 HTTP/SSE 暴露给任意客户端。
+`copher` 是一个用 Go 开发、面向高并发的编码智能体服务端。它把会话、流式模型输出、工具调用、权限审批、MCP、Skills、子智能体、上下文压缩和 Git 快照放在一个单二进制里，通过 HTTP/SSE 暴露给任意客户端。
 
 - 后端：Go 1.24，标准库 `net/http` + Go 1.22 路由模式
 - 存储：SQLite（`modernc.org/sqlite`，纯 Go，无 CGO），事件日志 + 物化投影
@@ -706,7 +706,7 @@ copher backup -json                  # 给 cron 读的那份报告
   "browser": {
     "chromePath": "",          // 留空则自动找：PATH、/Applications、Playwright 缓存
     "headless": true,          // 无窗口运行；agent 没有屏幕可看，弹窗只会抢焦点
-    "allowPrivate": false      // 允许打开 loopback/内网地址（验证自己的 dev server 时要开）
+    "allowPrivate": false      // 允许打开私网/link-local 地址；loopback（localhost/127.0.0.1/::1）始终放行，验证本机 dev server 无需配置
   },
 
   "verification": {
@@ -1108,7 +1108,9 @@ dark/monokai 页从深灰到近白），没有彩色图标；最暗的一档也�
 思考 token 全部生成完才有第一个可见文字，是"回话慢"的头号开销。模型条目可再加
 `"reasoningEffort"` 调速：`"off"` 彻底关闭思考（OpenAI 兼容发 `enable_thinking:false`，
 Anthropic 省略 thinking 块）、`"minimal"/"low"` 给 1024 token 小预算、`"high"` 给 8192、
-留空维持默认 4096；不认识的值会被忽略而不是报错。`providers.<id>.models[].output` 现在
+留空维持默认 4096；不认识的值会被忽略而不是报错。桌面/Web 的「模型」面板新增与编辑表单、
+终端 `/connect` 向导都直接提供同一档位选择（留空 = 跟随模型默认），写入的就是这个字段。
+`providers.<id>.models[].output` 现在
 真正生效：单次回复上限按其取值设置（封顶 32768），不再固定 8192——长回答不再频繁触发
 "截断→续写"整段重发。Anthropic 请求还会给系统提示与工具目录打上 `cache_control` 断点，
 多步回合中这部分历史前缀按缓存读取计费、prefill 更快。
@@ -2507,7 +2509,8 @@ Effect:   allow | ask | deny
   命令可见（`env` 就能打印；只有 Code Mode 走白名单）。要"模型看不到密钥"就用阶段二——它把
   harness 留在宿主、只把命令搬进容器，而容器内的环境是白名单
 - `webfetch` 默认拒绝 loopback、私网、link-local 和未指定地址，并在重定向时重新校验；仍存在 DNS rebinding 的 TOCTOU 理论窗口
-- `browser` 走同样的 SSRF 判断（`browser.allowPrivate`），并额外有一条默认 ASK 地板：默认策略末尾的
+- `browser` 走同样的 SSRF 判断，但 loopback（localhost/127.0.0.1/::1）始终放行——验证本机 dev server
+  是视觉验证的本职，不该被默认拦掉；私网/link-local 仍由 `browser.allowPrivate` 控制。并额外有一条默认 ASK 地板：默认策略末尾的
   `* * allow` 会放过任何新工具，所以「会启动进程、会联网、模型自己挑地址」这三件事必须逐个问一次。
   它 `Mutating()` 为假而 `Executes()` 为真——正是那两个答案要分开的场景
 - `/api/fs` 只允许访问项目根内路径，并解析符号链接
@@ -2881,7 +2884,9 @@ go test -tags evals -count=1 -run 'TestScenarios/(rate-limit-waits-and-retries)'
 - 工具调用与并行调度、输出截断、权限规则、会话审批、项目级“始终允许”
 - OpenAI / Anthropic / Gemini 原生 / OpenAI-compatible / 离线 fake provider，流式工具调用
 - 上下文组装、`AGENTS.md`、token 预算、自动/手动压缩：超限时把更早的历史滚动进摘要，
-  最近约 `keepTokens`（默认 15000）的消息保留逐字原文，切点始终落在回合边界上；
+  最近约 `keepTokens`（默认 15000）的消息保留逐字原文，切点优先落在回合边界上；
+  一次提问连着几十个工具步骤的长回合里没有边界可落时，切点落在步骤之间，请求前面补一条
+  synthetic user 锚点——否则这个回合自己超窗口时根本折不动，触发点会每步都判满、反复压缩；
   全屏 TUI 在对话区里画出一行实时进度（`⠸ 正在压缩上下文… ▓▓▓▓░░░░░░░░ 33%`），
   完成后同一行改写成结果（`✓ 上下文已压缩 · 摘要 ~N · ctx 12% · 剩余可用 ~M tokens`），
   底部 `ctx` 水位同时按压缩后的占用回落；`/compact` 可在不发消息时手动压缩，
@@ -2902,6 +2907,8 @@ go test -tags evals -count=1 -run 'TestScenarios/(rate-limit-waits-and-retries)'
   的场面——那不是水位坏了，是它读的是上一个回合的窗口。压缩完成后的新水位、以及另一个标签在后台跑的回合
   （quest 轮次、定时任务）也都走同一条路，各自只动自己那个标签
 - **每一步少送、少跑**：请求里只有最近 4 次工具结果是全文，更早的那些只带前 4096 字节，
+  超窗口判断也按这份裁剪后的请求记账，而不是按转录里的原始字节——否则一次项目分析读十来个
+  大文件就会在"实际还发得下"的时候触发压缩，
   裁剪说明会点名是哪个工具、缺多少字节、以及怎么把缺的那一段取回来（`read` 用
   `offset`/`limit`、`grep` 按行号定位），而不是笼统地叫模型"重新运行该工具"——那正是
   同一个 64 KiB 输出被反复重取的原因。同名同参数的只读调用也不再重跑：命中最近 12 次
@@ -3015,7 +3022,7 @@ go test -tags evals -count=1 -run 'TestScenarios/(rate-limit-waits-and-retries)'
   跟随终端默认墨色；思考过程
   `✻ Thought` 不戴底色，一眼就能和工具行分开。同批多个调用各占一行、在跑的每行各自转，跨多步保留到最终回复）、**命令面板**
   （输入 `/` 弹出全部命令、随输入实时过滤、↑↓ 选择、⇥ 补全、Enter 执行、Esc 关闭）、
-  `/connect` 交互式添加自定义 provider（含 API key，写入配置并热加载）、
+  `/connect` 交互式添加自定义 provider（含 API key 与思考强度档位，写入配置并热加载）、
   `/reload` 热重载、Esc 中断、y/a/n 权限应答（危险命令如 `rm -rf` 需显式确认），
   `/terminal` 终端模式：输入框直通 shell（不经过模型、不走审批，跨 linux/mac/windows 用配置的
   解释器执行），`cd` 由界面维护作为后续命令的工作目录，Enter 执行、Esc 中断运行中的命令（再按一次退出模式）；

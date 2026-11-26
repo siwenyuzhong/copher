@@ -165,6 +165,33 @@ func TestAddAndRemoveModel(t *testing.T) {
 	}
 }
 
+func TestAddModelReusesExistingProviderConnection(t *testing.T) {
+	a := newJobAPI(t, nil)
+	a.must(http.MethodPost, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "baseURL": "https://demo.test/v1", "apiKey": plainKey, "model": "alpha",
+	}, nil)
+
+	code, data := a.call(http.MethodPost, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "model": "beta",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("adding a sibling without connection settings -> %d (%s), want 201", code, data)
+	}
+	refs := refsIn(t, a)
+	if !hasRef(refs, "demo/alpha") || !hasRef(refs, "demo/beta") {
+		t.Fatalf("the sibling was not merged into the existing provider: %v", refs)
+	}
+
+	var detail struct {
+		BaseURL string `json:"baseURL"`
+		APIKey  string `json:"apiKey"`
+	}
+	a.must(http.MethodGet, "/api/models/detail?ref=demo%2Fbeta", a.owner, nil, &detail)
+	if detail.BaseURL != "https://demo.test/v1" || detail.APIKey != plainKey {
+		t.Fatalf("the existing connection was not reused: %+v", detail)
+	}
+}
+
 // Vendor catalogs name models with slashes ("anthropic/claude-3.5"), and the panel
 // once refused them outright. A ref is split at its first slash only, so the whole
 // round trip — add, hot-reload, delete — must carry the slashed id unchanged.
@@ -310,5 +337,232 @@ func TestDeleteNamesTheFileThatWillBringTheModelBack(t *testing.T) {
 	a.must(http.MethodDelete, "/api/models?ref=demo/gamma", a.owner, nil, &quiet)
 	if quiet.Warning != "" {
 		t.Fatalf("a model only the JSON file defined came back with a warning: %q", quiet.Warning)
+	}
+}
+
+// The edit form prefills from the detail route: the baseURL and the key in plaintext,
+// for the owner only. A scoped key must not be able to read a provider's key out of
+// this process, and a model from another source is reported, not prefilled empty.
+func TestModelDetailPrefillsTheEditForm(t *testing.T) {
+	a := newJobAPI(t, func(cfg *config.Config) {
+		cfg.Server.Keys = []config.APIKey{{Token: "tenant-a", Project: "prj_a"}}
+		cfg.Providers["inmem"] = config.Provider{
+			Type:   "fake",
+			Models: []config.ModelConfig{{ID: "only-here", Name: "Only here"}},
+		}
+	})
+	const ref = "demo/vendor/alpha-1"
+	a.must(http.MethodPost, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "baseURL": "https://demo.test/v1", "apiKey": plainKey, "model": "vendor/alpha-1",
+	}, nil)
+
+	var detail struct {
+		Provider string `json:"provider"`
+		Model    string `json:"model"`
+		BaseURL  string `json:"baseURL"`
+		APIKey   string `json:"apiKey"`
+	}
+	a.must(http.MethodGet, "/api/models/detail?ref="+url.QueryEscape(ref), a.owner, nil, &detail)
+	if detail.Provider != "demo" || detail.Model != "vendor/alpha-1" {
+		t.Fatalf("detail identity: %+v", detail)
+	}
+	if detail.BaseURL != "https://demo.test/v1" {
+		t.Fatalf("detail baseURL: %q", detail.BaseURL)
+	}
+	if detail.APIKey != plainKey {
+		t.Fatalf("the sealed key did not come back unlocked for the edit form: %q", detail.APIKey)
+	}
+
+	if code, _ := a.call(http.MethodGet, "/api/models/detail?ref="+url.QueryEscape(ref), "tenant-a", nil); code != http.StatusForbidden {
+		t.Fatalf("a scoped key reading the key -> %d, want 403", code)
+	}
+	if code, _ := a.call(http.MethodGet, "/api/models/detail?ref="+url.QueryEscape(ref), "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("no token reading the key -> %d, want 401", code)
+	}
+	code, data := a.call(http.MethodGet, "/api/models/detail?ref=inmem/only-here", a.owner, nil)
+	if code != http.StatusConflict {
+		t.Fatalf("a model from another source -> %d (%s), want 409", code, data)
+	}
+	if !strings.Contains(errText(t, data), "手动编辑") {
+		t.Fatalf("the refusal does not say where to edit instead: %s", data)
+	}
+}
+
+// Editing moves a model to another provider when the form's provider field changed:
+// the old entry loses the model (and disappears when it was the last), the new entry
+// carries the connection settings over, and the catalog answers with the new ref.
+func TestUpdateModelMovesProvider(t *testing.T) {
+	a := newJobAPI(t, nil)
+	a.must(http.MethodPost, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "baseURL": "https://demo.test/v1", "model": "beta",
+	}, nil)
+	a.must(http.MethodPost, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "baseURL": "https://demo.test/v1", "apiKey": plainKey, "model": "alpha",
+	}, nil)
+
+	var res struct {
+		Ref string `json:"ref"`
+	}
+	a.must(http.MethodPatch, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "newProvider": "demo2", "oldModel": "alpha", "model": "alpha2",
+	}, &res)
+	if res.Ref != "demo2/alpha2" {
+		t.Fatalf("ref after the move: %q", res.Ref)
+	}
+	refs := refsIn(t, a)
+	if hasRef(refs, "demo/alpha") || !hasRef(refs, "demo2/alpha2") {
+		t.Fatalf("the catalog did not follow the move: %v", refs)
+	}
+	if !hasRef(refs, "demo/beta") {
+		t.Fatalf("the sibling model went with the move: %v", refs)
+	}
+
+	// The moved model kept the key, and the file never held it in the clear.
+	var detail struct {
+		BaseURL string `json:"baseURL"`
+		APIKey  string `json:"apiKey"`
+	}
+	a.must(http.MethodGet, "/api/models/detail?ref=demo2/alpha2", a.owner, nil, &detail)
+	if detail.BaseURL != "https://demo.test/v1" || detail.APIKey != plainKey {
+		t.Fatalf("the move dropped the connection settings: %+v", detail)
+	}
+	raw, err := os.ReadFile(globalPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), plainKey) {
+		t.Fatal("the API key reached the config in the clear during a move")
+	}
+
+	// Moving the last model out takes the emptied provider entry with it.
+	a.must(http.MethodPatch, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "newProvider": "demo2", "oldModel": "beta", "model": "beta",
+	}, nil)
+	if raw, err := os.ReadFile(globalPath(t)); err != nil {
+		t.Fatal(err)
+	} else if strings.Contains(string(raw), `"demo"`) {
+		t.Fatalf("the emptied provider lingered after the move:\n%s", raw)
+	}
+}
+
+// A ref change strands the same readers a delete would, so the default model and a
+// model a running turn is using keep their ref. Editing only the baseURL or the key
+// leaves the ref valid and stays allowed.
+func TestUpdateRefusesRenamingABusyOrDefaultRef(t *testing.T) {
+	a := newJobAPI(t, nil)
+	a.must(http.MethodPost, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "baseURL": "https://demo.test/v1", "model": "alpha",
+	}, nil)
+	a.app.Cfg.Model = "demo/alpha"
+
+	code, data := a.call(http.MethodPatch, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "oldModel": "alpha", "model": "alpha2",
+	})
+	if code != http.StatusConflict {
+		t.Fatalf("renaming the default model -> %d (%s), want 409", code, data)
+	}
+	if !strings.Contains(errText(t, data), "默认模型") {
+		t.Fatalf("the refusal does not name the reason: %s", data)
+	}
+	code, data = a.call(http.MethodPatch, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "newProvider": "demo2", "oldModel": "alpha", "model": "alpha",
+	})
+	if code != http.StatusConflict {
+		t.Fatalf("moving the default model -> %d (%s), want 409", code, data)
+	}
+
+	// Same ref, new baseURL: allowed, and the file took the change.
+	a.must(http.MethodPatch, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "oldModel": "alpha", "model": "alpha", "baseURL": "https://new.test/v1",
+	}, nil)
+	var detail struct {
+		BaseURL string `json:"baseURL"`
+	}
+	a.must(http.MethodGet, "/api/models/detail?ref=demo/alpha", a.owner, nil, &detail)
+	if detail.BaseURL != "https://new.test/v1" {
+		t.Fatalf("baseURL-only edit did not land: %+v", detail)
+	}
+}
+
+// The panel once split a slashed model id at every slash and sent half of it as the
+// old id; the edit must carry the whole id, both as the old and as the new one.
+func TestUpdateModelWithSlashedID(t *testing.T) {
+	a := newJobAPI(t, nil)
+	a.must(http.MethodPost, "/api/models", a.owner, map[string]string{
+		"provider": "openrouter", "baseURL": "https://openrouter.ai/api/v1", "model": "anthropic/claude-3.5",
+	}, nil)
+	var res struct {
+		Ref string `json:"ref"`
+	}
+	a.must(http.MethodPatch, "/api/models", a.owner, map[string]string{
+		"provider": "openrouter", "oldModel": "anthropic/claude-3.5", "model": "anthropic/claude-4",
+	}, &res)
+	if res.Ref != "openrouter/anthropic/claude-4" {
+		t.Fatalf("ref after editing a slashed id: %q", res.Ref)
+	}
+	refs := refsIn(t, a)
+	if hasRef(refs, "openrouter/anthropic/claude-3.5") || !hasRef(refs, "openrouter/anthropic/claude-4") {
+		t.Fatalf("the catalog did not follow the slashed edit: %v", refs)
+	}
+}
+
+// The thinking level rides the same routes as the key: adding pins it, the edit
+// route can change or clear it, the detail prefill answers it, and an unknown tier
+// is refused before anything is written.
+func TestModelThinkingEffortRoundTrips(t *testing.T) {
+	a := newJobAPI(t, nil)
+	a.must(http.MethodPost, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "baseURL": "https://demo.test/v1", "model": "alpha", "reasoningEffort": "low",
+	}, nil)
+
+	var listed struct {
+		Models []struct {
+			Ref             string `json:"ref"`
+			Reasoning       bool   `json:"reasoning"`
+			ReasoningEffort string `json:"reasoningEffort"`
+		} `json:"models"`
+	}
+	_, data := a.call(http.MethodGet, "/api/models", a.owner, nil)
+	if err := json.Unmarshal(data, &listed); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range listed.Models {
+		if m.Ref == "demo/alpha" {
+			found = true
+			if !m.Reasoning || m.ReasoningEffort != "low" {
+				t.Fatalf("catalog tuning: %+v", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("added model missing from the catalog: %s", data)
+	}
+
+	var detail struct {
+		Reasoning       bool   `json:"reasoning"`
+		ReasoningEffort string `json:"reasoningEffort"`
+	}
+	a.must(http.MethodGet, "/api/models/detail?ref=demo/alpha", a.owner, nil, &detail)
+	if !detail.Reasoning || detail.ReasoningEffort != "low" {
+		t.Fatalf("detail tuning: %+v", detail)
+	}
+
+	a.must(http.MethodPatch, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "oldModel": "alpha", "model": "alpha", "reasoningEffort": "off",
+	}, nil)
+	a.must(http.MethodGet, "/api/models/detail?ref=demo/alpha", a.owner, nil, &detail)
+	if detail.Reasoning || detail.ReasoningEffort != "off" {
+		t.Fatalf("off did not stick: %+v", detail)
+	}
+
+	code, body := a.call(http.MethodPost, "/api/models", a.owner, map[string]string{
+		"provider": "demo", "baseURL": "https://demo.test/v1", "model": "beta", "reasoningEffort": "extreme",
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("an unknown tier -> %d (%s), want 400", code, body)
+	}
+	if hasRef(refsIn(t, a), "demo/beta") {
+		t.Fatal("a refused tier still wrote the model")
 	}
 }

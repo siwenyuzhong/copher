@@ -49,9 +49,10 @@ export function ChainPanel() {
     (tab === "answer" && answer.length > 0) ||
     (tab === "process" && process.length > 0) ||
     (tab === "system" && stray.length > 0);
+  // 整轮（思考过程 + 结论）有内容时，「下载思考过程+结论」才有东西可拿。
+  const canExportFull = process.length > 0 || answer.length > 0;
 
-  const doExport = async () => {
-    const section: ExportSection = tab;
+  const doExport = async (section: ExportSection) => {
     try {
       const name = await exportTurn(block, section);
       toast(t("chain.exported", { name }), "success");
@@ -80,11 +81,22 @@ export function ChainPanel() {
       </div>
       {canExport ? (
         <button
-          onClick={() => void doExport()}
+          onClick={() => void doExport(tab)}
           title={t("chain.export")}
           className="rounded-lg p-1 text-faint transition-colors hover:bg-raised hover:text-fg"
         >
           {exported ? <Check size={14} className="text-ok" /> : <Download size={14} />}
+        </button>
+      ) : null}
+      {/* 紧跟「导出为 Markdown」：一键下载整轮思考过程 + 结论。 */}
+      {canExportFull ? (
+        <button
+          onClick={() => void doExport("full")}
+          title={t("chain.exportFull")}
+          className="flex items-center gap-1 rounded-lg border border-line bg-sunken px-2 py-1 text-[11.5px] text-muted transition-colors hover:bg-raised hover:text-fg"
+        >
+          {exported ? <Check size={12} className="text-ok" /> : <Download size={12} />}
+          {t("chain.exportFull")}
         </button>
       ) : null}
       <button
@@ -107,7 +119,9 @@ export function ChainPanel() {
       )
     ) : tab === "system" ? (
       stray.length ? (
-        <SystemNotices msgs={stray} />
+        <div className="flex h-full min-h-0 flex-col">
+          <SystemNotices msgs={stray} fill />
+        </div>
       ) : (
         <EmptyState icon={<Info size={18} className="text-line-strong" />} text={t("chain.noSystem")} />
       )
@@ -126,7 +140,16 @@ export function ChainPanel() {
       </div>
     );
 
-  if (!full) return <div className="anim-fade space-y-2">{bar}{body}</div>;
+  // 系统消息那一格要贴着右侧列铺满整列高度：外层改成 flex 列、body 拿 flex-1，
+  // 其它 tab 仍是原来的紧凑排布。bar 自己 shrink-0，不被内容挤压。
+  if (!full) {
+    return (
+      <div className={cn("anim-fade", tab === "system" ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2")}>
+        <div className="shrink-0">{bar}</div>
+        <div className={cn(tab === "system" && "min-h-0 flex-1")}>{body}</div>
+      </div>
+    );
+  }
 
   // 全屏铺满整个应用窗口：遮罩必须 portal 到 body，这一列的 <aside> 带着 transform，
   // 会把里面的 position:fixed 圈在 440px 那一列里（FullscreenPreview.tsx）。
@@ -137,8 +160,8 @@ export function ChainPanel() {
   return (
     <FullscreenOverlay>
       {bar}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="pb-6">{body}</div>
+      <div className={cn("min-h-0 flex-1", tab === "system" ? "flex" : "overflow-y-auto")}>
+        <div className={cn(tab === "system" ? "flex min-h-0 w-full flex-1" : "pb-6")}>{body}</div>
       </div>
     </FullscreenOverlay>
   );

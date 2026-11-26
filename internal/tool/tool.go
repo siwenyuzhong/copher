@@ -17,10 +17,28 @@ import (
 	"copher/internal/config"
 	"copher/internal/core"
 	"copher/internal/lsp"
+	"copher/internal/provider"
 	"copher/internal/sandbox"
 	"copher/internal/shell"
 	"copher/internal/workflow"
 )
+
+// MCPResources is the slice of MCP capability a tool needs to read remote
+// resources. It is an interface rather than a *mcp.Manager because the mcp
+// package already depends on tool; defining the surface here keeps that
+// one-way and lets the engine inject the real manager without a cycle.
+type MCPResources interface {
+	AllResources(ctx context.Context) map[string][]MCPResourceInfo
+	ReadResource(ctx context.Context, server, uri string) (text string, blob []byte, mimeType string, err error)
+}
+
+// MCPResourceInfo is one readable resource a connected MCP server offers.
+type MCPResourceInfo struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	MIMEType    string `json:"mimeType,omitempty"`
+}
 
 // Env is the execution environment handed to every tool.
 type Env struct {
@@ -93,6 +111,12 @@ type Env struct {
 	// every question then answers with that instead of pretending the code has no
 	// symbols.
 	LSP *lsp.Manager
+	// MCP is the MCP resource surface. nil means no MCP servers are configured
+	// or connected, and the MCP tools report that instead of pretending to work.
+	MCP MCPResources
+	// Providers is the model catalog. nil means no providers are configured, and
+	// the models tool reports that rather than returning an empty list.
+	Providers *provider.Registry
 	// Save records a durable event on the session bus. Anything the client has to
 	// see again after a reload uses this instead of Notify.
 	Save func(typ string, data any)
@@ -121,6 +145,11 @@ type Env struct {
 	// call it again after every wake — which is also why a wake a tool missed while
 	// it was dispatching cannot fire the next call out of turn.
 	SteerWake func() <-chan struct{}
+	// SteerForceNow is the 「立即」 door: a channel closed while the user has asked
+	// the running turn to adopt its waiting steers at once, nil when the host has
+	// no such door. A held call's watchdog cuts on it without waiting out the
+	// force window. Unlike SteerWake it stays closed until the steers are taken.
+	SteerForceNow func() <-chan struct{}
 	// SteerWaiting says whether a prompt handed to the running turn is still
 	// unread, and since when. SteerWake alone cannot say: the channel names the
 	// arrival, not the wait, and a steer that arrived before this call started
@@ -507,6 +536,15 @@ func Catalog(cfg *config.Config) *Registry {
 	r.Add(Question{})
 	r.Add(Skill{})
 	r.Add(Subagent{})
+	// MCP resource tools are always registered; they report "not configured"
+	// at call time when no servers are connected. This keeps the model's
+	// tool list stable across configuration changes.
+	r.Add(ListMCPResources{})
+	r.Add(ReadMCPResource{})
+	r.Add(Models{})
+	r.Add(CurrTime{})
+	r.Add(Sleep{})
+	r.Add(Worktree{})
 	// Code Mode needs an interpreter. Offering the tool when node is missing would
 	// hand the model a door that only ever answers "not installed" — unless the
 	// configuration moved execution into a container, where the image is the thing

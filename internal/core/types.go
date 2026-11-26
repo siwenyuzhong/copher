@@ -150,9 +150,32 @@ const (
 	// land in the parent's log and the transcript would be rebuilt on each one.
 	EvSubagentDelta = "subagent.delta"
 	EvNotice        = "session.notice"
-	EvResync        = "session.resync"
-	EvPing          = "ping"
+	// EvBackgroundUpdated reports a detached command or wait changing state. It is
+	// ephemeral; the current snapshot is available from the session background route.
+	EvBackgroundUpdated = "background.updated"
+	EvResync            = "session.resync"
+	EvPing              = "ping"
+	// EvCompactionProgress reports how far the summarizer has gotten while a fold
+	// is running. Ephemeral: a progress reading is only true the moment it is
+	// taken, and replaying stale ones into a reconnecting client would draw a
+	// bar for work that already finished.
+	EvCompactionProgress = "compaction.progress"
 )
+
+// IsEphemeral reports whether an event type is published to the live bus only and
+// never written to the event log. Such an event describes a moment — a delta, a
+// notice, a progress reading — so it is meaningful at the instant it is emitted and
+// must not be replayed to a client that subscribes later: replaying it claims the
+// thing just happened, which to a UI means a second toast or a progress bar for work
+// that already finished.
+func IsEphemeral(typ string) bool {
+	switch typ {
+	case EvPartDelta, EvToolDelta, EvSubagentDelta, EvNotice, EvBackgroundUpdated,
+		EvResync, EvPing, EvCompactionProgress:
+		return true
+	}
+	return false
+}
 
 // SpawnOptions configures one subagent run.
 type SpawnOptions struct {
@@ -769,6 +792,15 @@ type SteerWatch interface {
 // since when, at a moment the turn has not reached yet. An Actor implements it.
 type SteerPeek interface {
 	Steers() []Prompt
+}
+
+// SteerForcer is a host whose running turn can be told to adopt its waiting
+// steers now, without waiting out limits.steerForceAfter. The channel it returns
+// is closed while a force is pending and replaced once the steers are taken, so
+// a watchdog that arms after the request still sees it closed and cuts at once.
+// An Actor implements it; the 「立即」 button beside a pending steer drives it.
+type SteerForcer interface {
+	SteerForceNow() <-chan struct{}
 }
 
 // Runner is implemented by the agent engine.

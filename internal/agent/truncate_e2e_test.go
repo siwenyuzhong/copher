@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -20,6 +21,7 @@ type scriptTurn struct {
 	tool   string // tool name to call; "" for none
 	args   string // raw JSON arguments for the tool
 	finish string // finish_reason the stream reports
+	err    string // when set, the stream dies with this error after the deltas
 }
 
 // scriptProvider replays fixed turns and reports each turn's finish reason, so
@@ -66,21 +68,29 @@ func (p *scriptProvider) Stream(ctx context.Context, req provider.Request) (prov
 		ds = append(ds,
 			provider.Delta{Kind: provider.DeltaToolStart, ToolIndex: 0, ToolID: "call_script", ToolName: t.tool},
 			provider.Delta{Kind: provider.DeltaToolArgs, ToolIndex: 0, Args: t.args},
-			provider.Delta{Kind: provider.DeltaToolEnd, ToolIndex: 0},
 		)
+		if t.err == "" {
+			ds = append(ds, provider.Delta{Kind: provider.DeltaToolEnd, ToolIndex: 0})
+		}
 	}
-	ds = append(ds, provider.Delta{Kind: provider.DeltaDone})
-	return &scriptStream{d: ds, finish: t.finish}, nil
+	if t.err == "" {
+		ds = append(ds, provider.Delta{Kind: provider.DeltaDone})
+	}
+	return &scriptStream{d: ds, finish: t.finish, err: t.err}, nil
 }
 
 type scriptStream struct {
 	d      []provider.Delta
 	i      int
 	finish string
+	err    string
 }
 
 func (s *scriptStream) Recv() (provider.Delta, error) {
 	if s.i >= len(s.d) {
+		if s.err != "" {
+			return provider.Delta{}, errors.New(s.err)
+		}
 		return provider.Delta{}, io.EOF
 	}
 	d := s.d[s.i]
@@ -318,5 +328,95 @@ func TestTruncationExhaustionConcludesInsteadOfErroring(t *testing.T) {
 	}
 	if !strings.Contains(final, "已在此收尾") {
 		t.Fatalf("final answer = %q, want the partial text closed with a note", final)
+	}
+}
+
+// A gateway can die inside a tool call's arguments and report a provider error
+// instead of a length finish (Spark: "tool call stream ended before" the closing
+// tool_call tag). The turn must not die on that string, and the half-written
+// call must not run: it is dropped like a length cut and the resume carries on.
+func TestCutToolStreamResumesInsteadOfErroring(t *testing.T) {
+	cutErr := "provider error: Spark tool call stream ended before </tool_" + "call>"
+	h, _ := scriptHarness(t,
+		scriptTurn{
+			text: "我来编写手册生成脚本：",
+			tool: "write",
+			args: `{"path": "manual.py", "content": "print('hel`,
+			err:  cutErr,
+		},
+		scriptTurn{tool: "write", args: `{"path": "manual.py", "content": "print('hello')"}`, finish: "tool_calls"},
+		scriptTurn{text: "手册脚本已写入。", finish: "stop"},
+	)
+	a := scriptSession(t, h, "write the manual script")
+
+	var cutState, cutMsg, final string
+	var wrote bool
+	for _, m := range a.Messages() {
+		if m.Role != core.RoleAssistant {
+			continue
+		}
+		if m.Error != "" {
+			t.Fatalf("assistant message carries error: %s", m.Error)
+		}
+		for _, p := range m.Parts {
+			if p.Tool != nil && p.Tool.State == core.StateError {
+				cutState = string(p.Tool.State)
+				cutMsg = p.Tool.Error
+			}
+			if p.Tool != nil && strings.Contains(p.Tool.Output, "Wrote") {
+				wrote = true
+			}
+			if p.Type == core.PartText && p.Text != "" {
+				final = p.Text
+			}
+		}
+	}
+	if cutState != string(core.StateError) || !strings.Contains(cutMsg, "truncated") {
+		t.Fatalf("cut call should be a dropped error part, got state=%s err=%q", cutState, cutMsg)
+	}
+	if !wrote {
+		t.Fatal("the retried write never ran: no tool output reports bytes written")
+	}
+	if !strings.Contains(final, "手册脚本已写入") {
+		t.Fatalf("turn did not carry on to the final answer: %q", final)
+	}
+}
+
+// The same cut can land before any argument byte arrives. The call then has an
+// empty RawInput, which must not be coerced into "{}" and run as a no-argument
+// write: that is exactly how a cut stream used to leave an empty file behind.
+func TestCutToolStreamWithNoArgsDropsCall(t *testing.T) {
+	h, _ := scriptHarness(t,
+		scriptTurn{
+			tool: "write",
+			err:  "provider error: Spark tool call stream ended before </tool_" + "call>",
+		},
+		scriptTurn{tool: "write", args: `{"path": "manual.py", "content": "ok"}`, finish: "tool_calls"},
+		scriptTurn{text: "完成。", finish: "stop"},
+	)
+	a := scriptSession(t, h, "write the manual script")
+
+	var dropped, ran int
+	for _, m := range a.Messages() {
+		if m.Role != core.RoleAssistant {
+			continue
+		}
+		if m.Error != "" {
+			t.Fatalf("assistant message carries error: %s", m.Error)
+		}
+		for _, p := range m.Parts {
+			if p.Tool == nil {
+				continue
+			}
+			if p.Tool.State == core.StateError {
+				dropped++
+			}
+			if strings.Contains(p.Tool.Output, "Wrote") {
+				ran++
+			}
+		}
+	}
+	if dropped != 1 || ran != 1 {
+		t.Fatalf("dropped=%d ran=%d, want the empty cut call dropped and the retry run once", dropped, ran)
 	}
 }

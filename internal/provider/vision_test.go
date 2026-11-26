@@ -102,7 +102,8 @@ func TestWithoutImagesKeepsTextAndSaysWhatFell(t *testing.T) {
 		{Role: "tool", Text: "output", ToolCallID: "t1"},
 	}}
 	out := req.WithoutImages()
-	if out.Messages[0].Text != "[2 image(s) left out: this model cannot see images]" {
+	if !strings.HasPrefix(out.Messages[0].Text, "[2 image(s) left out: this model cannot see images]") ||
+		!strings.Contains(out.Messages[0].Text, "Do not guess") {
 		t.Fatalf("a picture-only turn should become its own note: %q", out.Messages[0].Text)
 	}
 	if out.Messages[1].Text != "I cannot see it" || out.Messages[2].Text != "output" {

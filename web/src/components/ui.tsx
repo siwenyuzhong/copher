@@ -55,6 +55,12 @@ export function Pill({
   );
 }
 
+// 旋转必须落在普通盒子上：WKWebView 滚动时只续跑合成层上的 transform，
+// 直接转 <svg> 会退回主线程、鼠标一滚就停。SVG 交给这层外壳转。
+export function Spin({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <span className={cn("anim-spin inline-flex shrink-0 items-center justify-center", className)}>{children}</span>;
+}
+
 export function Spinner({ size = 12, className }: { size?: number; className?: string }) {
   return (
     <span

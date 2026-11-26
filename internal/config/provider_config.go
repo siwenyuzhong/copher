@@ -77,6 +77,211 @@ func RemoveModel(pid, modelID string) (path string, removed bool, err error) {
 	return path, removed, nil
 }
 
+// applyVision writes a model's visual capability. nil leaves the file alone — a
+// client that never learned the field must not turn a model the table publishes as
+// multimodal into a blind one — while an explicit false is written, because that is
+// an operator who knows the model cannot see.
+func applyVision(mm map[string]any, vision *bool) {
+	if vision == nil {
+		return
+	}
+	mm["vision"] = *vision
+}
+
+// StoredModel is what the edit form prefills from the global JSON config: the
+// provider-level connection settings plus the per-model thinking choice and vision
+// flag. APIKey comes back exactly as the file holds it — still sealed when it was
+// written sealed — because only the caller holding the secret store can unlock it.
+type StoredModel struct {
+	BaseURL         string
+	APIKey          string
+	Reasoning       bool
+	ReasoningEffort string
+	Vision          bool
+}
+
+// GlobalModelEntry reads one model's stored settings out of the global JSON
+// config. found=false means the edit panel has nothing to prefill from this file.
+func GlobalModelEntry(pid, modelID string) (m StoredModel, found bool, path string, err error) {
+	path, err = GlobalProviderConfigPath()
+	if err != nil {
+		return m, false, path, err
+	}
+	data, err := readGlobalJSON(path)
+	if err != nil {
+		return m, false, path, err
+	}
+	providers, err := providersOf(data, path)
+	if err != nil {
+		return m, false, path, err
+	}
+	entry, ok := providers[pid].(map[string]any)
+	if !ok {
+		return m, false, path, nil
+	}
+	models, _ := entry["models"].([]any)
+	var mm map[string]any
+	for _, mv := range models {
+		obj, ok := mv.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := obj["id"].(string); id == modelID {
+			mm = obj
+			found = true
+			break
+		}
+	}
+	if !found {
+		return m, false, path, nil
+	}
+	m.BaseURL, _ = entry["baseURL"].(string)
+	m.APIKey, _ = entry["apiKey"].(string)
+	m.Reasoning, _ = mm["reasoning"].(bool)
+	m.ReasoningEffort, _ = mm["reasoningEffort"].(string)
+	// What the effective answer would be, not just what the file wrote: a form that
+	// prefills a published-multimodal model as blind and sends it back would record
+	// that blindness in the file.
+	written, hasWritten := mm["vision"].(bool)
+	m.Vision = VisionFor(modelID, written, hasWritten)
+	return m, true, path, nil
+}
+
+// UpdateModel updates an existing model entry in the global JSON config. It can
+// change the model's display name, its model id, the provider's baseURL and API
+// key, its thinking effort and its vision flag. A non-empty newPid different from pid
+// moves the model to that provider, carrying the connection settings over when the
+// caller did not supply new ones. effort nil leaves the thinking settings untouched;
+// *effort == "" clears the pinned level while keeping the reasoning flag. vision nil
+// leaves the flag alone and a non-nil one is written as given.
+// The model must already exist in the file this writer owns — a model from a .jsonc
+// or a project config cannot be edited here because rewriting those would destroy
+// comments the user wrote on purpose.
+func UpdateModel(stateDir, pid, oldModelID, newPid, baseURL, apiKey, newModelID string, effort *string, vision *bool) (path string, updated bool, err error) {
+	path, err = GlobalProviderConfigPath()
+	if err != nil {
+		return path, false, err
+	}
+	// Sealing the key before the lock is taken mirrors SaveProvider: reading the
+	// master key should not be the reason another process waits on the lock.
+	var sealed string
+	if apiKey != "" {
+		s, err := secret.New(stateDir, nil).Seal(apiKey)
+		if err != nil {
+			return path, false, err
+		}
+		sealed = s
+	}
+	updated, err = updateGlobalJSON(path, func(data map[string]any) (bool, error) {
+		providers, err := providersOf(data, path)
+		if err != nil {
+			return false, err
+		}
+		entry, ok := providers[pid].(map[string]any)
+		if !ok {
+			return false, nil
+		}
+		models, _ := entry["models"].([]any)
+		found := false
+		var moved map[string]any
+		keep := make([]any, 0, len(models))
+		for _, mv := range models {
+			mm, ok := mv.(map[string]any)
+			if !ok {
+				keep = append(keep, mv)
+				continue
+			}
+			if id, _ := mm["id"].(string); id != oldModelID {
+				keep = append(keep, mv)
+				continue
+			}
+			found = true
+			// Update the model id, and the display name with it when the name was
+			// just a copy of the id — a renamed model should not keep the old name.
+			mm["id"] = newModelID
+			if nm, _ := mm["name"].(string); nm == "" || nm == oldModelID {
+				mm["name"] = newModelID
+			}
+			if effort != nil {
+				if *effort == "" {
+					delete(mm, "reasoningEffort")
+				} else {
+					applyReasoningEffort(mm, *effort)
+				}
+			}
+			applyVision(mm, vision)
+			if newPid != "" && newPid != pid {
+				moved = mm
+				continue
+			}
+			keep = append(keep, mm)
+		}
+		if !found {
+			return false, nil
+		}
+		if moved != nil {
+			// A move takes the connection settings along unless the caller supplied
+			// new ones: the model keeps working under its new provider name.
+			if baseURL == "" {
+				baseURL, _ = entry["baseURL"].(string)
+			}
+			if sealed == "" {
+				sealed, _ = entry["apiKey"].(string)
+			}
+			if len(keep) == 0 {
+				delete(providers, pid)
+			} else {
+				entry["models"] = keep
+			}
+			target, _ := providers[newPid].(map[string]any)
+			if target == nil {
+				target = map[string]any{}
+			}
+			if kind, _ := target["type"].(string); kind != "" && kind != "openai-compatible" {
+				return false, fmt.Errorf("provider %q 在全局配置里是 %s 类型，无法把模型移进去", newPid, kind)
+			}
+			target["type"] = "openai-compatible"
+			if baseURL != "" {
+				target["baseURL"] = baseURL
+			}
+			if sealed != "" {
+				target["apiKey"] = sealed
+			}
+			tmodels, _ := target["models"].([]any)
+			replaced := false
+			for i, mv := range tmodels {
+				if mm, ok := mv.(map[string]any); ok {
+					if id, _ := mm["id"].(string); id == newModelID {
+						tmodels[i] = moved
+						replaced = true
+					}
+				}
+			}
+			if !replaced {
+				tmodels = append(tmodels, moved)
+			}
+			target["models"] = tmodels
+			providers[newPid] = target
+			data["providers"] = providers
+			return true, nil
+		}
+		// Update provider-level fields when provided.
+		if baseURL != "" {
+			entry["baseURL"] = baseURL
+		}
+		if sealed != "" {
+			entry["apiKey"] = sealed
+		}
+		entry["models"] = keep
+		data["providers"] = providers
+		return true, nil
+	})
+	if err != nil {
+		return path, false, err
+	}
+	return path, updated, nil
+}
+
 // ShadowedByJSONC reports the first hand-authored config for dir that also declares
 // this model, and whether any does. It exists because a delete from the file this
 // program owns is not a delete when a commented file declares the same model: the next
@@ -120,36 +325,41 @@ func fileDeclaresModel(m map[string]any, pid, modelID string) bool {
 	return false
 }
 
-// GlobalProviderKind reports the "type" the global JSON config gives a provider,
-// and whether that provider appears in that file at all. A caller that rewrites a
-// whole provider entry needs to know it is not about to replace an entry written by
-// hand for a different protocol.
-func GlobalProviderKind(pid string) (kind string, configured bool, err error) {
+// GlobalProviderSettings reports the global entry's protocol and connection URL.
+func GlobalProviderSettings(pid string) (kind, baseURL string, configured bool, err error) {
 	path, err := GlobalProviderConfigPath()
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	data, err := readGlobalJSON(path)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	providers, err := providersOf(data, path)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	entry, ok := providers[pid].(map[string]any)
 	if !ok {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	kind, _ = entry["type"].(string)
-	return kind, true, nil
+	baseURL, _ = entry["baseURL"].(string)
+	return kind, baseURL, true, nil
+}
+
+func GlobalProviderKind(pid string) (kind string, configured bool, err error) {
+	kind, _, configured, err = GlobalProviderSettings(pid)
+	return kind, configured, err
 }
 
 // SaveProvider merges an OpenAI-compatible provider into the global config file,
-// preserving everything already present. stateDir is passed in rather than
-// resolved here because the secret store lives beside the database, and this
-// package must not import the one that owns it.
-func SaveProvider(stateDir, pid, baseURL, apiKey, modelID string) (string, error) {
+// preserving everything already present. effort pins the model's thinking level
+// ("" leaves it at the provider default); re-adding an existing model applies the
+// new level to it. vision nil leaves the visual flag alone; a non-nil one is written
+// as given. stateDir is passed in rather than resolved here because the secret store
+// lives beside the database, and this package must not import the one that owns it.
+func SaveProvider(stateDir, pid, baseURL, apiKey, modelID, effort string, vision *bool) (string, error) {
 	path, err := GlobalProviderConfigPath()
 	if err != nil {
 		return "", err
@@ -171,30 +381,35 @@ func SaveProvider(stateDir, pid, baseURL, apiKey, modelID string) (string, error
 		if err != nil {
 			return false, err
 		}
-		entry := map[string]any{
-			"type":    "openai-compatible",
-			"baseURL": baseURL,
+		entry := map[string]any{}
+		if existing, ok := providers[pid].(map[string]any); ok {
+			entry = existing
+		}
+		entry["type"] = "openai-compatible"
+		if baseURL != "" {
+			entry["baseURL"] = baseURL
 		}
 		if sealed != "" {
 			entry["apiKey"] = sealed
 		}
-		// Preserve previously configured models for this provider.
-		var models []any
-		if existing, ok := providers[pid].(map[string]any); ok {
-			if ml, ok := existing["models"].([]any); ok {
-				models = ml
-			}
-		}
+		models, _ := entry["models"].([]any)
 		hasModel := false
 		for _, mv := range models {
 			if mm, ok := mv.(map[string]any); ok {
 				if s, _ := mm["id"].(string); s == modelID {
 					hasModel = true
+					// Re-adding a model is also how the panel changes its
+					// thinking level, so the existing entry takes the new one.
+					applyReasoningEffort(mm, effort)
+					applyVision(mm, vision)
 				}
 			}
 		}
 		if !hasModel {
-			models = append(models, map[string]any{"id": modelID, "name": modelID})
+			obj := map[string]any{"id": modelID, "name": modelID}
+			applyReasoningEffort(obj, effort)
+			applyVision(obj, vision)
+			models = append(models, obj)
 		}
 		entry["models"] = models
 

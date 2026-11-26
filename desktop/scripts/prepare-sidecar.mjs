@@ -53,3 +53,20 @@ execFileSync("go", ["build", "-o", path.join(out, name), "./cmd/copher"], {
   env: { ...process.env, GOOS, GOARCH, CGO_ENABLED: "0" },
 });
 console.log(`sidecar ready: ${path.join(out, name)} (${GOOS}/${GOARCH})`);
+
+// The FreeTokens gateway is a second sidecar built from the sibling free_tokens
+// checkout (its own Go module). Rebuild it when that source is there so the
+// bundle never ships a stale gateway; otherwise keep whatever binary is already
+// in binaries/, which is how machines without the sibling repo still build.
+const ftSrc = process.env.FREE_TOKENS_DIR ?? path.resolve(repo, "..", "free_tokens");
+const ftName = `freetokens-${triple}${triple.includes("windows") ? ".exe" : ""}`;
+if (fs.existsSync(path.join(ftSrc, "cmd", "freetokens"))) {
+  execFileSync("go", ["build", "-o", path.join(out, ftName), "./cmd/freetokens"], {
+    cwd: ftSrc,
+    stdio: "inherit",
+    env: { ...process.env, GOOS, GOARCH, CGO_ENABLED: "0" },
+  });
+  console.log(`freetokens sidecar ready: ${path.join(out, ftName)} (${GOOS}/${GOARCH})`);
+} else {
+  console.warn(`freetokens sidecar source not found at ${ftSrc}; keeping ${ftName}`);
+}

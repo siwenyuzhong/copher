@@ -54,6 +54,11 @@ type Store interface {
 	InboxEvents(ctx context.Context, sessionID string) ([]core.Event, error)
 	LastSeq(ctx context.Context, sessionID string) (uint64, error)
 	Messages(ctx context.Context, sessionID string) ([]core.Message, error)
+	// TodayUsage sums the token usage of every message updated today (local
+	// midnight to now). It reads the events table because that is where the
+	// timestamp lives; the message JSON is the payload. An empty projectID
+	// means every tenant.
+	TodayUsage(ctx context.Context, projectID string) (core.Usage, error)
 	// SessionNamesPath reports whether a session's own record contains the given text.
 	// The file preview routes ask it as the boundary for a path outside the project: a
 	// file this conversation named is one the person reading it may open, and a file

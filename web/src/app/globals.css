@@ -17,6 +17,12 @@
   --color-fg: var(--c-fg);
   --color-muted: var(--c-muted);
   --color-faint: var(--c-faint);
+  /* 侧栏分类头（项目名/置顶/已归档）的专用灰：比任务名的 muted 浅一档，
+     分类是背景信息，任务才是正文 */
+  --color-group: var(--c-group);
+  /* 分类头所在区域的底：深色主题上是一层浅灰纱，纸面上是一层深灰纱，
+     把分类这一行和下面的任务行隔开 */
+  --color-group-bg: var(--c-group-bg);
   --color-accent: var(--c-accent);
   --color-accent-hover: var(--c-accent-hover);
   --color-accent-fg: var(--c-accent-fg);
@@ -44,6 +50,8 @@
   --c-fg: #e6e9ee;
   --c-muted: #98a2b0;
   --c-faint: #6a7383;
+  --c-group: #b7bfca;
+  --c-group-bg: rgb(183 191 202 / 0.08);
   --c-accent: #5b8cff;
   --c-accent-hover: #78a1ff;
   /* 深色主题的强调底是亮蓝，配白字才压得住；近黑的 #06090f 在"始终允许"这类
@@ -51,6 +59,8 @@
   --c-accent-fg: #ffffff;
   --c-accent-soft: rgb(91 140 255 / 0.14);
   --c-ok: #40c483;
+  --c-ok-soft: rgb(64 196 131 / 0.12);
+  --c-sheen-text: #f2f6ff;
   --c-warn: #e0a63f;
   --c-err: #ef6060;
   --c-err-soft: rgb(239 96 96 / 0.12);
@@ -71,15 +81,50 @@
   --c-fg: #14171c;
   --c-muted: #5b6472;
   --c-faint: #8a93a2;
+  --c-group: #9ba4b3;
+  --c-group-bg: rgb(90 100 114 / 0.08);
   --c-accent: #2f6bed;
   --c-accent-hover: #1f57cf;
   --c-accent-fg: #ffffff;
   --c-accent-soft: rgb(47 107 237 / 0.10);
   --c-ok: #17915c;
+  --c-ok-soft: rgb(23 145 92 / 0.10);
+  /* 纸面上扫白色高光会把字扫没（白底白字），改用墨蓝强调色作高光 */
+  --c-sheen-text: #2f6bed;
   --c-warn: #b47812;
   --c-err: #d1443f;
   --c-err-soft: rgb(209 68 63 / 0.09);
   --c-user: #eef2fb;
+  color-scheme: light;
+}
+
+/* 米色（Beige）：以 #e8e4d9 这张暖亚麻纸为底的一套浅色。它不是"浅色主题换个底色"——
+   纸面上的墨是带棕的暖黑，线是纸纤维的深浅，强调色是吸进纸里的蓝黑墨水（#2f54a3），
+   报错的红与墨蓝因此一眼分得开。用户气泡比纸面深半档，像纸上压出来的一块便签。 */
+[data-theme="beige"] {
+  --c-canvas: #e8e4d9;
+  --c-surface: #f1eee4;
+  --c-raised: #f7f4ec;
+  --c-sunken: #ddd8c9;
+  --c-selected: #d6d0bd;
+  --c-line: #cfc9b8;
+  --c-line-strong: #b1aa95;
+  --c-fg: #2a2620;
+  --c-muted: #5b5546;
+  --c-faint: #8b8471;
+  --c-group: #a19a87;
+  --c-group-bg: rgb(91 85 70 / 0.08);
+  --c-accent: #2f54a3;
+  --c-accent-hover: #24417f;
+  --c-accent-fg: #fbf9f3;
+  --c-accent-soft: rgb(47 84 163 / 0.10);
+  --c-ok: #2f7d4e;
+  --c-ok-soft: rgb(47 125 78 / 0.10);
+  --c-sheen-text: #2f54a3;
+  --c-warn: #96690e;
+  --c-err: #bf3b30;
+  --c-err-soft: rgb(191 59 48 / 0.10);
+  --c-user: #ded7c4;
   color-scheme: light;
 }
 
@@ -99,12 +144,16 @@
   --c-fg: #f8f8f2;
   --c-muted: #b6b7a6;
   --c-faint: #8b8d7a;
+  --c-group: #c6c7b6;
+  --c-group-bg: rgb(198 199 182 / 0.08);
   --c-accent: #66d9ef;
   --c-accent-hover: #8ce6f7;
   /* 亮青底配白字对比不足（约 1.9:1），配近黑的深字才压得住 */
   --c-accent-fg: #17180f;
   --c-accent-soft: rgb(102 217 239 / 0.16);
   --c-ok: #a6e22e;
+  --c-ok-soft: rgb(166 226 46 / 0.12);
+  --c-sheen-text: #ffffff;
   --c-warn: #e6db74;
   --c-err: #f92672;
   --c-err-soft: rgb(249 38 114 / 0.16);
@@ -130,6 +179,17 @@
   html,
   body {
     height: 100%;
+  }
+
+  html {
+    background: var(--color-canvas);
+  }
+
+  /* 换肤时只保留位移动画，颜色直接落定，避免整页在中间色上闪。 */
+  html[data-theme-switching] *,
+  html[data-theme-switching] *::before,
+  html[data-theme-switching] *::after {
+    transition-property: transform, width, height, opacity !important;
   }
 
   body {
@@ -255,17 +315,34 @@
     opacity: 0.15;
   }
 }
-@keyframes spin {
+/* 名字必须避开 Tailwind 自带的 spin/pulse：同名 @keyframes 会被构建器合并，
+   留下 Tailwind 那份只有 to 的隐式起点版本。显式 0%/100% + 独立名字。
+   注意：即便跑在合成线程上，WKWebView 在物理滚动期间仍会挂起合成器动画
+   （时钟走、画面上不去）；桌面壳因此改用 lib/spin.ts 的 rAF 驱动，这里的
+   CSS 动画只服务浏览器与手机端。 */
+@keyframes copher-spin {
+  from {
+    transform: translateZ(0) rotate(0deg);
+  }
   to {
-    transform: rotate(360deg);
+    transform: translateZ(0) rotate(360deg);
   }
 }
-@keyframes track {
+@keyframes copher-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+@keyframes copher-sweep {
   from {
-    background-position: 0 0;
+    transform: translateX(-110%);
   }
   to {
-    background-position: 24px 0;
+    transform: translateX(260%);
   }
 }
 
@@ -278,14 +355,27 @@
 .anim-slide {
   animation: slide-right 0.22s cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
-.anim-spin {
-  animation: spin 0.9s linear infinite;
+/* 浏览器/手机端走合成层动画；桌面壳由 lib/spin.ts 用 rAF 覆盖驱动。 */
+.anim-spin,
+.animate-spin {
+  transform: translateZ(0);
+  will-change: transform;
+  animation: copher-spin 0.9s linear infinite;
+}
+.animate-pulse {
+  will-change: opacity;
+  animation: copher-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+/* 正在跑的会话：标题末尾一颗呼吸的绿点，和前面的转圈一起说明"它在干活"。 */
+.anim-breathe {
+  will-change: opacity;
+  animation: breathe 1.6s ease-in-out infinite;
 }
 
 /* 流式指示：一圈转着的环，不再用闪烁的输入光标 —— 光标读起来是"等你打字"，
-   而这里发生的事是"还在往外写"；转环说得出这个，也不与输入框自己的光标打架 */
-.stream-caret::after {
-  content: "";
+   而这里发生的事是"还在往外写"；转环说得出这个，也不与输入框自己的光标打架。
+   必须是真实元素而非 ::after：WebKit 不给伪元素上的动画做合成加速。 */
+.stream-ring {
   display: inline-block;
   width: 9px;
   height: 9px;
@@ -294,19 +384,74 @@
   border: 1.5px solid var(--color-accent);
   border-top-color: transparent;
   border-radius: 50%;
-  animation: spin 0.7s linear infinite;
+  will-change: transform;
+  animation: copher-spin 0.7s linear infinite;
 }
 
-/* 运行中的工具条纹理 */
+/* 空态问候的打字机光标：强调色竖条，沿用 caret 的闪烁节奏 */
+.type-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -2px;
+  background: var(--color-accent);
+  animation: caret 1s infinite;
+}
+
+/* 运行中的不定态进度：一条扫过去的高光。background-position 上不了合成层，
+   改用 transform 平移，滚动时才不会被冻住。 */
 .active-track {
-  background-image: linear-gradient(
-    115deg,
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 40%;
+  background: linear-gradient(
+    100deg,
     transparent 0%,
-    var(--color-accent-soft) 45%,
-    transparent 90%
+    var(--color-accent) 50%,
+    transparent 100%
   );
-  background-size: 24px 100%;
-  animation: track 0.9s linear infinite;
+  will-change: transform;
+  animation: copher-sweep 1.1s linear infinite;
+}
+
+/* -------------------------------------------------- 执行流水线（FlowPanel） */
+/* 3D 工厂流水线：画布是一块吃满宽度的 WebGL 舞台，下面那条常驻控制带把传送速度/打包
+   节奏/辉光/粒子/灯光/相机/画质/环绕/线框/网格全摊在明面上，动一下立刻生效，不收进
+   设置弹窗。滑杆与下拉都按本主题令牌自绘，不露浏览器默认控件那层灰。 */
+.flow-canvas {
+  background: var(--color-sunken);
+  touch-action: none;
+}
+.flow-canvas canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* feeds 里那些委派小卡仍借这套节点底色与呼吸 */
+.flow-node {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 6px 9px;
+  border-radius: 10px;
+  border-width: 1px;
+}
+@keyframes flow-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+.flow-breathe {
+  will-change: opacity;
+  animation: flow-breathe 1.6s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -317,6 +462,193 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* ------------------------------------------------------------ 开屏动画 */
+/* 整屏缩往右侧：原点钉在右缘中点，scale 收小就是"往右缩小直至消失"。
+   --logo-* 钉死深色主题那套图标配色：浅色/米色/Monokai 的开屏里仍是同一枚
+   深色底、蓝 C、绿点的图标，像落在各自纸面上的一枚徽章；随主题走的只有背景。 */
+.splash {
+  --logo-tile: #12151a;
+  --logo-line: #2f353f;
+  --logo-c: #5b8cff;
+  --logo-dot: #40c483;
+  transform-origin: 100% 50%;
+}
+/* 设置里关掉开屏时，水合前就把预渲染 HTML 里的开屏藏住（layout 的 boot 脚本
+   打 data-splash-off），syncPrefs 随后撤掉组件：一帧开屏都闪不出来 */
+html[data-splash-off="1"] .splash {
+  display: none;
+}
+.splash-exit {
+  animation: splash-exit 0.95s cubic-bezier(0.5, 0.05, 0.35, 0.95) both;
+}
+@keyframes splash-exit {
+  0% {
+    transform: none;
+    opacity: 1;
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(10vw) scale(0.05);
+    opacity: 0;
+  }
+}
+
+/* SVG 部件各自绕自己的中心变换，滚入/坠落才不会甩着整个 viewBox 转 */
+.splash-c,
+.splash-dot,
+.splash-tile {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.splash-c {
+  animation: splash-roll 1.6s cubic-bezier(0.22, 0.61, 0.36, 1) 0.15s both;
+}
+@keyframes splash-roll {
+  0% {
+    transform: translateX(-75vw) rotate(-720deg);
+  }
+  100% {
+    transform: translateX(0) rotate(0deg);
+  }
+}
+/* 坠落两段加速、弹起衰减：重力感靠每段自己的 timing-function */
+.splash-dot {
+  animation: splash-drop 1.4s both 1s;
+}
+@keyframes splash-drop {
+  0% {
+    transform: translateY(-75vh);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.8, 0.4);
+  }
+  52% {
+    transform: translateY(0);
+    animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1);
+  }
+  68% {
+    transform: translateY(-14px);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.4);
+  }
+  82% {
+    transform: translateY(0);
+    animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1);
+  }
+  91% {
+    transform: translateY(-5px);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.4);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+.splash-tile {
+  animation: splash-tile 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) 1.9s both;
+}
+@keyframes splash-tile {
+  from {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.splash-ring {
+  border-color: var(--logo-c);
+  animation: splash-ring 0.9s cubic-bezier(0.22, 0.61, 0.36, 1) 2.4s both;
+}
+@keyframes splash-ring {
+  0% {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  12% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+.splash-flash {
+  animation: splash-flash 1.2s ease-out 2.35s both;
+}
+@keyframes splash-flash {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.55;
+    transform: scale(1.15);
+  }
+}
+.splash-word {
+  animation: rise 0.6s ease 2.6s both;
+}
+/* 光影划过：高光只落在字形上（background-clip: text），宽带柔边、ease-in-out，
+   扫过时字本身变亮而不是背景上贴一条灰带；基准色 muted、高光走 --c-sheen-text。
+   起步不写死延迟：标语打完那拍由 .sheen-run 点火，两行字同时扫，
+   扫完的 animationend 再驱动整屏退场（见 Splash.tsx）。 */
+.sheen-text {
+  background-image: linear-gradient(100deg, var(--c-muted) 42%, var(--c-sheen-text) 50%, var(--c-muted) 58%);
+  background-size: 300% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.sheen-text.sheen-run {
+  animation: sheen-text 1.1s cubic-bezier(0.45, 0, 0.55, 1) both;
+}
+@keyframes sheen-text {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+.splash-hint {
+  animation: fade 0.6s ease 0.9s both;
+}
+
+/* 环境光：两团主题色晕慢漂，颗粒铺一层纸感，边缘用 canvas 收暗 */
+.splash-glow-a {
+  background: radial-gradient(circle at center, var(--c-accent-soft), transparent 65%);
+  animation: splash-drift-a 7s ease-in-out infinite alternate;
+}
+.splash-glow-b {
+  background: radial-gradient(circle at center, var(--c-ok-soft), transparent 65%);
+  animation: splash-drift-b 9s ease-in-out infinite alternate;
+}
+@keyframes splash-drift-a {
+  from {
+    transform: translate3d(-4%, -2%, 0) scale(1);
+  }
+  to {
+    transform: translate3d(6%, 5%, 0) scale(1.15);
+  }
+}
+@keyframes splash-drift-b {
+  from {
+    transform: translate3d(3%, 4%, 0) scale(1.1);
+  }
+  to {
+    transform: translate3d(-5%, -4%, 0) scale(1);
+  }
+}
+.splash-grain {
+  opacity: 0.05;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/></filter><rect width='160' height='160' filter='url(%23n)' opacity='0.6'/></svg>");
 }
 
 /* ------------------------------------------------------------ markdown */

@@ -97,6 +97,8 @@ func (e *Engine) EnvFor(h core.Host) *tool.Env {
 		Subagents:  e.subagents,
 		Sandbox:    e.sandbox,
 		LSP:        e.lsp,
+		MCP:        e.mcp,
+		Providers:  e.providers,
 		Format: func(fctx context.Context, path string, content []byte) ([]byte, string) {
 			if e.lsp == nil {
 				return content, ""
@@ -147,6 +149,9 @@ func (e *Engine) EnvFor(h core.Host) *tool.Env {
 	// on one; the engine dispatches the rest under the tool's declared mode.
 	if sw, ok := h.(core.SteerWatch); ok {
 		env.SteerWake = sw.SteerWake
+	}
+	if sf, ok := h.(core.SteerForcer); ok {
+		env.SteerForceNow = sf.SteerForceNow
 	}
 	if peek, ok := h.(core.SteerPeek); ok {
 		waiting := steerArrival(peek)
@@ -1125,6 +1130,12 @@ func remoteLineTitle(cfg *config.Config, name, action string, paths []string, ar
 	return "Run command on " + describeHost(cfg, host) + " (typed into the local shell — no remote snapshot or audit trail): " + cmd
 }
 
+// errUserStopped is the error a turn returns when the session pressed stop. It
+// wraps context.Canceled so every errors.Is check downstream — the actor's
+// "a cancel is not a failure" gate included — still reads it as a cancellation,
+// while the text the transcript and the toast show is the person's own words.
+var errUserStopped = errors.New("任务已被用户中止")
+
 // errSteered is the cancellation cause a steered call carries: the call was not
 // too slow and did not fail on its own, it was made unnecessary by a message the
 // user handed to the running turn.
@@ -1164,7 +1175,7 @@ func (e *Engine) runToolSteered(ctx context.Context, t tool.Tool, env *tool.Env,
 	}
 	force := e.cfg.Limits.SteerForce
 	if tool.SteerModeOf(t) == tool.SteerHold && force > 0 {
-		steerForce(callCtx.Done(), force, env.SteerWake, env.SteerWaiting, cancel)
+		steerForce(callCtx.Done(), force, env.SteerWake, env.SteerWaiting, env.SteerForceNow, cancel)
 	}
 	res, err := e.runTool(callCtx, t, env, in)
 	if err != nil && ctx.Err() == nil {

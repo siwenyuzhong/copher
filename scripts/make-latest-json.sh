@@ -158,7 +158,7 @@ if [ "$BUILD" = 1 ]; then
     name="copher-$VERSION-$spec"
     [ "$goos" = windows ] && name="$name.exe"
     if [ "$FORCE" = 0 ] && [ -s "$DIR/$name" ]; then
-      echo "==> 终端 $spec（已有产物，跳过）"
+      echo "==> 终端 ${spec}（已有产物，跳过）"
       continue
     fi
     echo "==> 终端 $spec"
@@ -193,7 +193,7 @@ if [ "$BUILD" = 1 ] && [ "$DESKTOP" = 1 ]; then
   for triple in $triples; do
     case "$triple" in aarch64*) suffix=aarch64 ;; *) suffix=x64 ;; esac
     if [ "$FORCE" = 0 ] && [ -s "$DIR/Copher_${VERSION}_${suffix}.dmg" ]; then
-      echo "==> 桌面 $triple（dmg 已有，跳过）"
+      echo "==> 桌面 ${triple}（dmg 已有，跳过）"
       continue
     fi
     build_desktop "$triple" app,dmg

@@ -19,6 +19,10 @@ pub struct Settings {
     /// Kept so the window's origin — and with it its localStorage — survives a
     /// restart; see `server::start`.
     pub port: Option<u16>,
+    /// The bearer token handed to the sidecar. Kept across restarts so a phone
+    /// that stored it in its TokenGate keeps working after the desktop app is
+    /// relaunched; see `server::start`. Generated once, then reused.
+    pub token: Option<String>,
 }
 
 impl Default for Settings {
@@ -30,6 +34,7 @@ impl Default for Settings {
             close_to_tray: false,
             db: None,
             port: None,
+            token: None,
         }
     }
 }

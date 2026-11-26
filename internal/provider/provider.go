@@ -87,7 +87,8 @@ func (req Request) WithoutImages() Request {
 		if len(m.Images) == 0 {
 			continue
 		}
-		note := fmt.Sprintf("[%d image(s) left out: this model cannot see images]", len(m.Images))
+		note := fmt.Sprintf("[%d image(s) left out: this model cannot see images]", len(m.Images)) +
+			" Do not guess their content from file names or repository files; if no reading of them appears elsewhere in the conversation, say plainly that you cannot see them."
 		m.Images = nil
 		if strings.TrimSpace(m.Text) == "" {
 			m.Text = note
@@ -334,6 +335,8 @@ func (r *Registry) rebuildModels() {
 // window or output cap written in config is the answer; a model that left one
 // out gets the window its vendor publishes, and a model nobody recognizes gets
 // the default. See config.ContextWindow for what is known and what is guessed.
+// The vision flag is filled in the same way by modelEntry, from the table beside
+// the windows.
 func (r *Registry) buildModelsLocked() {
 	r.models = r.models[:0]
 	for pid, pc := range r.cfg.Providers {
@@ -361,8 +364,11 @@ func modelEntry(pid string, m config.ModelConfig) ModelInfo {
 	return ModelInfo{
 		Ref: pid + "/" + m.ID, Provider: pid, ID: m.ID,
 		Name: firstNonEmpty(m.Name, m.ID), Context: ctx, Output: out,
-		Reasoning: m.Reasoning, ReasoningEffort: m.ReasoningEffort, Vision: m.Vision,
-		Free: m.Free, InputCost: m.InputCost, OutputCost: m.OutputCost,
+		Reasoning: m.Reasoning, ReasoningEffort: m.ReasoningEffort,
+		// A file that only lists an id says nothing about pictures, and a model the
+		// vendor publishes as multimodal must not have them stripped for that silence.
+		Vision: config.VisionFor(m.ID, m.Vision, m.VisionSet),
+		Free:   m.Free, InputCost: m.InputCost, OutputCost: m.OutputCost,
 	}
 }
 

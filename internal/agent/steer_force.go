@@ -29,11 +29,19 @@ var errSteerForced = errors.New("steer went unread")
 // done is the caller's cancellation (the step's stream, one tool call), so the
 // goroutine leaves when the work it guards is over. wake and waiting come from
 // the host; with no way to tell when the message arrived, the window is measured
-// from the wake, which is later than the keystroke and never earlier.
-func steerForce(done <-chan struct{}, force time.Duration, wake func() <-chan struct{}, waiting func() (time.Time, bool), cancel context.CancelCauseFunc) {
+// from the wake, which is later than the keystroke and never earlier. forceNow,
+// when non-nil, is the 「立即」 door: a closed channel cuts the work at once
+// (after the same re-check that the timed path makes), without waiting out the
+// window. A nil channel blocks forever in the select, leaving the timed path as
+// the only force.
+func steerForce(done <-chan struct{}, force time.Duration, wake func() <-chan struct{}, waiting func() (time.Time, bool), forceNow func() <-chan struct{}, cancel context.CancelCauseFunc) {
 	go func() {
 		seen := false
 		for {
+			var fn <-chan struct{}
+			if forceNow != nil {
+				fn = forceNow()
+			}
 			wait := force
 			if waiting != nil {
 				if at, ok := waiting(); ok {
@@ -55,6 +63,16 @@ func steerForce(done <-chan struct{}, force time.Duration, wake func() <-chan st
 				case <-wake():
 					seen = true
 					continue
+				case <-fn:
+					// A force arrived before this watchdog saw a steer. If one is
+					// waiting now, fall through to the cut; otherwise keep listening.
+					if waiting != nil {
+						if _, ok := waiting(); ok {
+							seen = true
+							continue
+						}
+					}
+					continue
 				}
 			}
 			if wait < 0 {
@@ -64,6 +82,18 @@ func steerForce(done <-chan struct{}, force time.Duration, wake func() <-chan st
 			select {
 			case <-done:
 				timer.Stop()
+				return
+			case <-fn:
+				timer.Stop()
+				if waiting != nil {
+					if _, ok := waiting(); !ok {
+						// Read at a boundary after all — never cut a step for a
+						// message that has been answered.
+						seen = false
+						continue
+					}
+				}
+				cancel(errSteerForced)
 				return
 			case <-timer.C:
 			}
@@ -97,7 +127,11 @@ func (e *Engine) steerForceWatch(ctx context.Context, h core.Host) (askCtx conte
 	if !isPeek || !isWatch {
 		return askCtx, stop
 	}
-	steerForce(askCtx.Done(), e.cfg.Limits.SteerForce, sw.SteerWake, steerArrival(peek), cancel)
+	var forceNow func() <-chan struct{}
+	if sf, ok := h.(core.SteerForcer); ok {
+		forceNow = sf.SteerForceNow
+	}
+	steerForce(askCtx.Done(), e.cfg.Limits.SteerForce, sw.SteerWake, steerArrival(peek), forceNow, cancel)
 	return askCtx, stop
 }
 

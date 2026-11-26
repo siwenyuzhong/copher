@@ -30,6 +30,14 @@ export function stepsOf(block: Block): Message[] {
 
 export type Turn = Extract<Block, { kind: "turn" }>;
 
+// isCancelError 认出"人按了停止"留下的那句话：engine.go 的 errUserStopped 包着
+// context.Canceled，旧记录里也可能是裸的库文案。它不是失败，是用户自己的动作的
+// 确认 —— 所以不进对话里的红色错误框，收进回合详情的「系统消息」。
+export function isCancelError(text?: string): boolean {
+  if (!text) return false;
+  return /^\s*任务已被用户中止/.test(text) || /^\s*context canceled\s*$/.test(text);
+}
+
 export type TurnNode = { key: string; msg: Message; part: Part };
 
 export type TurnSplit = {
@@ -68,6 +76,10 @@ export function splitTurn(block: Turn): TurnSplit {
       stray.push(m);
       continue;
     }
+    // 中止确认按系统消息归档：正文 parts 照旧切成过程/回答（半截回答留在对话里），
+    // 错误那句话另存一份剥掉 parts 的副本进 stray —— NoticeCard 读的就是 error 字段。
+    // 对话、回合详情、导出三处都从这份 stray 取数，归档只写这一处。
+    if (isCancelError(m.error)) stray.push({ ...m, parts: [] });
     const parts = m.parts || [];
     for (let j = 0; j < parts.length; j++) {
       const p = parts[j];

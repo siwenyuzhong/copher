@@ -1,21 +1,29 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, CheckCircle2, ChevronDown, Circle, Loader, ListTodo, MessageSquarePlus, MessagesSquare, SkipForward } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, CheckCircle2, ChevronDown, Circle, Factory, Loader, ListTodo, MessageSquarePlus, MessagesSquare, Minimize2, SkipForward } from "lucide-react";
 import { TurnBlock, UserRow } from "./MessageItem";
 import { PermissionStack } from "./Approvals";
 import { Composer } from "./Composer";
+import { Typewriter } from "./Typewriter";
 import { UsageBar } from "./UsageBar";
-import { cn } from "./ui";
+import { cn, Spin } from "./ui";
 import { groupBlocks } from "@/lib/turns";
+import { compactionPct, fmtTokens } from "@/lib/format";
 import type { Key } from "@/lib/i18n";
 import { useStore, inflightList } from "@/store/useStore";
+import { isDesktop } from "@/lib/desktop";
 import { liveTool } from "@/lib/stream";
 import type { TaskItem, ToolPartState } from "@/lib/types";
 
+const HISTORY_BATCH = 40;
+
 const TASK_ICON: Record<string, React.ReactNode> = {
   pending: <Circle size={12} className="text-faint" />,
-  in_progress: <Loader size={12} className="anim-spin text-accent" />,
+  in_progress: <Spin className="text-accent"><Loader size={12} /></Spin>,
+  // 会话空闲时的 in_progress：不转圈（没人在干活），但保留"曾开工、现暂停"的语义，
+  // 不退回 pending 的空圈——否则看着像这条任务从没被标记过。
+  paused: <Loader size={12} className="text-warn" />,
   done: <CheckCircle2 size={12} className="text-ok" />,
   skipped: <SkipForward size={12} className="text-faint" />,
 };
@@ -25,6 +33,7 @@ export function ChatPanel({ ready }: { ready: boolean }) {
   const current = useStore((s) => s.current);
   const currentID = useStore((s) => s.currentID);
   const messages = useStore((s) => s.messages);
+  const sessionLoading = useStore((s) => s.sessionLoading);
   const tasks = useStore((s) => s.tasks);
   const drafting = useStore((s) => s.drafting);
   const beginDraft = useStore((s) => s.beginDraft);
@@ -32,38 +41,114 @@ export function ChatPanel({ ready }: { ready: boolean }) {
   const setHold = useStore((s) => s.setScrollHold);
 
   const [pinned, setPinned] = useState(true);
+  const [historyVersion, setHistoryVersion] = useState(0);
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const lastScrollTopRef = useRef(0);
+  const pinnedRef = useRef(true);
 
   const running = current?.status === "running" || current?.status === "waiting";
+  const showLatestJump = running && (!pinned || hold);
 
   // 服务端一个模型步骤一条消息，所以这里得先把回合攒回来，否则一次多工具调用
   // 会画成好几条"机器人连回三条"
   const blocks = useMemo(() => groupBlocks(messages), [messages]);
 
-  // 只有用户停在底部时才跟随滚动，翻历史的时候不被打断
+  // 长会话只挂最新一段历史；上翻到顶时再向前接一批。块数而不是消息数作为窗口单位，
+  // 因为一个回合里可能夹着几十条模型步骤，按消息截会把回答和它的过程切开。
+  const historyRef = useRef({ sid: currentID, start: Math.max(0, blocks.length - HISTORY_BATCH), total: blocks.length, primed: blocks.length > 0 });
+  const prependAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  if (historyRef.current.sid !== currentID || blocks.length < historyRef.current.total || (!historyRef.current.primed && blocks.length > 0)) {
+    prependAnchorRef.current = null;
+    historyRef.current = { sid: currentID, start: Math.max(0, blocks.length - HISTORY_BATCH), total: blocks.length, primed: blocks.length > 0 };
+  } else {
+    if (historyRef.current.start === 0 && historyRef.current.total <= HISTORY_BATCH && blocks.length > HISTORY_BATCH && pinnedRef.current) {
+      historyRef.current.start = blocks.length - HISTORY_BATCH;
+    }
+    historyRef.current.total = blocks.length;
+  }
+  const visibleStart = historyRef.current.start;
+  const visibleBlocks = useMemo(() => blocks.slice(visibleStart), [blocks, visibleStart]);
+
+  // 切到一条长会话时整列会一次性挂载。若历史里的每条都播放入场动画，WebKit 会把
+  // 所有回合一起提升成动画层，首次栅格化先用低分辨率出图再补高清——那一瞬就是
+  // "先模糊、再变清晰"。所以每条会话第一批落地的内容按静态渲染，只有之后新追加
+  // 的回合才入场；流式增长的还是同一个 key，不会被反复重播。
+  const seen = useRef<{ sid: string | null; keys: Set<string> }>({ sid: null, keys: new Set() });
+  if (seen.current.sid !== currentID) seen.current = { sid: currentID, keys: new Set() };
+  const known = seen.current.keys;
+  const entering = new Set<string>();
+  for (const b of blocks) if (known.size && !known.has(b.key)) entering.add(b.key);
+  useEffect(() => {
+    for (const b of blocks) known.add(b.key);
+  }, [blocks, known]);
+
+  // 流式追加只会增高 scrollHeight；只有用户主动上移才解除跟随，避免小幅上翻被拉回底部。
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
+    lastScrollTopRef.current = el.scrollTop;
     const onScroll = () => {
-      const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-      setPinned(gap < 80);
-      // 回到外层底部也算"不再读历史"：这时把人拉回跟随，不然上一回合在思考框里
-      // 留下的 hold 会一直按住这一列，连 ↓ 都点不出来（按钮只在 !pinned 时画）
-      if (gap < 80) useStore.getState().setScrollHold(false);
+      const top = el.scrollTop;
+      const gap = el.scrollHeight - top - el.clientHeight;
+      const movedUp = top < lastScrollTopRef.current - 0.5;
+      const atBottom = gap < 2;
+      if (movedUp) {
+        pinnedRef.current = false;
+        setPinned(false);
+      }
+      if (atBottom) {
+        pinnedRef.current = true;
+        setPinned(true);
+        // 回到外层底部时同时释放内层思考框的滚动暂停。
+        useStore.getState().setScrollHold(false);
+      }
+      lastScrollTopRef.current = top;
+      if (top <= 48 && historyRef.current.start > 0 && !prependAnchorRef.current) {
+        const next = Math.max(0, historyRef.current.start - HISTORY_BATCH);
+        prependAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
+        historyRef.current.start = next;
+        setHistoryVersion((v) => v + 1);
+      }
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0 && el.scrollHeight > el.clientHeight + 2) {
+        pinnedRef.current = false;
+        setPinned(false);
+      }
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
-  }, []);
+    el.addEventListener("wheel", onWheel, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, [currentID, drafting]);
+
+  // 前置历史会把 scrollHeight 推高；把同样的差值补回 scrollTop，视口里原来那条消息
+  // 就不动。滚动容器关闭原生锚定，否则浏览器会先补一次、这里再补一次，反而跳走。
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current;
+    if (!anchor) return;
+    prependAnchorRef.current = null;
+    const el = scrollerRef.current;
+    if (!el) return;
+    el.scrollTop = anchor.top + (el.scrollHeight - anchor.height);
+    lastScrollTopRef.current = el.scrollTop;
+  }, [historyVersion]);
 
   useEffect(() => {
     const el = scrollerRef.current;
-    if (!el || !pinned || hold) return;
+    if (!el || !pinnedRef.current || hold) return;
     el.scrollTop = el.scrollHeight;
   }, [messages, pinned, hold]);
 
   useEffect(() => {
     const el = scrollerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+    }
+    pinnedRef.current = true;
     setPinned(true);
     setHold(false);
   }, [currentID, setHold]);
@@ -86,7 +171,7 @@ export function ChatPanel({ ready }: { ready: boolean }) {
           </p>
         </div>
         <button
-          onClick={beginDraft}
+          onClick={() => beginDraft()}
           className="flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-3.5 text-[12.5px] font-medium text-fg transition-all hover:border-line-strong hover:bg-sunken active:scale-[0.99]"
         >
           <MessageSquarePlus size={14} className="text-accent" />
@@ -109,7 +194,7 @@ export function ChatPanel({ ready }: { ready: boolean }) {
             )}
           >
             {/* 进行中的回合给一个转起来的方向盘，静态文字看不出"还活着" */}
-            {current?.status === "running" ? <Loader size={10} className="anim-spin" /> : null}
+            {current?.status === "running" ? <Spin><Loader size={10} /></Spin> : null}
             {t(("status." + (current?.status || "idle")) as Key)}
           </span>
         )}
@@ -120,36 +205,57 @@ export function ChatPanel({ ready }: { ready: boolean }) {
         ) : null}
       </div>
 
-      {tasks.length ? <TaskStrip tasks={tasks} running={running} /> : null}
+      {tasks.length ? <TaskStrip tasks={tasks} running={running} sessionID={currentID} /> : null}
 
       {/* 消息列不再居中收窄：你/机器人的气泡本来就该贴着各自的左右边，收窄到 860 会让两边
           各空出一条谁也用不上的走廊。只留一个很宽的上限，免得超宽屏上一行拉到读不动 */}
-      <div ref={scrollerRef} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-2 sm:px-4">
-        <div className="mx-auto max-w-[1600px]">
-          {blocks.map((b, i) =>
-            b.kind === "user" ? (
-              <UserRow key={b.key} msg={b.msg} />
-            ) : (
-              <TurnBlock key={b.key} block={b} running={running} isLast={i === blocks.length - 1} />
-            ),
-          )}
-          {/* 从按下发送到第一条 assistant 消息落地之间还有一段路（排队、组装上下文、
-              连上模型）。这一段里回答的位置什么都不画，读起来就像没发出去 —— 先立一个
-              转环占位，消息一落地它就换成真的回合，不会叠着出现两个"活着"的标志。 */}
-          {running && blocks.length && blocks[blocks.length - 1].kind === "user" ? <TurnPending /> : null}
-          <div className="h-6" />
+      <div className="relative min-h-0 flex-1">
+        <div ref={scrollerRef} className="h-full overflow-y-auto px-3 py-2 sm:px-4" style={{ overflowAnchor: "none" }}>
+          {/* 空会话的引导：绝对定位铺满可视区才能真居中，又不占滚动高度。
+              第一条消息落地（blocks 非空）或回合开跑就让它退场。切换会话的加载窗口里
+              （sessionLoading）也不画——否则长会话全文还在路上时，这颗图标会先闪一下。 */}
+          {!blocks.length && !running && !sessionLoading ? (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-4 px-6 pb-[12vh] text-center">
+              <div className="anim-rise relative">
+                <div aria-hidden className="absolute -inset-5 rounded-full bg-accent-soft blur-2xl" />
+                <img src="/icon.svg" alt="Copher" className="relative h-16 w-16 rounded-2xl border border-line shadow-raise" />
+              </div>
+              <Typewriter text={t("chat.greeting")} className="text-[15px] font-medium" />
+            </div>
+          ) : null}
+          {sessionLoading && !blocks.length ? <ChatSkeleton /> : null}
+          <div className="mx-auto max-w-[1600px]">
+            {visibleBlocks.map((b, i) =>
+              b.kind === "user" ? (
+                <UserRow key={b.key} msg={b.msg} enter={entering.has(b.key)} />
+              ) : (
+                <TurnBlock key={b.key} block={b} running={running} isLast={visibleStart + i === blocks.length - 1} enter={entering.has(b.key)} />
+              ),
+            )}
+            {/* 从按下发送到第一条 assistant 消息落地之间还有一段路（排队、组装上下文、
+                连上模型）。这一段里回答的位置什么都不画，读起来就像没发出去 —— 先立一个
+                转环占位，消息一落地它就换成真的回合，不会叠着出现两个"活着"的标志。 */}
+            {running && blocks.length && blocks[blocks.length - 1].kind === "user" ? <TurnPending /> : null}
+            <div className="h-6" />
+          </div>
         </div>
 
-        {!pinned ? (
+        {showLatestJump ? (
           <button
+            type="button"
             onClick={() => {
               const el = scrollerRef.current;
-              if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+              if (el) {
+                el.scrollTop = el.scrollHeight;
+                lastScrollTopRef.current = el.scrollTop;
+              }
+              pinnedRef.current = true;
               setPinned(true);
               setHold(false);
             }}
-            className="anim-fade sticky bottom-3 left-1/2 z-10 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-surface text-muted shadow-pop transition-colors hover:text-fg"
-            title="↓"
+            className="anim-fade absolute bottom-3 left-1/2 z-10 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-surface text-muted shadow-pop transition-colors hover:border-line-strong hover:text-fg"
+            title={t("chat.scrollToLatest")}
+            aria-label={t("chat.scrollToLatest")}
           >
             <ArrowDown size={14} />
           </button>
@@ -158,9 +264,34 @@ export function ChatPanel({ ready }: { ready: boolean }) {
 
       <PermissionStack />
       {running ? <RunningHint /> : null}
+      <CompactionHint />
       <Composer />
-      <UsageBar />
+      <div className="md:hidden">
+        <UsageBar />
+      </div>
     </section>
+  );
+}
+
+// 切换会话的加载骨架：消息已清空、全文还在路上时顶替空态引导图标。几行呼吸的灰块
+// 摆成对话的样子（左机器人右用户），让这一段读起来是"内容正在进来"，而不是图标闪一下
+// 再突然冒出整屏文字。绝对定位铺满可视区，不占滚动高度，落地即被真内容取代。
+function ChatSkeleton() {
+  return (
+    <div className="pointer-events-none absolute inset-0 overflow-hidden px-3 py-3 sm:px-4">
+      <div className="mx-auto max-w-[1600px] space-y-6">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className={cn("flex gap-2.5", i % 2 ? "flex-row-reverse" : "")}>
+            <div className="h-6 w-6 shrink-0 animate-pulse rounded-[6px] bg-sunken" />
+            <div className={cn("min-w-0 flex-1 space-y-2", i % 2 && "flex flex-col items-end")}>
+              <div className="h-3 w-1/3 animate-pulse rounded bg-sunken" />
+              <div className="h-3 w-4/5 animate-pulse rounded bg-sunken" />
+              <div className="h-3 w-3/5 animate-pulse rounded bg-sunken" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -179,7 +310,53 @@ function TurnPending() {
       {/* 圈要落在头像的正中间：那一格和头像同高（24px，连同 mt-0.5 的起笔），
           内容居中 —— 之前裸贴在格子顶上，读起来是浮在头像上方 */}
       <div className="mt-0.5 flex h-6 min-w-0 flex-1 items-center">
-        <Loader size={12} className="anim-spin shrink-0 text-accent" />
+        <Spin className="text-accent"><Loader size={12} /></Spin>
+      </div>
+    </div>
+  );
+}
+
+// 压缩横幅：手动触发的压缩不发生在回合里（running=false），RunningHint 盖不住它，
+// 所以单独一条钉在输入框上方。进度来自 compaction.progress 的已生成摘要 token 数，
+// 换算成渐近百分比；老后端没有进度事件时画不定态扫动，不假装知道百分比。
+function CompactionHint() {
+  const t = useStore((s) => s.t);
+  const compaction = useStore((s) => s.compaction);
+  const [now, setNow] = useState(() => Date.now());
+  const active = compaction.active;
+
+  useEffect(() => {
+    if (!active) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [active]);
+
+  if (!active) return null;
+  const pct = compactionPct(compaction.received);
+  const elapsed = compaction.startedAt && now > compaction.startedAt ? Math.floor((now - compaction.startedAt) / 1000) : 0;
+  const dur = elapsed < 60 ? `${elapsed}s` : `${Math.floor(elapsed / 60)}m${String(elapsed % 60).padStart(2, "0")}s`;
+
+  return (
+    <div className="anim-fade border-t border-line/70 bg-accent-soft/60 px-3.5 py-1.5">
+      <div className="flex items-center gap-2 text-[11.5px] text-muted">
+        <Minimize2 size={12} className="shrink-0 text-accent" />
+        <span className="shrink-0">{t("usage.compacting")}</span>
+        {compaction.messages ? <span className="shrink-0 text-faint">· {t("usage.compactFold", { n: compaction.messages })}</span> : null}
+        {compaction.received ? <span className="min-w-0 truncate text-faint">· {t("usage.compactSummary", { n: fmtTokens(compaction.received) })}</span> : null}
+        <span className="ml-auto shrink-0 font-mono text-[10.5px] text-faint">
+          {pct !== null ? `${pct}%` : ""}
+          {elapsed > 0 ? `${pct !== null ? " · " : ""}${dur}` : ""}
+        </span>
+      </div>
+      <div className="relative mt-1.5 h-1 overflow-hidden rounded-full bg-sunken">
+        {pct !== null ? (
+          <span className="absolute inset-y-0 left-0 rounded-full bg-accent transition-[width] duration-500" style={{ width: `${pct}%` }} />
+        ) : (
+          <>
+            <span className="absolute inset-0 bg-accent/30" />
+            <span className="active-track" />
+          </>
+        )}
       </div>
     </div>
   );
@@ -317,7 +494,7 @@ function RunningHint() {
     <div className="anim-fade overflow-hidden border-t border-line/70 bg-accent-soft/60 px-3.5 py-1.5">
       <div className="flex items-center gap-2 text-[11.5px] text-muted">
         {/* 与会话标题那颗同款的方向盘：脉冲点是"呼吸"，转起来才是"这一轮还在走" */}
-        <Loader size={12} className="anim-spin shrink-0 text-accent" />
+        <Spin className="text-accent"><Loader size={12} /></Spin>
         <span className="min-w-0 truncate">{label}</span>
         {elapsed > 1 ? <span className="ml-auto shrink-0 font-mono text-[10.5px] text-faint">{dur}</span> : null}
       </div>
@@ -398,25 +575,58 @@ function RunningHint() {
   );
 }
 
-function TaskStrip({ tasks, running }: { tasks: TaskItem[]; running: boolean }) {
+function TaskStrip({ tasks, running, sessionID }: { tasks: TaskItem[]; running: boolean; sessionID: string | null }) {
   const t = useStore((s) => s.t);
-  const [open, setOpen] = useState(true);
+  const panel = useStore((s) => s.panel);
+  const setPanel = useStore((s) => s.setPanel);
   const done = tasks.filter((x) => x.status === "done").length;
   const settled = new Set(tasks.filter((x) => x.status === "done" || x.status === "skipped").map((x) => x.id));
+  // 任务全已结束时，再进这个对话默认收起清单：完成的计划不必占着对话顶部。
+  // 仍在跑（或有未了任务）时展开，方便看进度。用户在本会话手动开合过就不再被状态变化覆盖。
+  const allSettled = tasks.length > 0 && tasks.every((x) => settled.has(x.id));
+  const manualRef = useRef<{ sid: string | null; value: boolean }>({ sid: null, value: false });
+  const [open, setOpen] = useState(!allSettled);
+  useEffect(() => {
+    if (manualRef.current.sid === sessionID) return;
+    setOpen(!allSettled);
+  }, [sessionID, allSettled]);
+  const toggleOpen = () =>
+    setOpen((v) => {
+      manualRef.current = { sid: sessionID, value: !v };
+      return !v;
+    });
   // A step that says "in progress" inside a session that is not running is a
   // relic of the turn that ended — an interrupt, a killed process, a gateway
-  // refusal. Spinning on it would promise work nobody is doing, so the icon
-  // falls back to the pending circle while the session is idle.
-  const icon = (s: string) => (s === "in_progress" && !running ? TASK_ICON.pending : TASK_ICON[s] || TASK_ICON.pending);
+  // refusal. Spinning on it would promise work nobody is doing, so it shows the
+  // static "paused" loader (warn) instead of the pending circle: still marked
+  // in-progress, just not actively running right now.
+  const icon = (s: string) => (s === "in_progress" && !running ? TASK_ICON.paused : TASK_ICON[s] || TASK_ICON.pending);
   return (
     <div className="border-b border-line bg-surface/50 px-3.5 py-1.5">
-      <button onClick={() => setOpen((v) => !v)} className="flex w-full items-center gap-1.5 text-[11.5px] text-muted">
-        <ListTodo size={12} className="text-accent" />
-        <span className="font-medium">{t("task.title")}</span>
-        <span className="font-mono text-faint">
-          {done}/{tasks.length}
-        </span>
-      </button>
+      <div className="flex w-full items-center gap-1.5 text-[11.5px] text-muted">
+        <button onClick={toggleOpen} className="flex min-w-0 flex-1 items-center gap-1.5 text-left" aria-expanded={open}>
+          <ChevronDown size={11} className={cn("shrink-0 text-faint transition-transform", open ? "" : "-rotate-90")} />
+          <ListTodo size={12} className="text-accent" />
+          <span className="font-medium">{t("task.title")}</span>
+          <span className="font-mono text-faint">
+            {done}/{tasks.length}
+          </span>
+        </button>
+        {isDesktop() ? (
+          <button
+            onClick={() => setPanel(panel === "flow" ? null : "flow")}
+            title={t("flow.title")}
+            aria-label={t("flow.title")}
+            aria-pressed={panel === "flow"}
+            className={cn(
+              "flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors",
+              panel === "flow" ? "border-accent/50 bg-accent/15 text-accent" : "border-line text-faint hover:text-fg",
+            )}
+          >
+            <Factory size={11} />
+          </button>
+        ) : null}
+      </div>
       {open ? (
         // 默认只占 5 行高：计划再长也在框里滚动看，而不是把会话内容挤成一条缝。
         // 行高 ≈ 17px + 2px 行距，5 行正好 ~100px。

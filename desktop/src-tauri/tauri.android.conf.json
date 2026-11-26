@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Copher",
+  "version": "1.2.5",
+  "identifier": "com.copher.desktop",
+  "build": {
+    "frontendDist": "../../web/out"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "externalBin": [],
+    "category": "DeveloperTool",
+    "shortDescription": "Mobile remote control for the copher coding agent",
+    "longDescription": "Copher mobile: connect to a remote copher serve from your phone, review permission requests, and send commands.",
+    "copyright": "Copyright © copher contributors",
+    "icon": [
+      "icons/icon.png"
+    ],
+    "android": {
+      "minSdkVersion": 24
+    }
+  }
+}

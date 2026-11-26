@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>copher 架构图</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --ink:#e6e8ee; --mut:#8b93a4;
+    --line:#2a2f3a;
+    --c-client:#3b6ea8; --c-session:#2f8f7d; --c-engine:#a8632f;
+    --c-model:#8a5cb8; --c-tool:#b8862f; --c-gov:#3f7d8c; --c-store:#5a6270;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    padding:32px 20px 64px; line-height:1.5;
+  }
+  .wrap{max-width:1080px; margin:0 auto}
+  h1{font-size:24px; margin:0 0 4px; letter-spacing:.5px}
+  .sub{color:var(--mut); font-size:14px; margin:0 0 28px}
+  .legend{display:flex; flex-wrap:wrap; gap:10px 18px; font-size:12px; color:var(--mut); margin-bottom:24px}
+  .legend i{display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:6px; vertical-align:-1px}
+
+  .layer{
+    background:var(--panel); border:1px solid var(--line); border-radius:12px;
+    padding:16px 18px 18px; margin-bottom:0;
+  }
+  .layer-head{display:flex; align-items:center; gap:10px; margin-bottom:14px}
+  .layer-tag{
+    font-size:11px; font-weight:700; letter-spacing:.6px; color:#fff;
+    padding:3px 9px; border-radius:6px;
+  }
+  .layer-title{font-size:15px; font-weight:600; margin:0}
+  .layer-path{margin-left:auto; font-size:11px; color:var(--mut); font-family:ui-monospace,Menlo,monospace}
+
+  .cards{display:flex; flex-wrap:wrap; gap:10px}
+  .card{
+    background:#1d2129; border:1px solid var(--line); border-radius:8px;
+    padding:9px 12px; font-size:13px; min-width:140px;
+  }
+  .card b{display:block; font-size:13px; margin-bottom:2px}
+  .card span{display:block; color:var(--mut); font-size:11.5px; font-family:ui-monospace,Menlo,monospace}
+
+  /* 层间连接箭头 */
+  .flow{
+    display:flex; align-items:center; justify-content:center; gap:8px;
+    height:34px; color:var(--mut); font-size:11.5px;
+  }
+  .flow .arrow{color:#4a5160; font-size:18px; line-height:1}
+  .flow .label{font-family:ui-monospace,Menlo,monospace; font-size:11px}
+
+  .band-client .layer-tag{background:var(--c-client)}
+  .band-session .layer-tag{background:var(--c-session)}
+  .band-engine .layer-tag{background:var(--c-engine)}
+  .band-model   .layer-tag{background:var(--c-model)}
+  .band-tool    .layer-tag{background:var(--c-tool)}
+  .band-gov     .layer-tag{background:var(--c-gov)}
+  .band-store   .layer-tag{background:var(--c-store)}
+
+  .model-and-tool{display:grid; grid-template-columns:1fr 1fr; gap:14px}
+  @media(max-width:760px){.model-and-tool{grid-template-columns:1fr}}
+
+  .loop{
+    border:1px dashed #4a3220; border-radius:8px; padding:10px 12px;
+    background:#1c1712; margin-top:12px; font-size:12px; color:#d9b88f;
+    font-family:ui-monospace,Menlo,monospace; white-space:pre-wrap;
+  }
+  footer{color:var(--mut); font-size:11.5px; margin-top:28px; text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>copher 架构图</h1>
+  <p class="sub">会话 Actor + 单引擎回合循环 · 基于 docs/agent-architecture.md 与 README.md 整理</p>
+
+  <div class="legend">
+    <span><i style="background:var(--c-client)"></i>客户端层</span>
+    <span><i style="background:var(--c-session)"></i>会话层</span>
+    <span><i style="background:var(--c-engine)"></i>引擎层</span>
+    <span><i style="background:var(--c-model)"></i>模型层</span>
+    <span><i style="background:var(--c-tool)"></i>工具层</span>
+    <span><i style="background:var(--c-gov)"></i>治理层</span>
+    <span><i style="background:var(--c-store)"></i>存储层</span>
+  </div>
+
+  <!-- 客户端层 -->
+  <section class="layer band-client">
+    <div class="layer-head">
+      <span class="layer-tag">CLIENTS</span>
+      <h2 class="layer-title">客户端层 · 仅观察者</h2>
+      <span class="layer-path">TUI / Web / CLI / MCP / HTTP</span>
+    </div>
+    <div class="cards">
+      <div class="card"><b>TUI</b><span>终端交互界面</span></div>
+      <div class="card"><b>Web UI</b><span>Next.js 静态导出 · go:embed</span></div>
+      <div class="card"><b>copher run</b><span>一次性 CLI</span></div>
+      <div class="card"><b>MCP Server</b><span>MCP 协议入口</span></div>
+      <div class="card"><b>HTTP + SSE</b><span>订阅事件流</span></div>
+    </div>
+  </section>
+
+  <div class="flow">
+    <span class="arrow">▼</span>
+    <span class="label">投 prompt 到 mailbox · 订阅事件流（无任一端有特权）</span>
+    <span class="arrow">▼</span>
+  </div>
+
+  <!-- 会话层 -->
+  <section class="layer band-session">
+    <div class="layer-head">
+      <span class="layer-tag">SESSION</span>
+      <h2 class="layer-title">会话层 · Actor 调度与持久化</h2>
+      <span class="layer-path">internal/session · internal/event · internal/core</span>
+    </div>
+    <div class="cards">
+      <div class="card"><b>session.Actor</b><span>每会话一个 · 带 mailbox</span></div>
+      <div class="card"><b>Manager</b><span>Create / Fork / Spawn / SpawnAll</span></div>
+      <div class="card"><b>并发控制</b><span>单飞重建 · ask 不占槽</span></div>
+      <div class="card"><b>事件总线</b><span>ring buffer + resync · Last-Event-ID</span></div>
+      <div class="card"><b>数据模型</b><span>Session / Message / Part</span></div>
+    </div>
+  </section>
+
+  <div class="flow">
+    <span class="arrow">▼</span>
+    <span class="label">Engine.Run(ctx, host, prompt) · host 为对会话层的最小接口</span>
+    <span class="arrow">▼</span>
+  </div>
+
+  <!-- 引擎层 -->
+  <section class="layer band-engine">
+    <div class="layer-head">
+      <span class="layer-tag">ENGINE</span>
+      <h2 class="layer-title">引擎层 · 回合循环（核心）</h2>
+      <span class="layer-path">internal/agent/engine.go</span>
+    </div>
+    <div class="cards">
+      <div class="card"><b>准备阶段</b><span>hook → compactNow → systemPrompt → toolsFor → 护栏</span></div>
+      <div class="card"><b>步循环体</b><span>compact → injectSteers → Stream → consume → runTools</span></div>
+      <div class="card"><b>recoverStream</b><span>限流退避 / 撑爆折叠重发</span></div>
+      <div class="card"><b>conclude 阶梯</b><span>撤工具逼交付（wrap 1→2）</span></div>
+      <div class="card"><b>收尾判定链</b><span>续写/重问/steer/审批/验证/复核</span></div>
+    </div>
+    <div class="loop">每步：compactNow → injectSteers → buildRequest → providers.Stream
+  → consume(delta→Parts, 落库+发事件)
+  → 有调用? ──是── runTools(波次并行) ──→ 下一步
+       │否
+       ▼  收尾判定链 → break</div>
+  </section>
+
+  <div class="flow">
+    <span class="arrow">▼</span>
+    <span class="label">引擎依赖这两个接口，互相解耦</span>
+    <span class="arrow">▼</span>
+  </div>
+
+  <!-- 模型层 + 工具层（并列） -->
+  <div class="model-and-tool">
+    <section class="layer band-model">
+      <div class="layer-head">
+        <span class="layer-tag">PROVIDER</span>
+        <h2 class="layer-title">模型层 · 上游归一</h2>
+        <span class="layer-path">internal/provider</span>
+      </div>
+      <div class="cards">
+        <div class="card"><b>Provider.Stream</b><span>唯一接口 · 拉取式游标</span></div>
+        <div class="card"><b>7 种 Delta</b><span>Text/Reasoning/Tool/Usage/Done</span></div>
+        <div class="card"><b>Registry</b><span>并发闸 · 重试 · 错误分类</span></div>
+        <div class="card"><b>后端</b><span>anthropic / openai / ollama / fake·echo</span></div>
+      </div>
+    </section>
+
+    <section class="layer band-tool">
+      <div class="layer-head">
+        <span class="layer-tag">TOOLS</span>
+        <h2 class="layer-title">工具执行层</h2>
+        <span class="layer-path">internal/agent/tools.go</span>
+      </div>
+      <div class="cards">
+        <div class="card"><b>tool registry</b><span>内置/MCP/插件/codemode/子智能体</span></div>
+        <div class="card"><b>gate</b><span>权限 allow / ask / deny</span></div>
+        <div class="card"><b>planWaves</b><span>读并行 · 同路径写串行</span></div>
+        <div class="card"><b>输出治理</b><span>clampOutput / spill</span></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="flow">
+    <span class="arrow">▼</span>
+    <span class="label">每次工具调用与引擎每一步都穿过治理层</span>
+    <span class="arrow">▼</span>
+  </div>
+
+  <!-- 治理层 -->
+  <section class="layer band-gov">
+    <div class="layer-head">
+      <span class="layer-tag">GOVERNANCE</span>
+      <h2 class="layer-title">治理层 · 权限 / 沙箱 / 回滚</h2>
+      <span class="layer-path">internal/policy · hooks · sandbox · undo</span>
+    </div>
+    <div class="cards">
+      <div class="card"><b>policy</b><span>三层规则 · 四模式 preset</span></div>
+      <div class="card"><b>hooks</b><span>PromptSubmit / PreTool / PostTool</span></div>
+      <div class="card"><b>sandbox</b><span>sandbox-exec / Landlock+seccomp</span></div>
+      <div class="card"><b>undo</b><span>回合 = Batch · journal 回滚</span></div>
+    </div>
+  </section>
+
+  <div class="flow">
+    <span class="arrow">▼</span>
+    <span class="label">durable 事件落库 · transient 事件仅内存广播</span>
+    <span class="arrow">▼</span>
+  </div>
+
+  <!-- 存储层 -->
+  <section class="layer band-store">
+    <div class="layer-head">
+      <span class="layer-tag">STORAGE</span>
+      <h2 class="layer-title">存储层 · SQLite（纯 Go，无 CGO）</h2>
+      <span class="layer-path">internal/store · modernc.org/sqlite</span>
+    </div>
+    <div class="cards">
+      <div class="card"><b>events 表</b><span>durable 事件 · 全局 seq · 断线续传</span></div>
+      <div class="card"><b>物化投影</b><span>会话/消息/Part 投影</span></div>
+      <div class="card"><b>内存总线</b><span>token delta / 心跳 · transient</span></div>
+    </div>
+  </section>
+
+  <footer>设计哲学：回合循环不信任模型也不信任上游 —— 限流就等、撑爆就折、截断就续、跑偏就纠偏，所有干预只走「追加 synthetic 消息」这一条通道。</footer>
+</div>
+</body>
+</html>

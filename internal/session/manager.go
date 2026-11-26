@@ -20,6 +20,8 @@ import (
 	"copher/internal/event"
 	"copher/internal/hooks"
 	"copher/internal/id"
+	"copher/internal/mobile"
+	"copher/internal/push"
 	"copher/internal/store"
 	"copher/internal/undo"
 )
@@ -75,6 +77,43 @@ type Manager struct {
 	// release lets the runtime clean up whatever a deleted conversation owns
 	// outside the store, such as the shells and terminals it left running.
 	release func(scope string)
+	// push is the FCM manager that notifies mobile devices of permission
+	// requests. Nil when push is disabled; the actor treats nil as "no push".
+	push *push.Manager
+	// mobile is the cross-session SSE bridge the mobile client subscribes to.
+	// The actor broadcasts permission requests to it directly, as the self-built
+	// replacement for FCM. Nil means no mobile bridge is installed.
+	mobile *mobile.Hub
+}
+
+// SetPush installs the push manager that sends permission notifications to
+// mobile devices. A nil value restores the no-push default.
+func (m *Manager) SetPush(p *push.Manager) {
+	m.mu.Lock()
+	m.push = p
+	m.mu.Unlock()
+}
+
+// Push returns the current push manager, or nil if none is installed.
+func (m *Manager) Push() *push.Manager {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.push
+}
+
+// SetMobile installs the cross-session SSE bridge the mobile client subscribes to.
+// A nil value restores the no-mobile-bridge default.
+func (m *Manager) SetMobile(h *mobile.Hub) {
+	m.mu.Lock()
+	m.mobile = h
+	m.mu.Unlock()
+}
+
+// Mobile returns the current mobile bridge, or nil if none is installed.
+func (m *Manager) Mobile() *mobile.Hub {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.mobile
 }
 
 // SetProcessReaper installs the cleanup a deleted or closed conversation needs.
@@ -441,7 +480,19 @@ func (m *Manager) Delete(ctx context.Context, sid string) error {
 		m.reg.remove(sid)
 	}
 	m.releaseScope(sid)
-	return m.store.DeleteSession(ctx, sid)
+	if err := m.store.DeleteSession(ctx, sid); err != nil {
+		return err
+	}
+	// A conversation deleted on the desktop must vanish from a phone's task list
+	// at once. The phone keeps one cross-session SSE open, so tell it here instead
+	// of waiting for the user to leave and re-enter the tab. Nil hub is a no-op.
+	if hub := m.Mobile(); hub != nil {
+		hub.Broadcast(core.Event{
+			Type: core.EvSessionDeleted,
+			Data: map[string]any{"sessionID": sid},
+		})
+	}
+	return nil
 }
 
 // Wait waits for a session to become idle.

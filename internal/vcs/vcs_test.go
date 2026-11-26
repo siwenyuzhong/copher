@@ -274,3 +274,127 @@ func TestRelGivesUpOutsideTheRepo(t *testing.T) {
 		t.Fatalf("Rel on no repository = %q, want the path back", got)
 	}
 }
+
+// pushFixture is a repository with a bare remote next to it, so a push has somewhere
+// to land and can be checked from the other side. It returns the working directory and
+// the bare remote's path.
+func pushFixture(t *testing.T) (string, string) {
+	t.Helper()
+	dir := repo(t)
+	run := func(cwd string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = cwd
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@e")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, cwd, err, out)
+		}
+		return string(out)
+	}
+	bare := filepath.Join(t.TempDir(), "remote.git")
+	run(t.TempDir(), "init", "-q", "--bare", bare)
+	// No upstream yet: that is the first-push case the button has to handle.
+	run(dir, "remote", "add", "origin", bare)
+	return dir, bare
+}
+
+// The button says "push", so a dirty tree has to leave the remote with the edit in it:
+// a bare `git push` would report success and carry nothing.
+func TestPushCommitsThenPushesOnTheFirstClick(t *testing.T) {
+	testenv.Binary(t, "git", "the one-click publish")
+	dir, bare := pushFixture(t)
+	r := open(t, dir)
+	ctx := context.Background()
+
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Push(ctx, "add b")
+	if err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if !res.Committed || res.Hash == "" {
+		t.Fatalf("Push did not commit the edit: %+v", res)
+	}
+	if res.Branch != "main" || res.Upstream != "origin/main" {
+		t.Fatalf("Push reported branch %q upstream %q", res.Branch, res.Upstream)
+	}
+	out, err := r.git(ctx, "--git-dir", bare, "log", "--pretty=%s", "-n1", "main")
+	if err != nil {
+		t.Fatalf("reading the remote: %v", err)
+	}
+	if strings.TrimSpace(out) != "add b" {
+		t.Fatalf("the remote's tip is %q, want the message the user typed", out)
+	}
+}
+
+// A second click with nothing to say must still succeed, and must not invent a commit
+// with an empty message.
+func TestPushOnACleanTreeOnlyPushes(t *testing.T) {
+	testenv.Binary(t, "git", "the one-click publish")
+	dir, bare := pushFixture(t)
+	r := open(t, dir)
+	ctx := context.Background()
+
+	if _, err := r.Push(ctx, ""); err != nil {
+		t.Fatalf("first Push: %v", err)
+	}
+	before, err := r.git(ctx, "--git-dir", bare, "rev-parse", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Push(ctx, "")
+	if err != nil {
+		t.Fatalf("Push on a clean tree: %v", err)
+	}
+	if res.Committed {
+		t.Fatalf("a clean tree grew a commit: %+v", res)
+	}
+	after, err := r.git(ctx, "--git-dir", bare, "rev-parse", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(after) != strings.TrimSpace(before) {
+		t.Fatalf("a clean tree moved the remote from %s to %s", before, after)
+	}
+}
+
+// With no message the subject has to name what moved, rather than leaving a commit
+// whose message is a bare prefix.
+func TestPushWithoutAMessageNamesTheFiles(t *testing.T) {
+	testenv.Binary(t, "git", "the one-click publish")
+	dir, _ := pushFixture(t)
+	r := open(t, dir)
+	ctx := context.Background()
+
+	if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Push(ctx, "  ")
+	if err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	out, err := r.git(ctx, "log", "--pretty=%s", "-n1", res.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "c.txt") {
+		t.Fatalf("commit subject = %q, want it to name the file", out)
+	}
+}
+
+// A detached HEAD has no branch to push and no upstream to name, so the button must
+// refuse with a sentence instead of pushing something at random.
+func TestPushRefusesADetachedHead(t *testing.T) {
+	testenv.Binary(t, "git", "the one-click publish")
+	dir, _ := pushFixture(t)
+	r := open(t, dir)
+	if _, err := r.Run(context.Background(), "checkout", "-q", "--detach"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Push(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "detached") {
+		t.Fatalf("Push on a detached HEAD = %v, want it to say detached", err)
+	}
+}

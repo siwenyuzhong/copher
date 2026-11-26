@@ -337,6 +337,10 @@ func TestThemeSwitchReinksBoldConclusionContent(t *testing.T) {
 	m.setTheme("monokai")
 	rows := strings.Split(m.viewport.View(), "\n")
 	ink := inkCode("#F8F8F2")
+	// Verdict words carry no colour of their own any more, so under the light
+	// theme the bold cell was colourless too: after the switch both it and the
+	// bold header re-ink to the new page rather than fall through to black.
+	wantInk := map[string]string{"命令": ink, "通过": ink}
 	for _, want := range []string{"命令", "通过"} {
 		found := false
 		for _, r := range rows {
@@ -344,7 +348,7 @@ func TestThemeSwitchReinksBoldConclusionContent(t *testing.T) {
 				continue
 			}
 			found = true
-			if !inkActiveBefore(r, want, ink) {
+			if !inkActiveBefore(r, want, wantInk[want]) {
 				t.Fatalf("%q fell through to the terminal's ink after the switch: %q", want, r)
 			}
 		}

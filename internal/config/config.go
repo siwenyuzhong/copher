@@ -60,6 +60,7 @@ type Config struct {
 	Triggers     Triggers            `json:"triggers"`
 	Redact       Redact              `json:"redact"`
 	Retention    Retention           `json:"retention"`
+	FCM          FCM                 `json:"fcm,omitempty"`
 	Metadata     map[string]any      `json:"metadata,omitempty"`
 	// Location metadata, not serialized.
 	Root    string    `json:"-"`
@@ -162,7 +163,45 @@ type ModelConfig struct {
 	Reasoning       bool    `json:"reasoning,omitempty"`
 	ReasoningEffort string  `json:"reasoningEffort,omitempty"` // off|minimal|low|medium|high; empty = provider default
 	Vision          bool    `json:"vision,omitempty"`
-	Free            bool    `json:"free,omitempty"` // the provider charges nothing for this model
+	// VisionSet records that the file answered the vision question, which the bool
+	// alone cannot: {"id": "m"} and {"id": "m", "vision": false} both decode to false,
+	// and only the second is an operator saying the model is blind. Filled by the load,
+	// never written back out.
+	VisionSet bool `json:"-"`
+	Free      bool `json:"free,omitempty"` // the provider charges nothing for this model
+}
+
+// reasoningEfforts is the ladder every surface (panel form, /connect, config) shares.
+// "off" disables thinking outright, the tiers ask for a shorter or longer budget, and
+// an empty value pins nothing so the provider default applies — the only choice that
+// is safe on every model.
+var reasoningEfforts = map[string]bool{"off": true, "minimal": true, "low": true, "medium": true, "high": true}
+
+// NormalizeReasoningEffort trims and lowercases an effort value and reports whether
+// the ladder understands it. Empty is always accepted.
+func NormalizeReasoningEffort(s string) (string, bool) {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return "", true
+	}
+	return s, reasoningEfforts[s]
+}
+
+// applyReasoningEffort writes the thinking settings onto a model object. An empty
+// effort pins nothing (a new model stays thinking-free and an existing one keeps
+// what the file said). "off" drops the reasoning flag rather than setting it: the
+// providers read an explicit off anyway, and leaving the flag on would make the
+// panel advertise thinking for a model that was just silenced.
+func applyReasoningEffort(mm map[string]any, effort string) {
+	if effort == "" {
+		return
+	}
+	mm["reasoningEffort"] = effort
+	if effort == "off" {
+		delete(mm, "reasoning")
+	} else {
+		mm["reasoning"] = true
+	}
 }
 
 // ptrTo is for the few config fields where "nobody wrote this" has to stay
@@ -749,10 +788,11 @@ type Browser struct {
 	// headless Chrome produces just as well, and a visible window stealing focus on
 	// every call is a way to make the user's machine unusable for a minute.
 	Headless bool `json:"headless"`
-	// AllowPrivate lets it open addresses on loopback, private networks and link-local
-	// ranges. It is needed for the common case of checking one's own dev server, and
-	// it is off by default for the same reason webfetch's switch is: a page the model
-	// is reading should not be able to be a way to reach what the machine keeps close.
+	// AllowPrivate lets it open addresses on private networks and link-local ranges.
+	// Loopback is always allowed — checking one's own dev server is what visual
+	// verification is for — but the wider ranges stay off by default for the same
+	// reason webfetch's switch is: a page the model is reading should not be able to
+	// be a way to reach what the network keeps close.
 	AllowPrivate bool `json:"allowPrivate"`
 }
 
@@ -792,6 +832,22 @@ type Retention struct {
 	// Tick is how often the policy is applied in a long-lived process.
 	Tick     time.Duration `json:"-"`
 	TickText string        `json:"tick"`
+}
+
+// FCM carries the Firebase Cloud Messaging configuration used to push permission
+// requests to registered mobile devices. When ServiceAccount is empty (the default),
+// push is disabled and the backend never contacts FCM.
+type FCM struct {
+	// Enabled is the switch. Off (the default) means no device registration and no
+	// push — a server that does not run mobile clients pays nothing for this.
+	Enabled bool `json:"enabled"`
+	// ServiceAccount is the path to the Firebase service account JSON key file.
+	// It is read once at startup; an unreadable path logs a warning and leaves
+	// push disabled.
+	ServiceAccount string `json:"serviceAccount"`
+	// ProjectID is the Firebase project identifier, inferred from the service
+	// account if unset.
+	ProjectID string `json:"projectId,omitempty"`
 }
 
 // Redact controls the credential masking applied to every tool output before it is
@@ -1606,6 +1662,7 @@ func Load(dir string) (*Config, error) {
 		return nil, err
 	}
 	cfg.Warnings = warnings
+	markWrittenVision(&cfg, merged)
 
 	// Environment overrides.
 	if v := os.Getenv("COPHER_MODEL"); v != "" {
@@ -1634,6 +1691,44 @@ func Load(dir string) (*Config, error) {
 	// closer to the work than a hand-written config entry, so it wins.
 	cfg.mergeAgentFiles(abs)
 	return &cfg, nil
+}
+
+// markWrittenVision records, per model, whether the merged files answered the vision
+// question at all. A model that lists only an id is the case this exists for: it
+// decodes to Vision:false, and VisionFor then reads that silence against the published
+// table instead of calling a multimodal model blind on no evidence. A model that did
+// answer is left exactly as it was decoded.
+func markWrittenVision(c *Config, merged map[string]any) {
+	for pid, p := range c.Providers {
+		for i := range p.Models {
+			if writtenVisionOf(merged, pid, p.Models[i].ID) {
+				p.Models[i].VisionSet = true
+			}
+		}
+		c.Providers[pid] = p
+	}
+}
+
+// writtenVisionOf asks the merged document rather than the decoded struct, because
+// the struct cannot tell an absent key from a false one.
+func writtenVisionOf(merged map[string]any, pid, modelID string) bool {
+	providers, _ := merged["providers"].(map[string]any)
+	entry, _ := providers[pid].(map[string]any)
+	list, _ := entry["models"].([]any)
+	for _, mv := range list {
+		// A bare string is a model listed by name only; a map may or may not carry
+		// the key.
+		mm, ok := mv.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id, _ := mm["id"].(string); id != modelID {
+			continue
+		}
+		_, written := mm["vision"]
+		return written
+	}
+	return false
 }
 
 // Built-in agent names the runtime refers to by name.
@@ -2492,7 +2587,10 @@ func (c *Config) ModelRef(ref string) (provider, model string) {
 	return "fake", ref
 }
 
-// ModelInfo finds a configured model, if present.
+// ModelInfo finds a configured model, if present, with its capabilities filled in:
+// the vision flag the file never wrote is answered from the published table, so
+// every reader of a ModelConfig agrees with the provider catalog about what a model
+// can see.
 func (c *Config) ModelInfo(providerID, modelID string) (ModelConfig, bool) {
 	p, ok := c.Providers[providerID]
 	if !ok {
@@ -2500,6 +2598,7 @@ func (c *Config) ModelInfo(providerID, modelID string) (ModelConfig, bool) {
 	}
 	for _, m := range p.Models {
 		if m.ID == modelID {
+			m.Vision = VisionFor(m.ID, m.Vision, m.VisionSet)
 			return m, true
 		}
 	}

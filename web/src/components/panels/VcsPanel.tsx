@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Camera, CircleAlert, GitBranch, GitCommitHorizontal, Redo2, RefreshCw, Undo2, X } from "lucide-react";
+import { ArrowLeft, ArrowUpToLine, Camera, CircleAlert, GitBranch, GitCommitHorizontal, Redo2, RefreshCw, Undo2, X } from "lucide-react";
 import { btn, btnGhost, btnPrimary, cn, EmptyState, inputCls, Pill, Spinner } from "../ui";
 import { ApiError, api } from "@/lib/api";
 import { useStore } from "@/store/useStore";
@@ -28,6 +28,13 @@ interface RevertResult {
   turn: number;
   label: string;
   files: string[];
+}
+interface PushResult {
+  committed: boolean;
+  hash?: string;
+  branch: string;
+  upstream: string;
+  output?: string;
 }
 interface VcsError {
   message: string;
@@ -82,6 +89,8 @@ export function VcsPanel() {
   const [staged, setStaged] = useState(false);
   const [snapOpen, setSnapOpen] = useState(false);
   const [snapLabel, setSnapLabel] = useState("manual");
+  const [pushOpen, setPushOpen] = useState(false);
+  const [pushMessage, setPushMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [forceAsk, setForceAsk] = useState<{ kind: "undo" | "redo"; message: string } | null>(null);
 
@@ -120,6 +129,29 @@ export function VcsPanel() {
     }
   }
 
+  async function push() {
+    setBusy(true);
+    try {
+      const res = await api<PushResult>("/api/vcs/push", {
+        method: "POST",
+        body: { message: pushMessage.trim() },
+      });
+      toast(
+        res.committed
+          ? t("vcs.pushDone", { branch: res.branch, hash: (res.hash || "").slice(0, 7) })
+          : t("vcs.pushClean", { branch: res.branch }),
+        "success",
+      );
+      setPushOpen(false);
+      setPushMessage("");
+      status.reload();
+    } catch (e: unknown) {
+      toast(String((e as Error)?.message || e), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function revert(kind: "undo" | "redo", force: boolean) {
     if (!currentID) return;
     setBusy(true);
@@ -146,8 +178,8 @@ export function VcsPanel() {
   ];
 
   return (
-    <div className="space-y-2.5">
-      <div className="flex items-center gap-1.5">
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+      <div className="flex shrink-0 items-center gap-1.5">
         <div className="inline-flex rounded-lg border border-line bg-sunken p-0.5">
           {tabs.map((o) => (
             <button
@@ -173,7 +205,7 @@ export function VcsPanel() {
           <span>{t("vcs.notGit")}</span>
         </div>
       ) : (
-        <div className="anim-fade">
+        <div className="anim-fade min-h-0 flex-1">
           {tab === "status" ? (
             <StatusTab
               data={status.data}
@@ -196,6 +228,10 @@ export function VcsPanel() {
               staged={staged}
               setStaged={setStaged}
               clearPath={() => setDiffPath(null)}
+              onBack={() => {
+                setDiffPath(null);
+                setTab("status");
+              }}
             />
           ) : (
             <LogTab data={log.data} error={log.error} loading={log.loading} onRetry={log.reload} />
@@ -203,7 +239,7 @@ export function VcsPanel() {
         </div>
       )}
 
-      <div className="space-y-1.5 border-t border-line pt-2">
+      <div className="mt-auto shrink-0 space-y-1.5 border-t border-line pt-2">
         {forceAsk ? (
           <div className="anim-rise space-y-1.5 rounded-[10px] border border-warn/40 bg-raised px-2.5 py-2">
             <div className="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-warn">
@@ -260,7 +296,50 @@ export function VcsPanel() {
               {t("vcs.snapshot")}
             </button>
           ) : null}
+          {!notGit ? (
+            <button
+              disabled={busy}
+              onClick={() => setPushOpen((v) => !v)}
+              className={cn(btnPrimary, "h-7")}
+              title={t("vcs.push")}
+            >
+              <ArrowUpToLine size={12} />
+              {t("vcs.push")}
+            </button>
+          ) : null}
         </div>
+
+        {pushOpen && !notGit ? (
+          <div className="anim-rise space-y-1.5 rounded-[10px] border border-line bg-raised px-2.5 py-2">
+            <div className="text-[11.5px] leading-relaxed text-muted">{t("vcs.pushHint")}</div>
+            <div className="flex items-center gap-1.5">
+              <input
+                autoFocus
+                value={pushMessage}
+                onChange={(e) => setPushMessage(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !busy) void push();
+                }}
+                placeholder={t("vcs.pushMessage")}
+                className={cn(inputCls, "h-7 flex-1 text-[12px]")}
+              />
+              <button onClick={() => void push()} disabled={busy} className={cn(btnPrimary, "h-7")}>
+                {busy ? <Spinner size={10} /> : <ArrowUpToLine size={11} />}
+                {t("vcs.push")}
+              </button>
+              <button
+                onClick={() => {
+                  setPushOpen(false);
+                  setPushMessage("");
+                }}
+                className={cn(btnGhost, "h-7 px-1.5")}
+                title={t("common.cancel")}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {snapOpen && !notGit ? (
           <div className="anim-rise flex items-center gap-1.5">
@@ -351,8 +430,8 @@ function StatusTab({
   const rows = parseRows(data?.raw || "");
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-line bg-sunken px-2.5 py-1.5">
+    <div className="flex h-full min-h-0 flex-col gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-[10px] border border-line bg-sunken px-2.5 py-1.5">
         <GitBranch size={12} className="shrink-0 text-accent" />
         <span className="min-w-0 truncate font-mono text-[12px] text-fg" title={data?.branch}>
           {data?.branch || "—"}
@@ -372,7 +451,7 @@ function StatusTab({
       {rows.length === 0 ? (
         <EmptyState text={t("vcs.noChanges")} />
       ) : (
-        <ul className="max-h-[52vh] space-y-px overflow-y-auto">
+        <ul className="min-h-0 flex-1 space-y-px overflow-y-auto">
           {rows.map((r) => (
             <li key={r.key}>
               <button
@@ -404,6 +483,7 @@ function DiffTab({
   staged,
   setStaged,
   clearPath,
+  onBack,
 }: {
   data: VcsDiff | null;
   error: VcsError | null;
@@ -413,6 +493,7 @@ function DiffTab({
   staged: boolean;
   setStaged: (v: boolean) => void;
   clearPath: () => void;
+  onBack: () => void;
 }) {
   const t = useStore((s) => s.t);
   const raw = data?.diff ?? "";
@@ -421,8 +502,16 @@ function DiffTab({
   const lines = body.split("\n");
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex h-full min-h-0 flex-col gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <button
+          onClick={onBack}
+          className={cn(btnGhost, "shrink-0 border border-line bg-surface px-1.5 py-0.5 text-[11.5px]")}
+          title={t("vcs.back")}
+        >
+          <ArrowLeft size={12} />
+          {t("vcs.back")}
+        </button>
         <div className="inline-flex rounded-lg border border-line bg-sunken p-0.5">
           <button
             onClick={() => setStaged(false)}
@@ -463,7 +552,7 @@ function DiffTab({
         <EmptyState text={t("vcs.noChanges")} />
       ) : (
         <>
-          <div className="max-h-[56vh] overflow-x-auto rounded-[10px] border border-line bg-sunken">
+          <div className="min-h-0 flex-1 overflow-auto rounded-[10px] border border-line bg-sunken">
             <pre className="!m-0 overflow-visible border-0 bg-transparent !p-0 font-mono text-[11.5px] leading-[1.5]">
               {lines.map((ln, i) => (
                 <div key={i} className={cn("whitespace-pre px-2", diffLineCls(ln))}>
@@ -509,7 +598,7 @@ function LogTab({
   const commits = data?.commits ?? [];
   if (!commits.length) return <EmptyState text={t("panel.empty")} />;
   return (
-    <ul className="max-h-[58vh] space-y-1 overflow-y-auto">
+    <ul className="h-full space-y-1 overflow-y-auto">
       {commits.map((c) => (
         <li key={c.hash || c.short} className="rounded-[8px] border border-line bg-sunken px-2 py-1.5">
           <div className="flex items-start gap-2">

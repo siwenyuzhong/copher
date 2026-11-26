@@ -1,23 +1,35 @@
 "use client";
 
 import { useState } from "react";
-import { KeyRound, Loader } from "lucide-react";
-import { cn, inputCls } from "./ui";
+import { KeyRound, Loader, Server } from "lucide-react";
+import { cn, inputCls, Spin } from "./ui";
 import { useStore } from "@/store/useStore";
 
 export function TokenGate() {
   const t = useStore((s) => s.t);
   const lang = useStore((s) => s.lang);
   const submit = useStore((s) => s.submitToken);
+  const connectRemote = useStore((s) => s.connectRemote);
   const bootError = useStore((s) => s.bootError);
   const [value, setValue] = useState("");
+  const [base, setBase] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function go() {
     if (!value.trim()) return;
     setBusy(true);
-    await submit(value);
-    setBusy(false);
+    try {
+      if (base.trim()) {
+        await connectRemote(base.trim(), value);
+      } else {
+        await submit(value);
+      }
+    } catch {
+      // boot 失败时 connectRemote/submitToken 不抛，错误在 store 的 bootError 里；
+      // 这里只负责在异常时收起忙态。
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -36,6 +48,19 @@ export function TokenGate() {
         <p className="mb-4 text-[12.5px] leading-relaxed text-muted">{t("auth.body")}</p>
 
         <div className="space-y-2">
+          <div>
+            <label className="mb-1 block text-[11.5px] text-faint">{t("auth.remoteLabel")}</label>
+            <div className="relative">
+              <Server size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+              <input
+                type="text"
+                value={base}
+                onChange={(e) => setBase(e.target.value)}
+                placeholder={t("auth.remotePlaceholder")}
+                className={cn(inputCls, "h-9 pl-9 font-mono")}
+              />
+            </div>
+          </div>
           <input
             autoFocus
             type="password"
@@ -50,17 +75,17 @@ export function TokenGate() {
             disabled={!value.trim() || busy}
             className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-accent text-[13px] font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-40"
           >
-            {busy ? <Loader size={13} className="anim-spin" /> : null}
-            {t("auth.submit")}
+            {busy ? <Spin><Loader size={13} /></Spin> : null}
+            {busy ? t("auth.connecting") : t("auth.submit")}
           </button>
         </div>
 
         {bootError ? <p className="mt-3 text-[11.5px] text-err">{t("auth.invalid")} · {bootError}</p> : null}
 
         <p className="mt-4 text-[11px] leading-relaxed text-faint">
-          {lang === "zh"
+          {base.trim() ? t("auth.remoteHint") : (lang === "zh"
             ? "提示：token 由启动服务时的 COPHER_TOKEN 提供，只保存在本机浏览器。"
-            : "The token is the COPHER_TOKEN the server was started with. It stays in this browser."}
+            : "The token is the COPHER_TOKEN the server was started with. It stays in this browser.")}
         </p>
       </div>
     </div>

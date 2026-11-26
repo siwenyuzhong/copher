@@ -1,13 +1,14 @@
 import { create } from "zustand";
-import { api, eventStreamURL, getToken, setToken as persistToken, setUnauthorizedHandler } from "@/lib/api";
+import { api, eventStreamURL, getToken, setToken as persistToken, setUnauthorizedHandler, getBase, setBase, clearBase, apiURL } from "@/lib/api";
 import { reduceEvent } from "@/lib/stream";
 import { detectLang, translate, LANG_KEY, type Key } from "@/lib/i18n";
 import { autoPreviewable } from "@/lib/filekind";
 import { fmtDur } from "@/lib/format";
-import { notify } from "@/lib/desktop";
+import { notify, getFcmToken, isDesktop } from "@/lib/desktop";
 import { fetchRemoteHosts, type RemoteHostsPayload } from "@/lib/remote";
 import type {
   AgentInfo,
+  BackgroundTask,
   CopherEvent,
   FormRequest,
   Message,
@@ -19,14 +20,15 @@ import type {
   Waiting,
 } from "@/lib/types";
 
-export type Panel = null | "models" | "skills" | "tools" | "mcp" | "jobs" | "audit" | "files" | "vcs" | "terminal" | "remote" | "settings" | "chain" | "preview" | "welcome";
+export type Panel = null | "models" | "skills" | "tools" | "mcp" | "jobs" | "audit" | "files" | "vcs" | "terminal" | "remote" | "freetokens" | "settings" | "chain" | "preview" | "welcome" | "tree" | "flow";
 
-// 三套主题：深浅两色是界面自己长出来的，Monokai 是从编辑器里带来的那一套（底色 #272822、
-// 粉关键字黄字符串紫数字）。类型写成联合而不是 string，是为了让读存储的那一处（asTheme）
-// 和首屏那段 boot 脚本白名单保持同一份真相：脚本只认这三个值，认不得的一律回落浅色。
-export type Theme = "dark" | "light" | "monokai";
+// 四套主题：深浅两色是界面自己长出来的，Monokai 是从编辑器里带来的那一套（底色 #272822、
+// 粉关键字黄字符串紫数字），米色是 #e8e4d9 那张暖亚麻纸配蓝黑墨水。类型写成联合而不是
+// string，是为了让读存储的那一处（asTheme）和首屏那段 boot 脚本白名单保持同一份真相：
+// 脚本只认这四个值，认不得的一律回落浅色。
+export type Theme = "dark" | "light" | "monokai" | "beige";
 
-const asTheme = (v: unknown): Theme => (v === "dark" || v === "monokai" ? v : "light");
+const asTheme = (v: unknown): Theme => (v === "dark" || v === "monokai" || v === "beige" ? v : "light");
 
 // 右侧那一列的两格：这一轮的结论，与走到它中间经过的思考与工具调用。
 export type ChainTab = "answer" | "process" | "system";
@@ -39,6 +41,11 @@ export interface Toast {
 
 interface CompactionState {
   active: boolean;
+  // 压缩跑动中的进度：startedAt 供界面自己走秒表，messages 是要折叠的条数，
+  // received 是摘要已生成的 token 数（compaction.progress 节流送来的）。
+  startedAt?: number;
+  messages?: number;
+  received?: number;
   last?: { tokens: number; contextTokens: number; window: number; summaryOf: number };
 }
 
@@ -96,7 +103,7 @@ function touch(map: Record<string, InflightCall>, callID: string, value: Infligh
 
 // 草稿的空壳：三处要复位（初值、离开草稿、落库后），统一从这里取，别各写一份字面量。
 // 从不原地改它，只整体替换或展开，所以共享同一个对象是安全的。
-const blankDraft = { agent: "", model: "", mode: "default" };
+const blankDraft = { agent: "", model: "", mode: "default", location: "" };
 
 interface AppState {
   // 连接状态
@@ -107,6 +114,8 @@ interface AppState {
   workdir: string;
   project: string;
   bootError: string;
+  // 远程连接地址：手机端连的 copher serve 地址。桌面端为空（同源相对路径）。
+  connectionBase: string;
 
   // 目录数据
   models: ModelInfo[];
@@ -129,15 +138,16 @@ interface AppState {
   // 当前会话
   currentID: string | null;
   current: Session | null;
-  // 未落库的草稿：点「新建会话」只置这个态，首次发送才 POST 出真会话。会话的工作区归属是
-  // 建它那一刻 sidecar 的 -dir 钉死的，而切工作区会整页重载 —— 所以建得越早越容易钉错。
+  // 未落库的草稿：点「新建会话」只置这个态，首次发送才 POST 出真会话。location 记的是
+  // 在哪个工作区的「+」上开的草稿：空串交给后端按当前 serve -dir 落，非空则钉在那个目录。
   drafting: boolean;
-  draft: { agent: string; model: string; mode: string };
+  draft: { agent: string; model: string; mode: string; location: string };
   messages: Message[];
   tasks: TaskItem[];
   permissions: PermissionRequest[];
   forms: FormRequest[];
   inbox: { promptID: string; text: string; delivery: string }[];
+  background: BackgroundTask[];
   subagents: Record<string, SubagentFeed>;
   compaction: CompactionState;
   lastSeq: number;
@@ -149,6 +159,14 @@ interface AppState {
   theme: Theme;
   lang: string;
   sound: boolean;
+  splashEnabled: boolean;
+  // 3D 流水线是否随任务清单的出现自动弹出。关掉只是不弹这一列，动画本身还在：
+  // 顶栏和任务条上的「执行流水线」按钮随时能手动打开。
+  flowAuto: boolean;
+  // 字体覆盖：空串=跟随内置栈。UI 字体喂 --font-sans-stack（菜单/标题/正文/输入框），
+  // 代码字体喂 --font-mono-stack（代码块/文件预览/工具输出/终端）。
+  fontUI: string;
+  fontCode: string;
   panel: Panel;
   // panel==="chain" 时这一列显示哪一轮、看的是哪一格：回合的 key（它第一条消息的 id）
   // 与 tab（结论 / 思考过程）
@@ -159,6 +177,15 @@ interface AppState {
   // 扩展名的 sha256，kindOf 从路径判不出它是 image/png。
   previewFile: string | null;
   previewMime: string | null;
+  // 图片弹窗预览：点聊天/预览里的图片时铺满窗口的放大层，与右侧面板互不干扰。
+  lightbox: { path: string; mime: string | null; name: string } | null;
+  // 切换会话时消息已清空、全文还在路上：这一帧若画空态引导图标会闪一下（长会话尤其
+  // 明显），用这面旗子让聊天列改画骨架，resync 落地再撤。
+  sessionLoading: boolean;
+  // panel==="tree" 时右侧显示的树形目录根：点聊天里的结论路径时，以该文件所在目录为根。
+  treeRoot: string | null;
+  // 点的那一个文件：树从根沿路径自动展开到它并高亮，让人看见"路径的结构"而不只是父目录。
+  treeFocus: string | null;
   // 用户在思考框里往上翻看之前的过程。外层会话列与那一格是两个滚动容器，scroll 事件不
   // 冒泡，所以里面翻了、外面并不知道，仍会把整列拍回底部把人正在读的那几行推走 —— 这份
   // 意图必须由两处共用的一个 store 字段来说。
@@ -168,39 +195,73 @@ interface AppState {
   terminalFocus: TerminalFocus | null;
   // 【审计】那一列按哪台机器过滤（从【服务器】那一列点「看留痕」过来时带上）。
   auditHost: string | null;
+  // 待发送的引用：点消息上的「引用」把那段话挂到输入框上方，随下一条消息以
+  // blockquote 前缀发出。跟着会话走，换会话/开草稿即作废。
+  quote: { name: string; text: string } | null;
   sidebarOpen: boolean;
+  // 手机端视图：当前停在哪个屏——"待办"（跨会话的审批与表单汇总，一屏全览）或
+  // "任务"（会话列表与单会话对话）。桌面宽度不读这个字段，桌面布局原样不动。
+  mobileTab: "home" | "tasks" | "settings";
+  // 手机端首页跨会话拉取的待审批权限：权限请求自带 sessionID，审批时要能指定
+  // 哪条会话，而不依赖当前选中会话（手机端首页可能还没打开任何会话）。
+  mobilePermissions: PermissionRequest[];
+  // 开屏动画：首帧恒 true（hydration 逐字一致），缩往右侧消失后由 endSplash 交棒欢迎页。
+  splash: boolean;
   toasts: Toast[];
 
   // 动作
   t: (k: Key, vars?: Record<string, string | number>) => string;
   boot: () => Promise<void>;
+  endSplash: () => void;
   reloadWorkspace: () => Promise<void>;
   submitToken: (t: string) => Promise<void>;
   clearToken: () => void;
+  // 手机端远程连接：设好 base + token 后重新 boot。桌面端不用。
+  connectRemote: (base: string, token: string) => Promise<void>;
+  // 注册本机 FCM 设备到后端，让推送能送达。手机端连接成功后调用。
+  registerDevice: () => Promise<void>;
+  // 断开远程连接：清空 base，回到同源模式。
+  disconnectRemote: () => Promise<void>;
   refreshSessions: () => Promise<void>;
+  // 全量拉会话并替换本地列表（不是合并）——删除一条会话后必须靠它才会从列表消失。
+  // 下拉刷新与手机 SSE 的会话增删改事件都走这里。
+  refreshSessionsAll: () => Promise<void>;
   // 问一句"哪条会话正卡在没人回答的问题上"（GET /api/pending）。侧栏那颗标记的来源。
   refreshAwaiting: () => Promise<void>;
   refreshModels: () => Promise<void>;
   openSession: (id: string) => Promise<void>;
-  beginDraft: () => void;
+  beginDraft: (location?: string) => void;
   patchDraft: (p: Partial<{ agent: string; model: string; mode: string }>) => void;
   patchSession: (id: string, body: Record<string, unknown>) => Promise<void>;
   deleteSession: (id: string) => Promise<void>;
+  deleteSessions: (ids: string[]) => Promise<void>;
   forkSession: (id: string, messageID?: string, title?: string) => Promise<void>;
   setView: (id: string, flags: { pinned?: boolean; archived?: boolean }) => Promise<void>;
   sendPrompt: (text: string, attachments?: any[], delivery?: string) => Promise<boolean>;
   cancelQueued: (promptID: string) => Promise<void>;
   interrupt: () => Promise<void>;
+  forceSteer: () => Promise<void>;
   killTool: (callID: string) => Promise<void>;
   wait: () => Promise<void>;
   compact: () => Promise<void>;
   replyPermission: (requestID: string, decision: string) => Promise<void>;
   replyForm: (formID: string, answers: Record<string, unknown>) => Promise<void>;
+  // 手机端首页的跨会话审批：权限请求自带 sessionID，审批时直接指定会话，
+  // 不必先把该会话设为当前会话。审批成功后同步刷新移动首页的待审批清单。
+  replyPermissionFor: (sessionID: string, requestID: string, decision: string) => Promise<void>;
+  setMobileTab: (tab: "home" | "tasks" | "settings") => void;
+  // 手机端从会话详情返回：彻底关掉当前会话/草稿并清掉 URL 里的 ?session=，
+  // 只切 tab 不够（drafting/URL 残留会让"返回"看起来没反应）。
+  closeMobileSession: () => void;
+  refreshMobilePermissions: () => Promise<void>;
   setPanel: (p: Panel) => void;
   openChain: (turnKey: string, tab?: ChainTab) => void;
   // 面板内部换 tab 只改这一格：openChain 那颗按钮的"再点一次收回去"不该被 tab 带着走。
   setChainTab: (tab: ChainTab) => void;
   openPreview: (path: string, mime?: string) => void;
+  openLightbox: (path: string, mime?: string, name?: string) => void;
+  closeLightbox: () => void;
+  openTree: (root: string, focus?: string | null) => void;
   // 翻思考框时按住/放开两处跟随（值没变就不写，滚动事件每帧都在）。
   setScrollHold: (v: boolean) => void;
   // 把终端页开到某一台终端上（聊天里的卡片点的就是这一个动作）。
@@ -214,10 +275,15 @@ interface AppState {
   // 而在审计列里点掉那颗叉只是改过滤，不该顺带把面板关掉再开一次。
   openAuditHost: (host: string) => void;
   setAuditHost: (host: string | null) => void;
+  setQuote: (q: { name: string; text: string } | null) => void;
   syncPrefs: () => void;
   setTheme: (v: Theme) => void;
   setLang: (v: string) => void;
   setSound: (v: boolean) => void;
+  setSplashEnabled: (v: boolean) => void;
+  setFlowAuto: (v: boolean) => void;
+  setFontUI: (v: string) => void;
+  setFontCode: (v: string) => void;
   setSidebarOpen: (open: boolean) => void;
   toast: (text: string, kind?: Toast["kind"]) => void;
   dismissToast: (id: number) => void;
@@ -231,21 +297,59 @@ let batchTimer = 0;
 let esRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let subscribedID: string | null = null;
 
-// ---- 打字机平滑（模块级：和 EventSource 一样不属于 React 生命周期）----
-// 第三方快模型常在一次网络读里吐回一大块文本：delta 原样进 store，画面就是
-// 一帧跳出一大片，看着不像流式。超过阈值的 delta 只当场放第一截，余量挂进
-// frags 按帧续放；message.updated 的权威快照负责收口——已收尾的 part 当场
-// 对齐全文并丢队列，还在流的 part 把快照裁到"已经放出去"的前缀，余量接管。
-interface Frag {
-  messageID: string;
-  field: "text" | "reasoning";
-  rest: string;
-}
-const frags = new Map<string, Frag>();
-// 正常逐 token 的增量短于这个数，不排队、保持原生节奏；只有大块才进打字机。
-const SMOOTH_CHUNK = 48;
+// ---- 移动端跨会话 SSE（模块级：长连接不属于 React 生命周期）----
+// 手机连上远程 copher serve 后，保持一条到 /api/mobile/events 的长连接。
+// 权限请求一产生，后端经此连接推送，收到即刷新审批首页，不依赖任何境外推送服务。
+// EventSource 不能加 Authorization header，token 走 query（后端 auth 中间件已支持）。
+let mobileEs: EventSource | null = null;
 
-// 后台会话的轮询定时器。和 EventSource 一样是模块级：它服务的是"当前没在看的那些会话"，
+function openMobileSSE() {
+  closeMobileSSE();
+  const base = getBase();
+  if (!base) return; // 桌面端同源模式不开移动端通道
+  const token = getToken();
+  if (!token) return;
+  const url = `${apiURL("/api/mobile/events")}?token=${encodeURIComponent(token)}`;
+  try {
+    const src = new EventSource(url);
+    src.onmessage = (e) => {
+      try {
+        const ev = JSON.parse(e.data);
+        const st = useStore.getState();
+        if (ev?.type === "permission.requested") {
+          // 审批到达的信号：刷新待审批清单与等待状态。
+          void st.refreshAwaiting();
+          void st.refreshMobilePermissions();
+        } else if (
+          ev?.type === "session.deleted" ||
+          ev?.type === "session.created" ||
+          ev?.type === "session.updated"
+        ) {
+          // 会话在别处（桌面端）增删改：全量替换本地列表，删掉的当场消失。
+          // 跨会话的事件不会走当前对话那条流，只有这条手机长连接能看到。
+          void st.refreshSessionsAll();
+        }
+      } catch {
+        // 忽略非 JSON 行（心跳、resync 等）
+      }
+    };
+    src.onerror = () => {
+      // EventSource 自动重连，无需手动处理；连接断开时由 closeMobileSSE 清理。
+    };
+    mobileEs = src;
+  } catch {
+    // EventSource 不可用或 URL 非法：静默跳过，不影响主流程。
+  }
+}
+
+function closeMobileSSE() {
+  if (mobileEs) {
+    mobileEs.close();
+    mobileEs = null;
+  }
+}
+
+// ---- 后台会话的轮询定时器。和 EventSource 一样是模块级：它服务的是"当前没在看的那些会话"，
 // 跟任何一个组件的生命周期都无关。
 let busyTimer: ReturnType<typeof setTimeout> | null = null;
 // 排下去的那一档，用来判断"要不要改点"：忙起来时不能干等一条已经排好的慢心跳。
@@ -290,8 +394,41 @@ const previewedCalls = new Set<string>();
 let remoteFetching = false;
 
 const THEMED = "copher_theme";
+let themeFrame = 0;
 const SOUND_KEY = "copher_sound";
+const SPLASH_KEY = "copher_splash";
 const SIDEBAR_KEY = "copher_sidebar";
+const FLOW_AUTO_KEY = "copher_flow_auto";
+const FONT_UI_KEY = "copher_font_ui";
+const FONT_CODE_KEY = "copher_font_code";
+// 解析好的整段栈另存一份：首屏绘制前的 boot 脚本没有本文件的函数可用，
+// 直接读它落地，省得把拼栈规则在 layout 里再抄一遍（layout.tsx 里是同样的键名）。
+const FONT_UI_STACK_KEY = "copher_font_ui_stack";
+const FONT_CODE_STACK_KEY = "copher_font_code_stack";
+
+const SANS_FALLBACK = `-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
+const MONO_FALLBACK = `ui-monospace, "SF Mono", Menlo, Consolas, "PingFang SC", monospace`;
+
+// 用户填的字体名后面补上兜底栈：缺字形时逐字回退到系统字体，而不是浏览器的默认衬线。
+type FontSlot = "ui" | "code";
+export function fontStack(raw: string, slot: FontSlot): string {
+  const v = raw.trim();
+  if (!v) return "";
+  const fallback = slot === "ui" ? SANS_FALLBACK : MONO_FALLBACK;
+  return `${v}, ${fallback}`;
+}
+
+function applyFonts(uiRaw: string, codeRaw: string) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  const ui = fontStack(uiRaw, "ui");
+  const code = fontStack(codeRaw, "code");
+  if (ui) root.style.setProperty("--font-sans-stack", ui);
+  else root.style.removeProperty("--font-sans-stack");
+  if (code) root.style.setProperty("--font-mono-stack", code);
+  else root.style.removeProperty("--font-mono-stack");
+}
+
 // 侧栏折叠了哪几个项目组。存在 localStorage 而不是会话数据里：这是这台机器的浏览习惯,
 // 不是这个会话的事实。键名放在这里，读它的是 Sidebar 自己的 useState（不能在初值里读）。
 export const COLLAPSED_KEY = "copher_collapsed_projects";
@@ -390,16 +527,26 @@ export const useStore = create<AppState>((set, get) => {
     }
     const batch = pending;
     pending = [];
-    // 空批也要走一遭：打字机队列还挂着余量时，这一帧就是它的地盘。
-    if (!batch.length && !frags.size) return;
+    // 空批无事可做。
+    if (!batch.length) return;
 
     const st = get();
     let messages = st.messages;
+    let delta: { messageID: string; partID: string; field: "text" | "reasoning"; text: string } | null = null;
+    const flushDelta = () => {
+      if (!delta) return;
+      messages = reduceEvent(messages, {
+        type: "message.part.delta",
+        data: { messageID: delta.messageID, partID: delta.partID, field: delta.field, delta: delta.text },
+      });
+      delta = null;
+    };
     const patch: Partial<AppState> = {};
     let tasks = st.tasks;
     let permissions = st.permissions;
     let forms = st.forms;
     let inbox = st.inbox;
+    let background = st.background;
     let subagents = st.subagents;
     let compaction = st.compaction;
     let sessions = st.sessions;
@@ -413,44 +560,25 @@ export const useStore = create<AppState>((set, get) => {
       const d = ev.data || {};
       if (typeof ev.seq === "number" && ev.seq > lastSeq) lastSeq = ev.seq;
 
-      switch (ev.type) {
-        case "message.part.delta": {
-          if (typeof d.delta === "string" && d.partID && d.messageID && d.delta) {
-            const queued = frags.get(d.partID);
-            if (queued) {
-              // 这个 part 的队列还在放：新 delta 只能排在余量后面，顺序不能乱。
-              queued.messageID = d.messageID;
-              queued.rest += d.delta;
-              break;
-            }
-            if (d.delta.length > SMOOTH_CHUNK) {
-              const field: "text" | "reasoning" = d.field === "reasoning" ? "reasoning" : "text";
-              messages = reduceEvent(messages, { ...ev, data: { ...d, delta: d.delta.slice(0, SMOOTH_CHUNK) } });
-              frags.set(d.partID, { messageID: d.messageID, field, rest: d.delta.slice(SMOOTH_CHUNK) });
-              break;
-            }
+      if (ev.type === "message.part.delta") {
+        const messageID = d.messageID;
+        const partID = d.partID;
+        const text = d.delta;
+        if (typeof messageID === "string" && messageID && typeof partID === "string" && partID && typeof text === "string" && text) {
+          const field = d.field === "reasoning" ? "reasoning" : "text";
+          if (delta && delta.messageID === messageID && delta.partID === partID && delta.field === field) {
+            delta.text += text;
+          } else {
+            flushDelta();
+            delta = { messageID, partID, field, text };
           }
-          messages = reduceEvent(messages, ev);
-          break;
         }
+        continue;
+      }
+      flushDelta();
+
+      switch (ev.type) {
         case "message.updated": {
-          const snap = d as Message;
-          // 快照是权威文本。队列为空时原样落库（对齐优先于平滑）；不为空时
-          // 按 part 收口：done 的当场对齐、队列作废；还在流的裁到已放出的前缀，
-          // 没放出去的部分转由队列继续。
-          if (frags.size && snap && Array.isArray(snap.parts)) {
-            for (const p of snap.parts) {
-              if (!p || !p.id || !frags.has(p.id)) continue;
-              if ((p.type === "text" || p.type === "reasoning") && p.state === "streaming") {
-                const full = p.text || "";
-                const shown = Math.min((messages.find((m) => m.id === snap.id)?.parts?.find((q) => q && q.id === p.id)?.text || "").length, full.length);
-                p.text = full.slice(0, shown);
-                frags.set(p.id, { messageID: snap.id, field: p.type as "text" | "reasoning", rest: full.slice(shown) });
-              } else {
-                frags.delete(p.id);
-              }
-            }
-          }
           messages = reduceEvent(messages, ev);
           break;
         }
@@ -584,6 +712,15 @@ export const useStore = create<AppState>((set, get) => {
           notices.push({ level: "info", text: `${verb} · ${j.cron || ""}${j.prompt ? ` · ${j.prompt}` : ""}` });
           break;
         }
+        case "background.updated": {
+          const task = d.task as BackgroundTask | undefined;
+          if (task?.id) {
+            const i = background.findIndex((x) => x.id === task.id);
+            if (i < 0) background = [...background, task];
+            else background = background.map((x) => (x.id === task.id ? task : x));
+          }
+          break;
+        }
         case "inbox.enqueued":
         case "inbox.steered": {
           // 取消排队复用同一条事件：actor.go 的 CancelQueued 会再发一次 inbox.enqueued，
@@ -618,8 +755,18 @@ export const useStore = create<AppState>((set, get) => {
           break;
         }
         case "compaction.started": {
-          compaction = { ...compaction, active: true };
+          compaction = { active: true, startedAt: Date.now(), messages: d.messages || 0, received: 0, last: compaction.last };
           notices.push({ level: "info", text: get().t("usage.compacting") });
+          break;
+        }
+        case "compaction.progress": {
+          if (compaction.active) {
+            compaction = {
+              ...compaction,
+              messages: d.messages || compaction.messages,
+              received: typeof d.summaryTokens === "number" ? d.summaryTokens : compaction.received,
+            };
+          }
           break;
         }
         case "compaction.completed": {
@@ -643,7 +790,10 @@ export const useStore = create<AppState>((set, get) => {
           break;
         }
         case "turn.failed": {
-          notices.push({ level: "warn", text: d.error || "turn failed" });
+          // 裸的 context canceled 是"有人按了停止"的老说法：翻成人话，别当失败吓人。
+          const raw = String(d.error || "");
+          const failed = raw.replace(/^\s*context canceled\s*$/, get().t("turn.cancelled"));
+          notices.push({ level: "warn", text: failed || "turn failed" });
           break;
         }
         case "session.idle": {
@@ -665,29 +815,14 @@ export const useStore = create<AppState>((set, get) => {
       }
     }
 
-    // 打字机滴放：每帧从队列放一小截，步长按余量自适应（约十余帧放完一批），
-    // 小余量也有下限，慢模型的节奏不会被拖得比原生更磕绊。
-    if (frags.size) {
-      for (const [partID, f] of [...frags]) {
-        if (!f.rest) {
-          frags.delete(partID);
-          continue;
-        }
-        const step = Math.max(6, Math.ceil(f.rest.length / 12));
-        const take = f.rest.slice(0, step);
-        f.rest = f.rest.slice(step);
-        messages = reduceEvent(messages, {
-          type: "message.part.delta",
-          data: { messageID: f.messageID, partID, field: f.field, delta: take },
-        });
-      }
-    }
+    flushDelta();
 
     patch.messages = messages;
     patch.tasks = tasks;
     patch.permissions = permissions;
     patch.forms = forms;
     patch.inbox = inbox;
+    patch.background = background;
     patch.subagents = subagents;
     patch.compaction = compaction;
     patch.sessions = sessions;
@@ -705,13 +840,6 @@ export const useStore = create<AppState>((set, get) => {
     for (const n of notices) get().toast(n.text, n.level === "warn" || n.level === "error" ? "error" : "info");
     // 这一批事件可能让某个后台会话变成"还在忙"（或不再忙），轮询的开关就跟着这里走。
     syncPoller();
-    // 队列没放完就自己续一帧：事件流安静下来（最后一块 delta 早进来了）之后，
-    // 渲染由打字机驱动，直到余量放干净。表也照 schedule 的路子补一只，
-    // 后台标签页里 rAF 停摆时靠它继续滴。
-    if (frags.size) {
-      if (!rafId) rafId = requestAnimationFrame(applyBatch);
-      if (!batchTimer) batchTimer = window.setTimeout(applyBatch, 160);
-    }
   }
 
   function schedule(ev: CopherEvent) {
@@ -750,36 +878,55 @@ export const useStore = create<AppState>((set, get) => {
     }
   }
 
+  async function refreshBackground(id: string): Promise<void> {
+    try {
+      const res = await api<{ tasks: BackgroundTask[] }>(`/api/sessions/${id}/background`);
+      if (get().currentID === id) set({ background: res.tasks || [] });
+    } catch {
+      // 后台任务只是输入框提示的来源，拉不到不该把会话本身标成失败。
+    }
+  }
+
+  // resync 分两阶段：第一阶段是进详情页立刻要画的东西（消息、待审批、表单、事件游标），
+  // 4 个请求并行；第二阶段（inbox/任务清单/后台任务）晚到无所谓，不挡着首屏。
+  // 过去 7 个挤在一个 Promise.all 里，最慢的那个决定"查看详情"要转多久。
   async function resync(id: string | null) {
     if (!id) return;
     try {
-      const [msgs, perms, formsRes, inboxRes, tasksRes, eventsRes] = await Promise.all([
+      const [msgs, perms, formsRes, eventsRes] = await Promise.all([
         api<{ messages: Message[] }>(`/api/sessions/${id}/messages`),
         api<{ permissions: PermissionRequest[] }>(`/api/sessions/${id}/permissions`),
         api<{ forms: FormRequest[] }>(`/api/sessions/${id}/forms`),
+        // 事件窗只要 lastSeq：SSE 从这里续读，一条增量都不会漏。
+        api<{ events: CopherEvent[]; lastSeq: number }>(`/api/sessions/${id}/events?after=0&limit=1`).catch(() => ({ events: [], lastSeq: 0 })),
+      ]);
+      set({
+        messages: msgs.messages || [],
+        permissions: perms.permissions || [],
+        forms: formsRes.forms || [],
+        lastSeq: eventsRes.lastSeq || get().lastSeq,
+      });
+    } catch (e: any) {
+      if (e?.status !== 401) get().toast(String(e?.message || e), "error");
+    }
+    // 第二阶段完全后台：这几列晚几百毫秒出现没人察觉，但能省下详情页的等待。
+    void (async () => {
+      const [inboxRes, tasksRes, backgroundRes] = await Promise.all([
         api<{ prompts: any[] }>(`/api/sessions/${id}/inbox`).catch(() => ({ prompts: [] })),
         // 任务清单读存储里的当前状态（和 CLI 同一个来源）。之前这里回放
         // events?after=0&limit=1000 的 task.updated：事件按 seq 升序取，长会话里
         // 只有最早一千条，后面的计划更新全落在窗口外——桌面画的是旧计划的残影，
         // CLI 画的却是完成的新计划，同一个会话两边对不上。
         api<{ tasks: TaskItem[] }>(`/api/sessions/${id}/tasks`).catch(() => ({ tasks: [] as TaskItem[] })),
-        // 事件窗只要 lastSeq：SSE 从这里续读，一条增量都不会漏。
-        api<{ events: CopherEvent[]; lastSeq: number }>(`/api/sessions/${id}/events?after=0&limit=1`).catch(() => ({ events: [], lastSeq: 0 })),
+        api<{ tasks: BackgroundTask[] }>(`/api/sessions/${id}/background`).catch(() => ({ tasks: [] as BackgroundTask[] })),
       ]);
-      // 重同步拿的是存储里的权威全文：打字机队列里那些"已经发过但还没画完"的
-      // 余量至此全部作废，继续滴只会把旧文本叠在新文本后面。
-      frags.clear();
+      if (get().currentID !== id) return;
       set({
-        messages: msgs.messages || [],
-        permissions: perms.permissions || [],
-        forms: formsRes.forms || [],
         inbox: (inboxRes.prompts || []).map((p: any) => ({ promptID: p.id || "", text: p.text || "", delivery: p.delivery || "queue" })),
         tasks: tasksRes.tasks || [],
-        lastSeq: eventsRes.lastSeq || get().lastSeq,
+        background: backgroundRes.tasks || [],
       });
-    } catch (e: any) {
-      if (e?.status !== 401) get().toast(String(e?.message || e), "error");
-    }
+    })();
   }
 
   function openStream(id: string) {
@@ -826,9 +973,6 @@ export const useStore = create<AppState>((set, get) => {
       rafId = 0;
     }
     pending = [];
-    // 换会话/关流时打字机队列必须跟着清：留着，旧会话没放完的余量会滴进
-    // 新会话的消息里（reduceEvent 找不到消息虽然不落笔，队列却永远清不空）。
-    frags.clear();
   }
 
   // 后台回合只能靠轮询知道：一条流只送得到被订阅的那个会话，而给每个运行中的会话各开
@@ -854,6 +998,8 @@ export const useStore = create<AppState>((set, get) => {
     // 一次心跳问两件事：谁还在跑，以及谁在等人回答。后者不能等用户自己撞上去 ——
     // 一条卡在问题上的会话，在修好之前读起来就是"任务被悄悄打断了"。
     await Promise.all([get().refreshSessions(), get().refreshAwaiting()]);
+    const id = get().currentID;
+    if (id) await refreshBackground(id);
     syncPoller();
   }
 
@@ -867,6 +1013,8 @@ export const useStore = create<AppState>((set, get) => {
     workdir: "",
     project: "",
     bootError: "",
+    // 远程连接地址初值取 localStorage，与 token 同理：App 启动即生效，不等到 boot。
+    connectionBase: getBase(),
 
     models: [],
     agents: [],
@@ -886,6 +1034,7 @@ export const useStore = create<AppState>((set, get) => {
     permissions: [],
     forms: [],
     inbox: [],
+    background: [],
     subagents: {},
     compaction: { active: false },
     lastSeq: 0,
@@ -896,15 +1045,28 @@ export const useStore = create<AppState>((set, get) => {
     theme: "light",
     lang: "zh",
     sound: true,
+    splashEnabled: true,
+    flowAuto: true,
+    fontUI: "",
+    fontCode: "",
     panel: null,
     chainTurn: null,
     chainTab: "answer",
     previewFile: null,
     previewMime: null,
+    lightbox: null,
+    sessionLoading: false,
+    treeRoot: null,
+    treeFocus: null,
     scrollHold: false,
     terminalFocus: null,
     auditHost: null,
+    quote: null,
     sidebarOpen: true,
+    // 手机端初值：默认停在待办首页，待审批清单为空，由 refreshMobilePermissions 拉取。
+    mobileTab: "home",
+    mobilePermissions: [],
+    splash: true,
     toasts: [],
 
     t: (k, vars) => translate(get().lang, k, vars),
@@ -917,12 +1079,16 @@ export const useStore = create<AppState>((set, get) => {
       try {
         const health = await api<{ status: string; version: string }>("/healthz");
         set({ version: health.version, serverUp: true });
-        const [config, models, agents, all, views] = await Promise.all([
+        // 待办首页要的 awaiting 也并进这一串：过去它是 boot 末尾的 fire-and-forget，
+        // ready 先翻 true、refreshMobilePermissions 读到空 awaiting 就早退，用户得等
+        // SSE 或下一次心跳才看到待办，感觉就是"一直加载"。并发拉，不额外增加墙钟时间。
+        const [config, models, agents, all, views, pending] = await Promise.all([
           api<any>("/api/config"),
           api<{ models: ModelInfo[] }>("/api/models"),
           api<AgentsPayload>("/api/agents"),
           fetchSessions(),
           apiAllTenants<{ views: SessionView[] | null }>("/api/session-views"),
+          api<{ waiting: Waiting[] }>("/api/pending").catch(() => ({ waiting: [] as Waiting[] })),
         ]);
         set({
           models: models.models || [],
@@ -934,6 +1100,10 @@ export const useStore = create<AppState>((set, get) => {
           project: config.project || "",
           sessions: all,
           views: Object.fromEntries((views.views || []).map((v) => [v.sessionID, v])),
+          awaiting: (pending.waiting || []).reduce<Record<string, Waiting>>((acc, w) => {
+            if (w && w.sessionID) acc[w.sessionID] = w;
+            return acc;
+          }, {}),
           authed: true,
           needsToken: false,
           bootError: "",
@@ -952,11 +1122,11 @@ export const useStore = create<AppState>((set, get) => {
         // 一个会话都没有时 openSession 不会发生，心跳就没人开：而"某个会话被定时任务跑起来
         // 了"恰恰要靠自己发现。
         syncPoller();
-        // 侧栏那颗「在等你回答」第一次不等心跳：开机就看见哪一条卡在谁身上。
-        void get().refreshAwaiting();
+        // awaiting 已在上面并发拉到，不再重复请求。
         // 每次打开都先看到欢迎页。panel===null 的守卫是必需的：设置面板那颗「重试」直接调
-        // boot()，不能一点重连就把用户正在看的那一列顶掉。
-        if (get().panel === null) set({ panel: "welcome" });
+        // boot()，不能一点重连就把用户正在看的那一列顶掉。开屏还活着时先不开：欢迎页
+        // 会从开屏底下提前露出来，"缩走之后右侧才出现"的次序就没了，交给 endSplash。
+        if (get().panel === null && !get().splash) set({ panel: "welcome" });
       } catch (e: any) {
         if (e?.status === 401) {
           set({ needsToken: true, authed: false });
@@ -964,6 +1134,14 @@ export const useStore = create<AppState>((set, get) => {
         }
         set({ bootError: String(e?.message || e), serverUp: false });
       }
+    },
+
+    // 开屏缩往右侧收完：这时才把舞台交给右侧欢迎页，aside 自带的 anim-slide
+    // 接管"右侧出现"那一半，开屏不必管欢迎页的入场。
+    endSplash() {
+      if (!get().splash) return;
+      set({ splash: false });
+      if (get().panel === null) set({ panel: "welcome" });
     },
 
     // 壳在同一 origin 上换好了工作目录：整页导航会白一下并丢掉窗口里的一切，所以这里只把
@@ -984,6 +1162,50 @@ export const useStore = create<AppState>((set, get) => {
       set({ authed: false, needsToken: true });
     },
 
+    // 手机端远程连接：设好 base + token，重新 boot 拉取远程服务端状态。
+    // boot 成功后尝试取 FCM token 并注册到 /api/devices——推送失败不阻断连接，
+    // 只是这台设备收不到推送。
+    async connectRemote(base: string, token: string) {
+      setBase(base);
+      persistToken(token.trim());
+      set({ connectionBase: getBase(), authed: true, needsToken: false, bootError: "" });
+      await get().boot();
+      // 移动端长连接：连上后立即建立 SSE，权限请求可实时推送。FCM 注册作为
+      // 推送兜底（海外可用时），失败不阻断 SSE。
+      openMobileSSE();
+      void get().registerDevice();
+    },
+
+    // 向后端注册本机 FCM 注册凭证，让权限审批推送能送到这台设备。
+    // 设备 ID 在 localStorage 里持久化，重装 App 才会换新 ID；后端以 ID 为键，
+    // 重复注册只是刷新凭证。取不到凭证或推送未启用时静默跳过。
+    async registerDevice() {
+      try {
+        const fcm = await getFcmToken();
+        if (!fcm) return;
+        let deviceId = "";
+        if (typeof localStorage !== "undefined") deviceId = localStorage.getItem("copher_device_id") || "";
+        if (!deviceId) {
+          deviceId = (crypto as any).randomUUID?.() || String(Date.now());
+          if (typeof localStorage !== "undefined") localStorage.setItem("copher_device_id", deviceId);
+        }
+        await api("/api/devices", {
+          method: "POST",
+          body: { id: deviceId, name: "copher-mobile", token: fcm },
+        });
+      } catch {
+        // 推送未启用（后端返回 503）或注册失败：不影响主流程，用户仍可在 App 内手动看审批。
+      }
+    },
+
+    // 断开远程连接：清空 base 和 token，回到同源模式。
+    async disconnectRemote() {
+      closeMobileSSE();
+      clearBase();
+      persistToken("");
+      set({ connectionBase: "", authed: false, needsToken: true, bootError: "" });
+    },
+
     // 只刷新后台会话。当前会话那一条由还开着的流负责，轮询回来的快照可能比刚收到的事件
     // 更旧，覆盖回去会让界面在 running 和 idle 之间来回跳。
     async refreshSessions() {
@@ -993,6 +1215,15 @@ export const useStore = create<AppState>((set, get) => {
         const others = (res.sessions || []).filter((s) => s && s.id !== currentID);
         if (!others.length) return;
         set({ sessions: others.reduce((acc, s) => mergeSession(acc, s), get().sessions) });
+      } catch {}
+    },
+
+    // 全量替换：列表里已经不存在于服务端的会话（比如刚在桌面端删掉的）必须消失。
+    // refreshSessions 只合并不删除，所以这里单独走一条全量路径。
+    async refreshSessionsAll() {
+      try {
+        const all = await fetchSessions();
+        set({ sessions: all });
       } catch {}
     },
 
@@ -1038,23 +1269,31 @@ export const useStore = create<AppState>((set, get) => {
         current: listed,
         terminalFocus: null,
         scrollHold: false,
+        quote: null,
+        lightbox: null,
+        sessionLoading: true,
         messages: [],
         tasks: [],
         permissions: [],
         forms: [],
         inbox: [],
+        background: [],
         compaction: { active: false },
         lastSeq: 0,
       });
       history.replaceState(null, "", `/?session=${encodeURIComponent(id)}`);
+      // meta + resync 第一阶段并行：从 7 个串行请求砍到两批并行，详情页不再久等。
+      // 关键在 resync 落地的那一刻才撤 sessionLoading、再开 SSE：这样消息已在手上，
+      // 既不会闪"还没消息"的空态，lastSeq 也已就位，SSE 从正确游标续读不重放。
       await Promise.all([refreshMeta(id), resync(id)]);
+      if (get().currentID === id) set({ sessionLoading: false });
       openStream(id);
       syncPoller();
     },
 
-    // 「新建会话」不落库，只开本地草稿：会话归属是建它那一刻 sidecar 的 -dir 钉死的，而切工作区
-    // 必然重启加整页重载，一点按钮就建等于把归属押在"点的时候恰好开着哪个目录"上。
-    beginDraft() {
+    // 「新建会话」不落库，只开本地草稿。带 location 时草稿钉在那个工作区（侧栏哪个组的
+    // 「+」被点，就落哪个目录）；不带则首次发送时按后端此刻的 serve -dir 落。
+    beginDraft(location) {
       closeStream();
       const { defaultAgent, configModel, models } = get();
       const usable = models.filter((m) => m.ref && !m.hidden);
@@ -1066,7 +1305,7 @@ export const useStore = create<AppState>((set, get) => {
       const model = configModel || first?.ref || "";
       set({
         drafting: true,
-        draft: { agent: defaultAgent || "", model, mode: "default" },
+        draft: { agent: defaultAgent || "", model, mode: "default", location: location || "" },
         currentID: null,
         current: null,
         messages: [],
@@ -1074,13 +1313,16 @@ export const useStore = create<AppState>((set, get) => {
         permissions: [],
         forms: [],
         inbox: [],
+        background: [],
         compaction: { active: false },
         lastSeq: 0,
         panel: null,
         chainTurn: null,
         previewFile: null,
         previewMime: null,
+        lightbox: null,
         scrollHold: false,
+        quote: null,
       });
       // 草稿还没有 id，URL 里那个 ?session= 指的是别的会话，留着只会骗到下一次 boot。
       history.replaceState(null, "", "/");
@@ -1109,7 +1351,7 @@ export const useStore = create<AppState>((set, get) => {
         set({ sessions: get().sessions.filter((s) => s.id !== id), views });
         if (get().currentID === id) {
           closeStream();
-          set({ currentID: null, current: null, messages: [], permissions: [], forms: [], tasks: [] });
+          set({ currentID: null, current: null, messages: [], permissions: [], forms: [], tasks: [], inbox: [], background: [] });
           history.replaceState(null, "", "/");
           // 删的是最后一条时给一个新的输入处，而不是退回"要点一下才有的"空态。列表是跨
           // 工作区摊开的，照 sessions[0] 挑可能把人带出当前目录，所以按当前 project 找。
@@ -1124,6 +1366,36 @@ export const useStore = create<AppState>((set, get) => {
       } catch (e: any) {
         get().toast(String(e?.message || e), "error");
       }
+    },
+
+    // 分类头上那颗删除按钮走这里：逐条 DELETE 与单删同一条路，但状态只落一次、
+    // 口播只报一条总数——几十条任务各弹一句"任务已删除"会把提示区淹掉。
+    async deleteSessions(ids) {
+      const gone = new Set<string>();
+      for (const id of ids) {
+        try {
+          await api(`/api/sessions/${id}`, { method: "DELETE" });
+          gone.add(id);
+        } catch (e: any) {
+          get().toast(String(e?.message || e), "error");
+        }
+      }
+      if (!gone.size) return;
+      const views = { ...get().views };
+      for (const id of gone) delete views[id];
+      set({ sessions: get().sessions.filter((s) => !gone.has(s.id)), views });
+      const cur = get().currentID;
+      if (cur && gone.has(cur)) {
+        closeStream();
+        set({ currentID: null, current: null, messages: [], permissions: [], forms: [], tasks: [] });
+        history.replaceState(null, "", "/");
+        const project = get().project;
+        const next = get().sessions.find((s) => !project || s.projectID === project);
+        if (next) await get().openSession(next.id);
+        else get().beginDraft();
+      }
+      syncPoller();
+      get().toast(get().t("session.groupDeleted", { n: gone.size }), "success");
     },
 
     async forkSession(id, messageID, title) {
@@ -1167,8 +1439,8 @@ export const useStore = create<AppState>((set, get) => {
     // 把它们放回输入框，而不是让一次网络抖动吞掉整段草稿。
     async sendPrompt(text, attachments, delivery) {
       let id = get().currentID;
-      // 草稿在这里变成真会话：此刻 POST 不带 location/projectID，后端 manager.Create 按
-      // 当前 serve -dir 落 project，所以它必然落在用户此刻所在的这个工作区。
+      // 草稿在这里变成真会话：带了 location 就落在那个工作区（后端按目录推导 project），
+      // 没带则按当前 serve -dir 落，即用户此刻所在的这个工作区。
       if (!id) {
         if (!get().drafting) return false;
         const { draft } = get();
@@ -1176,7 +1448,12 @@ export const useStore = create<AppState>((set, get) => {
         try {
           s = await api<Session>("/api/sessions", {
             method: "POST",
-            body: { agent: draft.agent || undefined, model: draft.model || undefined, mode: draft.mode || undefined },
+            body: {
+              agent: draft.agent || undefined,
+              model: draft.model || undefined,
+              mode: draft.mode || undefined,
+              location: draft.location || undefined,
+            },
           });
         } catch (e: any) {
           get().toast(String(e?.message || e), "error");
@@ -1217,6 +1494,18 @@ export const useStore = create<AppState>((set, get) => {
       if (!id) return;
       try {
         await api(`/api/sessions/${id}/interrupt`, { method: "POST" });
+      } catch (e: any) {
+        get().toast(String(e?.message || e), "error");
+      }
+    },
+
+    // 立即采纳插话：掐断当前挡路的步骤、马上把插话读进回合，不等强制窗口。
+    // 回合继续（不是 interrupt 的终结），采纳后 steer.forced 事件会清掉待读计数。
+    async forceSteer() {
+      const id = get().currentID;
+      if (!id) return;
+      try {
+        await api(`/api/sessions/${id}/steer/force`, { method: "POST" });
       } catch (e: any) {
         get().toast(String(e?.message || e), "error");
       }
@@ -1270,6 +1559,76 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
 
+    // 手机端首页用：指定会话审批，不依赖当前选中会话。审批成功后同时摘掉
+    // 首页这条待审批、刷新跨会话标记。
+    async replyPermissionFor(sessionID, requestID, decision) {
+      try {
+        await api(`/api/sessions/${sessionID}/permissions/${requestID}`, { method: "POST", body: { decision } });
+        set({
+          mobilePermissions: get().mobilePermissions.filter((p) => p.id !== requestID),
+          permissions: get().permissions.filter((p) => p.id !== requestID),
+        });
+        void get().refreshAwaiting();
+      } catch (e: any) {
+        get().toast(String(e?.message || e), "error");
+      }
+    },
+
+    setMobileTab(tab) {
+      // 手机端切换 tab 时若正打开着某个会话，先关掉，回到列表/待办的概览视图。
+      // 移动设备一屏只做一件事：要么看概览，要么看某条会话的对话。
+      get().closeMobileSession();
+      set({ mobileTab: tab });
+    },
+
+    closeMobileSession() {
+      // 返回键/切 tab 都要真正退出会话详情。openSession 会把 ?session=id 写进 URL，
+      // 不清的话 webview 重载或下次 boot 又把它抱回来；草稿态（currentID 为空但
+      // drafting 为真）也必须一并关掉，否则 mobileInSession 仍成立，按钮就像没反应。
+      closeStream();
+      set({
+        currentID: null,
+        current: null,
+        drafting: false,
+        draft: blankDraft,
+        messages: [],
+        permissions: [],
+        forms: [],
+        tasks: [],
+        inbox: [],
+        background: [],
+        sessionLoading: false,
+      });
+      const url = new URL(location.href);
+      if (url.searchParams.has("session")) {
+        url.searchParams.delete("session");
+        history.replaceState(null, "", url.pathname + url.search + url.hash);
+      }
+    },
+
+    // 手机端首页跨会话待审批清单：遍历 awaiting，逐条拉取该会话的待审批权限。
+    // 先拿 pending 拿到哪些会话在等，再逐会话取权限请求，拼成首页列表。
+    async refreshMobilePermissions() {
+      const awaiting = get().awaiting;
+      const ids = Object.keys(awaiting).filter((id) => awaiting[id]?.permissions > 0);
+      if (!ids.length) {
+        set({ mobilePermissions: [] });
+        return;
+      }
+      const results: PermissionRequest[] = [];
+      await Promise.all(
+        ids.map(async (sid) => {
+          try {
+            const res = await api<{ permissions: PermissionRequest[] }>(`/api/sessions/${sid}/permissions`);
+            results.push(...(res.permissions || []));
+          } catch {
+            // 单个会话拉不到不影响其余，首页至少还能看到拉到的那些。
+          }
+        }),
+      );
+      set({ mobilePermissions: results });
+    },
+
     async replyForm(formID, answers) {
       const id = get().currentID;
       if (!id) return;
@@ -1292,6 +1651,8 @@ export const useStore = create<AppState>((set, get) => {
         previewMime: p === "preview" ? get().previewMime : null,
         terminalFocus: p === "terminal" ? get().terminalFocus : null,
         auditHost: p === "audit" ? get().auditHost : null,
+        treeRoot: p === "tree" ? get().treeRoot : null,
+        treeFocus: p === "tree" ? get().treeFocus : null,
       });
     },
 
@@ -1316,6 +1677,20 @@ export const useStore = create<AppState>((set, get) => {
       set({ panel: "preview", previewFile: path, previewMime: mime || null });
     },
 
+    openLightbox(path, mime, name) {
+      set({ lightbox: { path, mime: mime || null, name: name || path.split("/").pop() || path } });
+    },
+
+    closeLightbox() {
+      set({ lightbox: null });
+    },
+
+    // 点聊天里的结论路径：右侧展开树形目录并定位到该文件。工作区内的路径以根为树根、
+    // 沿路径展开；工作区外的绝对路径以其所在目录为根（那里才是能列出它的地方）。
+    openTree(root, focus = null) {
+      set({ panel: "tree", treeRoot: root, treeFocus: focus, chainTurn: null, previewFile: null, previewMime: null, terminalFocus: null });
+    },
+
     setScrollHold(v) {
       // 滚动事件每帧都在，值没变就不要惊动整棵树
       if (get().scrollHold !== v) set({ scrollHold: v });
@@ -1324,7 +1699,7 @@ export const useStore = create<AppState>((set, get) => {
     // 聊天里的一次工具调用把人带到终端页的那一台终端上。定位是"接着这一轮读"：能回放
     // 就从那一次的起点开始放，环形缓冲已经挤掉了那段，服务端会在流里说一声丢了几个字节。
     focusTerminal(focus) {
-      set({ panel: "terminal", chainTurn: null, previewFile: null, previewMime: null, terminalFocus: focus });
+      set({ panel: "terminal", chainTurn: null, previewFile: null, previewMime: null, terminalFocus: focus, treeRoot: null, treeFocus: null });
     },
 
     clearTerminalFocus() {
@@ -1354,29 +1729,59 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     openAuditHost(host) {
-      set({ panel: "audit", chainTurn: null, previewFile: null, previewMime: null, terminalFocus: null, auditHost: host });
+      set({ panel: "audit", chainTurn: null, previewFile: null, previewMime: null, terminalFocus: null, auditHost: host, treeRoot: null, treeFocus: null });
     },
 
     setAuditHost(host) {
       set({ auditHost: host });
     },
 
+    setQuote(q) {
+      set({ quote: q });
+    },
+
     // 只读不回写：用户没手动选过语言/主题时，不该替他把它钉死在存储里
     syncPrefs() {
+      const splashOn = readJSON<boolean>(SPLASH_KEY, true);
+      const fontUI = readJSON<string>(FONT_UI_KEY, "");
+      const fontCode = readJSON<string>(FONT_CODE_KEY, "");
+      applyFonts(fontUI, fontCode);
       set({
-        // asTheme 而不是直接把存储里的值当主题：认不出的值必须回到浅色，让 store 和首屏
-        // 那段 boot 脚本白名单同一套规矩，否则界面渲成一个 data-theme 里没有的名字。
-        theme: asTheme(readJSON<string>(THEMED, "light")),
+        // asTheme 而不是直接把存储里的值当主题：认不出的值必须回落到默认值，让 store 和
+        // 首屏 boot 脚本白名单同一套规矩。手机 App（Tauri 壳）默认是深色：原生窗口底色
+        // 已是深色画布、状态栏图标走浅色，Web 首帧必须同色；用户手动选过则以存储为准。
+        theme: (() => {
+          const raw = localStorage.getItem(THEMED);
+          const fallback = isDesktop() ? "dark" : "light";
+          return raw === null ? fallback as Theme : asTheme(readJSON<string>(THEMED, fallback));
+        })(),
         lang: detectLang(),
         sound: readJSON<boolean>(SOUND_KEY, true),
         sidebarOpen: readJSON<boolean>(SIDEBAR_KEY, true),
+        splashEnabled: splashOn,
+        flowAuto: readJSON<boolean>(FLOW_AUTO_KEY, true),
+        fontUI,
+        fontCode,
+        // 关着开屏时首帧就撤掉它：水合前那段脚本已用 data-splash-off 把 .splash
+        // 藏住，这里补上状态，欢迎页照旧由 boot 接手，用户一眼开屏都看不见
+        ...(splashOn ? null : { splash: false }),
       });
     },
 
     setTheme(v) {
       set({ theme: v });
       localStorage.setItem(THEMED, JSON.stringify(v));
-      document.documentElement.dataset.theme = v;
+      const root = document.documentElement;
+      if (root.dataset.theme === v) return;
+      root.dataset.themeSwitching = "1";
+      root.dataset.theme = v;
+      cancelAnimationFrame(themeFrame);
+      themeFrame = requestAnimationFrame(() => {
+        themeFrame = requestAnimationFrame(() => {
+          delete root.dataset.themeSwitching;
+          themeFrame = 0;
+        });
+      });
     },
 
     setLang(v) {
@@ -1390,6 +1795,33 @@ export const useStore = create<AppState>((set, get) => {
       localStorage.setItem(SOUND_KEY, JSON.stringify(v));
     },
 
+    // 只影响下次启动：这一屏已经放过了就不再补放，关掉也不把正在放的掐断
+    setSplashEnabled(v) {
+      set({ splashEnabled: v });
+      localStorage.setItem(SPLASH_KEY, JSON.stringify(v));
+      if (v) delete document.documentElement.dataset.splashOff;
+      else document.documentElement.dataset.splashOff = "1";
+    },
+
+    setFlowAuto(v) {
+      set({ flowAuto: v });
+      localStorage.setItem(FLOW_AUTO_KEY, JSON.stringify(v));
+    },
+
+    setFontUI(v) {
+      set({ fontUI: v });
+      localStorage.setItem(FONT_UI_KEY, JSON.stringify(v));
+      localStorage.setItem(FONT_UI_STACK_KEY, JSON.stringify(fontStack(v, "ui")));
+      applyFonts(v, get().fontCode);
+    },
+
+    setFontCode(v) {
+      set({ fontCode: v });
+      localStorage.setItem(FONT_CODE_KEY, JSON.stringify(v));
+      localStorage.setItem(FONT_CODE_STACK_KEY, JSON.stringify(fontStack(v, "code")));
+      applyFonts(get().fontUI, v);
+    },
+
     // 收起与否是布局偏好，不是这一页的选择：存起来，下次开窗口还在原位
     setSidebarOpen(open) {
       set({ sidebarOpen: open });
@@ -1397,6 +1829,9 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     toast(text, kind = "info") {
+      // 服务端老版本或个别路径仍会把 Go 的裸取消文案送出来；用户按的是"中止"，
+      // 看到的就该是确认，而不是一行库名腔的机器话。消息体里那句照原文展示。
+      if (/^\s*context canceled\s*$/.test(text)) text = translate(get().lang, "turn.cancelled");
       const id = toastSeq++;
       set({ toasts: [...get().toasts, { id, kind, text }] });
       setTimeout(() => get().dismissToast(id), 4200);

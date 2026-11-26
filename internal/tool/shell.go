@@ -19,12 +19,18 @@ import (
 // Shell executes a command in the user's shell.
 type Shell struct{}
 
+// orphanPipeGrace bounds how long Wait keeps draining output after the command
+// itself exited while something it backgrounded still holds the pipes. Without
+// it exec's Cancel is already disarmed at that point and an interrupt or deadline
+// reaches no process at all.
+const orphanPipeGrace = 2 * time.Second
+
 func (Shell) Name() string { return "shell" }
 func (Shell) Description() string {
-	return "Run a shell command in the working directory. A foreground call waits until the command exits; use background=true for servers, watchers and anything long-running, then read or stop it with the background tool. Prefer workdir over cd. Set shellId to run in a persistent shell instead, which keeps its directory and environment between calls. Set host to run on a declared remote machine over ssh: reading a server stays as quiet as reading a file, and anything that writes to it is put to the person first. Timeouts: foreground defaults to 2m and is capped by limits.toolTimeout (default 5m) — a larger request is clamped, so a download that needs longer belongs in background=true with an explicit timeout, which is not capped by limits.toolTimeout."
+	return "Run a shell command in the working directory. A foreground call waits until the command exits; use background=true for servers, watchers, builds, tests, downloads and anything else expected to take more than about 30 seconds, then read or stop it with the background tool. Do not use sleep to wait for a long command: start it in the background and check its output instead. Prefer workdir over cd. Set shellId to run in a persistent shell instead, which keeps its directory and environment between calls. Set host to run on a declared remote machine over ssh: reading a server stays as quiet as reading a file, and anything that writes to it is put to the person first. Timeouts: foreground defaults to 2m and is capped by limits.toolTimeout (default 5m) — a larger request is clamped, so a download that needs longer belongs in background=true with an explicit timeout, which is not capped by limits.toolTimeout."
 }
 func (Shell) Schema() json.RawMessage {
-	return schema(`{"type":"object","properties":{"command":{"type":"string"},"workdir":{"type":"string"},"host":{"type":"string","description":"Run on this declared remote machine over ssh instead of on this one"},"timeout":{"type":"integer","description":"Timeout in milliseconds. Foreground: default 2m, capped by limits.toolTimeout (default 5m). Background: default 2m, may be set much higher for long downloads/clones; not capped by limits.toolTimeout."},"background":{"type":"boolean","description":"Run detached and return immediately. Required for servers, watchers and anything that does not exit on its own — a foreground call blocks until the command exits or times out. Read or stop it later with the background tool."},"shellId":{"type":"string","description":"Run in this persistent shell instead of a new process"}},"required":["command"]}`)
+	return schema(`{"type":"object","properties":{"command":{"type":"string"},"workdir":{"type":"string"},"host":{"type":"string","description":"Run on this declared remote machine over ssh instead of on this one"},"timeout":{"type":"integer","description":"Timeout in milliseconds. Foreground: default 2m, capped by limits.toolTimeout (default 5m). Background: default 2m, may be set much higher for long downloads/clones; not capped by limits.toolTimeout."},"background":{"type":"boolean","description":"Run detached and return immediately. Use for servers, watchers, builds, tests, downloads and other work expected to take more than about 30 seconds. Read or stop it later with the background tool."},"shellId":{"type":"string","description":"Run in this persistent shell instead of a new process"}},"required":["command"]}`)
 }
 func (Shell) Mutating() bool { return true }
 
@@ -273,6 +279,12 @@ func (t Shell) Execute(ctx context.Context, env *Env, in json.RawMessage) (Resul
 		shell.KillGroup(cmd)
 		return nil
 	}
+	// exec disarms Cancel the moment the direct child exits: Wait takes the watch
+	// result first, so a background orphan holding the output pipes parks Wait
+	// forever and a later cancel (interrupt, deadline) kills nothing. Bound the
+	// orphan drain as the last resort; the watcher below is the layer that fires
+	// while the pipes are still held.
+	cmd.WaitDelay = orphanPipeGrace
 
 	// Start and Wait rather than Run, because the steer watcher has to exist
 	// between them: the command must be running for its group to receive the
@@ -282,14 +294,22 @@ func (t Shell) Execute(ctx context.Context, env *Env, in json.RawMessage) (Resul
 	// context it was always wired to.
 	err = cmd.Start()
 	if err == nil {
+		stop := make(chan struct{})
+		go func() {
+			select {
+			case <-stop:
+			case <-runCtx.Done():
+				shell.KillGroup(cmd)
+			}
+		}()
 		if env.SteerWake != nil {
-			stop := make(chan struct{})
-			defer close(stop)
+			wstop := make(chan struct{})
+			defer close(wstop)
 			go func() {
 				for {
 					wake := env.SteerWake()
 					select {
-					case <-stop:
+					case <-wstop:
 						return
 					case <-wake:
 						shell.InterruptGroup(cmd)
@@ -298,17 +318,27 @@ func (t Shell) Execute(ctx context.Context, env *Env, in json.RawMessage) (Resul
 			}()
 		}
 		err = cmd.Wait()
+		close(stop)
 	}
+	ctxErr := runCtx.Err()
 	cancel()
 	out := sink.result(env)
+	if ctxErr == context.DeadlineExceeded {
+		msg := fmt.Sprintf("command timed out after %s and was stopped", timeout)
+		if requested > timeout {
+			msg += fmt.Sprintf(" (requested %s was capped by limits.toolTimeout=%s)", requested, timeout)
+		}
+		msg += "; if it is a server or another process that does not exit on its own, run it with background=true instead of waiting for it — a background command accepts a larger timeout and is not capped by limits.toolTimeout"
+		return Result{Output: clamp(env, out, limit)}, errors.New(msg)
+	}
 	if err != nil {
-		if runCtx.Err() == context.DeadlineExceeded {
-			msg := fmt.Sprintf("command timed out after %s and was stopped", timeout)
-			if requested > timeout {
-				msg += fmt.Sprintf(" (requested %s was capped by limits.toolTimeout=%s)", requested, timeout)
-			}
-			msg += "; if it is a server or another process that does not exit on its own, run it with background=true instead of waiting for it — a background command accepts a larger timeout and is not capped by limits.toolTimeout"
-			return Result{Output: clamp(env, out, limit)}, errors.New(msg)
+		if errors.Is(err, exec.ErrWaitDelay) {
+			// The command itself exited; only processes it backgrounded kept the
+			// output pipes open past the grace. They are detached now, not stopped:
+			// saying so is what keeps the model from believing a server died with
+			// the call, or from waiting on a pipe that will never close.
+			note := fmt.Sprintf("\n(command exited; background process(es) it left behind kept the output open and were detached after %s — they are still running. Use background=true for servers and other processes that do not exit on their own.)", orphanPipeGrace)
+			return Result{Output: clamp(env, out+note, limit)}, nil
 		}
 		code := -1
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -362,10 +392,12 @@ func shellInBackground(ctx context.Context, env *Env, a shellInput, exe string, 
 		sink.discard()
 		return Result{}, err
 	}
+	emitBackgroundUpdate(env, b)
 	go func() {
 		// The wait is detached like the command: the notice belongs to the
 		// conversation, not to the turn that happened to start it.
 		_ = b.Wait(context.WithoutCancel(ctx), 0)
+		emitBackgroundUpdate(env, b)
 		level, status := "info", "finished"
 		switch b.Kind() {
 		case shell.ExitTimeout:
