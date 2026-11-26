@@ -440,6 +440,39 @@ func TestPushOnlyPushesExistingCommitWithoutCommitting(t *testing.T) {
 	}
 }
 
+// Log marks a commit pushed only once a remote-tracking ref contains it, so the
+// log tab can hide the retry button after a successful push.
+func TestLogMarksPushedCommits(t *testing.T) {
+	testenv.Binary(t, "git", "the per-commit push")
+	dir, bare := pushFixture(t)
+	r := open(t, dir)
+	ctx := context.Background()
+
+	if _, err := r.Run(ctx, "commit", "-q", "--allow-empty", "-m", "pending"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool, stage string) {
+		t.Helper()
+		commits, err := r.Log(ctx, 10)
+		if err != nil {
+			t.Fatalf("Log: %v", err)
+		}
+		if len(commits) == 0 || commits[0].Subject != "pending" || commits[0].Pushed != want {
+			t.Fatalf("%s: log[0] = %+v, want subject pending pushed=%v", stage, commits[0], want)
+		}
+	}
+	// No remote-tracking ref exists yet — everything is pushable.
+	check(false, "before push")
+
+	if _, err := r.Push(ctx, ""); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if out, err := r.git(ctx, "--git-dir", bare, "rev-parse", "main"); err != nil || strings.TrimSpace(out) == "" {
+		t.Fatalf("remote has no main: %v", err)
+	}
+	check(true, "after push")
+}
+
 func TestPushOnlyRefusesADetachedHead(t *testing.T) {
 	testenv.Binary(t, "git", "the per-commit push")
 	dir, _ := pushFixture(t)

@@ -40,6 +40,9 @@ type Commit struct {
 	Author  string `json:"author"`
 	When    string `json:"when"`
 	Subject string `json:"subject"`
+	// Pushed reports whether the commit is reachable from a remote-tracking ref.
+	// The log tab uses it to hide the push button on commits already on the remote.
+	Pushed bool `json:"pushed"`
 }
 
 // Open discovers the repository containing dir.
@@ -107,6 +110,30 @@ func (r *Repo) Log(ctx context.Context, n int) ([]Commit, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// A commit is "pushed" when some remote-tracking ref contains it. One rev-list
+	// over all of them gives a set to test against, rather than one git call per row.
+	// A repo with no fetched remotes simply yields an empty set: every commit stays
+	// pushable, which is the right default.
+	pushed := map[string]bool{}
+	if refs, err := r.git(ctx, "for-each-ref", "--format=%(refname)", "refs/remotes/"); err == nil {
+		var names []string
+		for _, line := range strings.Split(strings.TrimSpace(refs), "\n") {
+			if line != "" {
+				names = append(names, line)
+			}
+		}
+		if len(names) > 0 {
+			if reachable, err := r.git(ctx, append([]string{"rev-list"}, names...)...); err == nil {
+				for _, line := range strings.Split(strings.TrimSpace(reachable), "\n") {
+					if line != "" {
+						pushed[strings.TrimSpace(line)] = true
+					}
+				}
+			}
+		}
+	}
+
 	var commits []Commit
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		if line == "" {
@@ -116,7 +143,10 @@ func (r *Repo) Log(ctx context.Context, n int) ([]Commit, error) {
 		if len(parts) < 5 {
 			continue
 		}
-		commits = append(commits, Commit{Hash: parts[0], Short: parts[1], Author: parts[2], When: parts[3], Subject: parts[4]})
+		commits = append(commits, Commit{
+			Hash: parts[0], Short: parts[1], Author: parts[2], When: parts[3], Subject: parts[4],
+			Pushed: pushed[parts[0]],
+		})
 	}
 	return commits, nil
 }

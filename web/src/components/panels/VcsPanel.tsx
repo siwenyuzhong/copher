@@ -23,6 +23,7 @@ interface VcsCommit {
   author: string;
   when: string;
   subject: string;
+  pushed: boolean;
 }
 interface RevertResult {
   turn: number;
@@ -646,15 +647,21 @@ function LogTab({
                 <span className="shrink-0">{c.when}</span>
               </div>
             </div>
-            <button
-              onClick={onPush}
-              disabled={busy}
-              title={t("vcs.pushHistory")}
-              className={cn(btnGhost, "shrink-0 px-1.5 py-0.5 text-[11px] text-muted hover:text-accent")}
-            >
-              <ArrowUpToLine size={11} />
-              {t("vcs.push")}
-            </button>
+            {c.pushed ? (
+              <span className="shrink-0 px-1.5 py-0.5 text-[11px] text-faint" title={t("vcs.alreadyPushed")}>
+                ✓ {t("vcs.pushed")}
+              </span>
+            ) : (
+              <button
+                onClick={onPush}
+                disabled={busy}
+                title={t("vcs.pushHistory")}
+                className={cn(btnGhost, "shrink-0 px-1.5 py-0.5 text-[11px] text-muted hover:text-accent")}
+              >
+                <ArrowUpToLine size={11} />
+                {t("vcs.push")}
+              </button>
+            )}
           </div>
         </li>
       ))}
