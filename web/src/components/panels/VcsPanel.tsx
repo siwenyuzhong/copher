@@ -310,24 +310,28 @@ export function VcsPanel() {
         </div>
 
         {pushOpen && !notGit ? (
-          <div className="anim-rise space-y-1.5 rounded-[10px] border border-line bg-raised px-2.5 py-2">
+          <form
+            className="anim-rise space-y-1.5 rounded-[10px] border border-line bg-raised px-2.5 py-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!busy) void push();
+            }}
+          >
             <div className="text-[11.5px] leading-relaxed text-muted">{t("vcs.pushHint")}</div>
             <div className="flex items-center gap-1.5">
               <input
                 autoFocus
                 value={pushMessage}
                 onChange={(e) => setPushMessage(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !busy) void push();
-                }}
                 placeholder={t("vcs.pushMessage")}
                 className={cn(inputCls, "h-7 flex-1 text-[12px]")}
               />
-              <button onClick={() => void push()} disabled={busy} className={cn(btnPrimary, "h-7")}>
+              <button type="submit" disabled={busy} className={cn(btnPrimary, "h-7")}>
                 {busy ? <Spinner size={10} /> : <ArrowUpToLine size={11} />}
                 {t("vcs.push")}
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setPushOpen(false);
                   setPushMessage("");
@@ -338,7 +342,7 @@ export function VcsPanel() {
                 <X size={12} />
               </button>
             </div>
-          </div>
+          </form>
         ) : null}
 
         {snapOpen && !notGit ? (
