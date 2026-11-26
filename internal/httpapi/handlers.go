@@ -667,6 +667,22 @@ func (s *Server) vcsPush(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// vcsPushOnly pushes existing commits without staging or committing. It backs
+// the per-commit push buttons on the log tab, used to retry a push that failed
+// after the commit had already succeeded.
+func (s *Server) vcsPushOnly(w http.ResponseWriter, r *http.Request) {
+	if !s.d.VCS.Available() {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "not a git repository"})
+		return
+	}
+	res, err := s.d.VCS.PushOnly(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // fs
 
 type fsEntry struct {

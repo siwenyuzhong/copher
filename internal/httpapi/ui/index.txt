@@ -2,7 +2,7 @@
 2:I[9766,[],""]
 3:I[98924,[],""]
 4:I[81959,[],"ClientPageRoot"]
-5:I[26192,["488","static/chunks/488-a72abd9df703ab70.js","974","static/chunks/app/page-46c995748d2e49de.js"],"default"]
+5:I[26192,["488","static/chunks/488-a72abd9df703ab70.js","974","static/chunks/app/page-a514f47603a97718.js"],"default"]
 8:I[24431,[],"OutletBoundary"]
 a:I[15278,[],"AsyncMetadataOutlet"]
 c:I[24431,[],"ViewportBoundary"]

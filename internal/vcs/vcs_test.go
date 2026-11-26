@@ -398,3 +398,56 @@ func TestPushRefusesADetachedHead(t *testing.T) {
 		t.Fatalf("Push on a detached HEAD = %v, want it to say detached", err)
 	}
 }
+
+// The per-commit button retries a push that failed after commit succeeded. It
+// must carry the existing commit across without staging or committing whatever
+// is in the worktree now.
+func TestPushOnlyPushesExistingCommitWithoutCommitting(t *testing.T) {
+	testenv.Binary(t, "git", "the per-commit push")
+	dir, bare := pushFixture(t)
+	r := open(t, dir)
+	ctx := context.Background()
+
+	// Local commit exists but nothing is on the remote yet — the exact state after
+	// a push failed.
+	if _, err := r.Run(ctx, "commit", "-q", "--allow-empty", "-m", "already committed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("unrelated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := r.PushOnly(ctx)
+	if err != nil {
+		t.Fatalf("PushOnly: %v", err)
+	}
+	if res.Committed {
+		t.Fatalf("PushOnly committed the dirty worktree: %+v", res)
+	}
+	out, err := r.git(ctx, "--git-dir", bare, "log", "--pretty=%s", "-n1", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out) != "already committed" {
+		t.Fatalf("remote tip = %q, want the existing commit", out)
+	}
+	st, err := r.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Clean {
+		t.Fatal("PushOnly staged/committed the unrelated edit; worktree became clean")
+	}
+}
+
+func TestPushOnlyRefusesADetachedHead(t *testing.T) {
+	testenv.Binary(t, "git", "the per-commit push")
+	dir, _ := pushFixture(t)
+	r := open(t, dir)
+	if _, err := r.Run(context.Background(), "checkout", "-q", "--detach"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.PushOnly(context.Background()); err == nil || !strings.Contains(err.Error(), "detached") {
+		t.Fatalf("PushOnly on a detached HEAD = %v, want it to say detached", err)
+	}
+}

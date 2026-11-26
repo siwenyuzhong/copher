@@ -219,6 +219,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/vcs/log", s.vcsLog)
 	m.HandleFunc("POST /api/vcs/snapshot", s.vcsSnapshot)
 	m.HandleFunc("POST /api/vcs/push", s.vcsPush)
+	m.HandleFunc("POST /api/vcs/push-only", s.vcsPushOnly)
 
 	m.HandleFunc("GET /api/fs", s.fsList)
 	m.HandleFunc("GET /api/fs/file", s.fsFile)

@@ -152,6 +152,23 @@ export function VcsPanel() {
     }
   }
 
+  // Retry a push for commits that are already on disk. Deliberately does not
+  // stage or commit: the log tab's push buttons exist for the case where a push
+  // failed after the commit succeeded, and must not swallow unrelated edits.
+  async function pushOnly() {
+    setBusy(true);
+    try {
+      const res = await api<PushResult>("/api/vcs/push-only", { method: "POST" });
+      toast(t("vcs.pushClean", { branch: res.branch }), "success");
+      log.reload();
+      status.reload();
+    } catch (e: unknown) {
+      toast(String((e as Error)?.message || e), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function revert(kind: "undo" | "redo", force: boolean) {
     if (!currentID) return;
     setBusy(true);
@@ -234,7 +251,14 @@ export function VcsPanel() {
               }}
             />
           ) : (
-            <LogTab data={log.data} error={log.error} loading={log.loading} onRetry={log.reload} />
+            <LogTab
+              data={log.data}
+              error={log.error}
+              loading={log.loading}
+              onRetry={log.reload}
+              onPush={() => void pushOnly()}
+              busy={busy}
+            />
           )}
         </div>
       )}
@@ -590,11 +614,15 @@ function LogTab({
   error,
   loading,
   onRetry,
+  onPush,
+  busy,
 }: {
   data: { commits: VcsCommit[] } | null;
   error: VcsError | null;
   loading: boolean;
   onRetry: () => void;
+  onPush: () => void;
+  busy: boolean;
 }) {
   const t = useStore((s) => s.t);
   if (loading && !data) return <LoadingRow />;
@@ -607,7 +635,7 @@ function LogTab({
         <li key={c.hash || c.short} className="rounded-[8px] border border-line bg-sunken px-2 py-1.5">
           <div className="flex items-start gap-2">
             <GitCommitHorizontal size={11} className="mt-[3px] shrink-0 text-faint" />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="truncate text-[12px] text-fg" title={c.subject}>
                 {c.subject}
               </div>
@@ -618,6 +646,15 @@ function LogTab({
                 <span className="shrink-0">{c.when}</span>
               </div>
             </div>
+            <button
+              onClick={onPush}
+              disabled={busy}
+              title={t("vcs.pushHistory")}
+              className={cn(btnGhost, "shrink-0 px-1.5 py-0.5 text-[11px] text-muted hover:text-accent")}
+            >
+              <ArrowUpToLine size={11} />
+              {t("vcs.push")}
+            </button>
           </div>
         </li>
       ))}

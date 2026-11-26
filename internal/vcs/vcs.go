@@ -314,6 +314,35 @@ func (r *Repo) Push(ctx context.Context, message string) (PushResult, error) {
 	return res, nil
 }
 
+// PushOnly pushes the branch's existing commits without staging or committing
+// anything. It is what the per-commit buttons on the log tab call: a push may
+// have failed after the commit succeeded (proxy/network trouble), and retrying
+// there must not create a second commit out of whatever is in the worktree now.
+func (r *Repo) PushOnly(ctx context.Context) (PushResult, error) {
+	st, err := r.Status(ctx)
+	if err != nil {
+		return PushResult{}, err
+	}
+	if st.Branch == "" || st.Branch == "HEAD" || strings.HasPrefix(st.Branch, "HEAD ") {
+		return PushResult{}, fmt.Errorf("detached HEAD: check out a branch before pushing")
+	}
+	res := PushResult{Branch: st.Branch, Upstream: st.Upstream}
+
+	args := []string{"push"}
+	if res.Upstream != "" {
+		args = append(args, res.Upstream[:strings.LastIndex(res.Upstream, "/")], st.Branch)
+	} else {
+		args = append(args, "-u", "origin", st.Branch)
+		res.Upstream = "origin/" + st.Branch
+	}
+	if out, err := r.gitLimit(ctx, 64<<10, args...); err != nil {
+		return res, err
+	} else {
+		res.Output = strings.TrimSpace(out)
+	}
+	return res, nil
+}
+
 // Run executes git inside the repository and returns its output. The read-only
 // helpers above cover what the status line and snapshots need; the git tool needs
 // the rest of the command set.
