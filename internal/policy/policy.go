@@ -136,7 +136,7 @@ var ReadOnlyShellCommands = []string{
 // ModeAsks is the ASK mode's floor: every mutating action prompts unless a
 // configured rule loosens it. It layers right after the defaults and *below*
 // the configured and agent rules, so a `{shell, *, allow}` still wins, while
-// the acceptEdits and bypass presets relax it again from above. The shell
+// the acceptEdits, bypass and fullAccess presets relax it again from above. The shell
 // floor lets the read-only commands through first, so exploring the
 // repository stays as quiet as reading a file.
 //
@@ -165,18 +165,15 @@ func ModeAsks(mode string) []Rule {
 // acceptEdits trusts file writes inside the workspace; access outside it is still
 // a separate `external_directory` prompt.
 //
-// bypassPermissions stops asking, full stop — the name is the contract, and a mode
-// that kept re-stating the dangerous commands after the wildcard would only ever
-// surprise the person who picked it. What still stands are the things that are not
-// permissions at all: the hard deny layer (`policies` plus PresetPolicies), approving
-// a plan, the "keep going" gate when a turn runs past its limit, and a quest's
-// acceptance check. The mode is what the person asked for; the deny list is what they
-// configured on top of it.
+// bypassPermissions stops ordinary permission prompts; fullAccess also answers the
+// turn-continuation and quest-acceptance gates in the actor. What still stands are
+// the things that are not permissions at all: the hard deny layer (`policies` plus
+// PresetPolicies), approving a plan, tool allowlists, and sandbox/OS boundaries.
 func Preset(mode string) []Rule {
 	switch mode {
 	case "acceptEdits":
 		return []Rule{{Action: "edit", Resource: "*", Effect: Allow}}
-	case "bypassPermissions":
+	case "bypassPermissions", "fullAccess":
 		return []Rule{{Action: "*", Resource: "*", Effect: Allow}}
 	}
 	return nil

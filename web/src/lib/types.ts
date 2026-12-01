@@ -12,6 +12,7 @@ export interface Usage {
 export interface Session {
   id: string;
   projectID: string;
+  groupID?: string;
   location: string;
   parentID?: string;
   depth?: number;

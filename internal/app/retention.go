@@ -47,6 +47,9 @@ func (a *App) Prune(ctx context.Context) (Retention, error) {
 			errs = append(errs, fmt.Errorf("retention sessions: %w", err))
 		} else {
 			r.Sessions = n
+			if a.Ambient != nil {
+				a.Ambient.Reconcile()
+			}
 		}
 	}
 	// The refs live in whichever repository this workspace happens to be, so a directory

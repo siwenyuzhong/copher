@@ -90,6 +90,7 @@ func (a *Actor) reconcileTurn() {
 	}
 	if openStatus {
 		a.meta.Status = core.StatusIdle
+		a.meta.LastTurnOutcome = core.TurnOutcomeFailed
 		a.meta.UpdatedAt = time.Now().UTC()
 		a.meta.Revision++
 	}

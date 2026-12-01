@@ -85,6 +85,16 @@ export function VcsPanel() {
   const toast = useStore((s) => s.toast);
   const currentID = useStore((s) => s.currentID);
 
+  // The Git page follows the conversation being viewed: the server resolves
+  // ?session to that session's working directory, so status/diff/log/push all
+  // act on the repo the person is actually in rather than the daemon's startup
+  // directory. Without a current session the old, unscoped behaviour remains.
+  const sess = (path: string) => {
+    if (!currentID) return path;
+    const sep = path.includes("?") ? "&" : "?";
+    return `${path}${sep}session=${encodeURIComponent(currentID)}`;
+  };
+
   const [tab, setTab] = useState<Tab>("status");
   const [diffPath, setDiffPath] = useState<string | null>(null);
   const [staged, setStaged] = useState(false);
@@ -95,11 +105,11 @@ export function VcsPanel() {
   const [busy, setBusy] = useState(false);
   const [forceAsk, setForceAsk] = useState<{ kind: "undo" | "redo"; message: string } | null>(null);
 
-  const status = useVcsFetch<VcsStatusInfo>("/api/vcs/status");
+  const status = useVcsFetch<VcsStatusInfo>(sess("/api/vcs/status"));
   const diff = useVcsFetch<VcsDiff>(
-    tab === "diff" ? `/api/vcs/diff?path=${encodeURIComponent(diffPath || "")}&staged=${staged ? "true" : "false"}` : null,
+    tab === "diff" ? sess(`/api/vcs/diff?path=${encodeURIComponent(diffPath || "")}&staged=${staged ? "true" : "false"}`) : null,
   );
-  const log = useVcsFetch<{ commits: VcsCommit[] }>(tab === "log" ? "/api/vcs/log?n=30" : null);
+  const log = useVcsFetch<{ commits: VcsCommit[] }>(tab === "log" ? sess("/api/vcs/log?n=30") : null);
 
   const notGit = status.error?.status === 409 || diff.error?.status === 409 || log.error?.status === 409;
 
@@ -114,7 +124,7 @@ export function VcsPanel() {
   async function snapshot() {
     setBusy(true);
     try {
-      const res = await api<{ hash: string; clean: boolean }>("/api/vcs/snapshot", {
+      const res = await api<{ hash: string; clean: boolean }>(sess("/api/vcs/snapshot"), {
         method: "POST",
         body: { label: snapLabel.trim() || "manual" },
       });
@@ -133,7 +143,7 @@ export function VcsPanel() {
   async function push() {
     setBusy(true);
     try {
-      const res = await api<PushResult>("/api/vcs/push", {
+      const res = await api<PushResult>(sess("/api/vcs/push"), {
         method: "POST",
         body: { message: pushMessage.trim() },
       });
@@ -159,7 +169,7 @@ export function VcsPanel() {
   async function pushOnly() {
     setBusy(true);
     try {
-      const res = await api<PushResult>("/api/vcs/push-only", { method: "POST" });
+      const res = await api<PushResult>(sess("/api/vcs/push-only"), { method: "POST" });
       toast(t("vcs.pushClean", { branch: res.branch }), "success");
       log.reload();
       status.reload();

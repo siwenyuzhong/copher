@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Filter, RotateCw, ScrollText, Search, ShieldAlert, Trash2, X } from "lucide-react";
 import { cn, btn, btnGhost, btnPrimary, EmptyState, inputCls, Pill, Spinner } from "../ui";
 import { api } from "@/lib/api";
-import { fmtTime, relTime, truncate } from "@/lib/format";
+import { fmtTime, fmtWhen, relTime, truncate } from "@/lib/format";
 import { useFetch } from "@/lib/useFetch";
 import { useStore } from "@/store/useStore";
 import type { AuditInfo } from "@/lib/types";
@@ -267,13 +267,17 @@ export function AuditPanel() {
                         e.stopPropagation();
                         if (r.sessionID) void openSession(r.sessionID);
                       }}
-                      className={cn(btn, "h-5 justify-start bg-sunken px-1.5 font-mono text-[10.5px]")}
+                      // 只在窄屏让名字给时间让位：btn 自带 nowrap，配 min-w-0 + max-md:flex-1
+                      // 才能让内部的 truncate 生效，而不是把时间顶出容器。桌面维持自然宽度。
+                      className={cn(btn, "h-5 min-w-0 max-md:flex-1 justify-start bg-sunken px-1.5 font-mono text-[10.5px]")}
                       title={r.sessionID}
                     >
-                      {truncate(r.sessionID, 24)}
+                      <span className="truncate">{r.sessionID ? truncate(r.sessionID, 24) : "—"}</span>
                     </button>
-                    <span className="ml-auto shrink-0 font-mono text-[10px] text-faint" title={t("audit.time")}>
-                      {fmtTime(r.createdAt)}
+                    <span className="ml-auto max-md:ml-0 shrink-0 font-mono text-[10px] text-faint" title={fmtTime(r.createdAt) || t("audit.time")}>
+                      {/* 窄屏塞不下完整日期：当天只给时:分，跨天给 MM-DD 时:分；桌面照旧完整时间。 */}
+                      <span className="md:hidden">{fmtWhen(r.createdAt)}</span>
+                      <span className="hidden md:inline">{fmtTime(r.createdAt)}</span>
                     </span>
                   </div>
                   <div className="flex items-center gap-2">

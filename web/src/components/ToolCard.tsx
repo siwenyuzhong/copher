@@ -14,7 +14,7 @@ import { btnGhost, cn, Pill, Spin } from "./ui";
 import { TerminalHostBadge } from "./TerminalHostBadge";
 import { hostOf, iconFor, summarize, toolFilePath } from "@/lib/process";
 import { fmtDur, fmtWhen } from "@/lib/format";
-import { isDesktop } from "@/lib/desktop";
+import { isDesktopNative } from "@/lib/desktop";
 import { useStore, inflightList, type SubagentFeed } from "@/store/useStore";
 import type { TerminalRef, ToolPartState } from "@/lib/types";
 import { liveTool } from "@/lib/stream";
@@ -40,7 +40,7 @@ function TerminalJump({ term, compact }: { term: TerminalRef; compact?: boolean 
   const t = useStore((s) => s.t);
   const focusTerminal = useStore((s) => s.focusTerminal);
   const [desktop, setDesktop] = useState(false);
-  useEffect(() => setDesktop(isDesktop()), []);
+  useEffect(() => setDesktop(isDesktopNative()), []);
   const go = () =>
     focusTerminal({ id: term.terminalID, scope: term.scope, cursor: term.offsetStart });
 

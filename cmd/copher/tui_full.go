@@ -453,6 +453,7 @@ func modeChip(mode, next string) (string, string) {
 	chips := map[string]string{
 		core.ModeAccept: acceptChipStyle.Render(" EDIT "),
 		core.ModeBypass: yoloChipStyle.Render(" YOLO "),
+		core.ModeFull:   yoloChipStyle.Render(" FULL "),
 		core.ModePlan:   planChipStyle.Render(" PLAN "),
 	}
 	chip, ok := chips[mode]
@@ -471,9 +472,7 @@ func modeOr(s string) string {
 	return s
 }
 
-// nextMode cycles Shift+Tab. acceptEdits and bypass are the two ways of trusting
-// the agent; plan is its opposite, so the cycle visits trust first and refusal
-// last.
+// nextMode cycles Shift+Tab from limited trust to full access, then planning last.
 func nextMode(cur string) string {
 	switch cur {
 	case core.ModeDefault:
@@ -481,6 +480,8 @@ func nextMode(cur string) string {
 	case core.ModeAccept:
 		return core.ModeBypass
 	case core.ModeBypass:
+		return core.ModeFull
+	case core.ModeFull:
 		return core.ModePlan
 	}
 	return core.ModeDefault
@@ -569,7 +570,7 @@ var fullCmdDesc = map[string]string{
 	"/connect":       "add provider with API key",
 	"/reload":        "reload config & providers",
 	"/config":        "show config file path",
-	"/theme":         "switch colour theme (dark|light|monokai|beige)",
+	"/theme":         "switch colour theme (dark|light|monokai|beige|pink)",
 	"/agents":        "list agents",
 	"/agent":         "switch agent",
 	"/sessions":      "pick a conversation (d 删除)",
@@ -587,7 +588,7 @@ var fullCmdDesc = map[string]string{
 	"/steer":         "hand this to the running turn; forced in once it goes unread too long",
 	"/cancel":        "撤掉一条还在排队的消息（/cancel 列出，/cancel 2 撤销；插话已交给回合，撤不回）",
 	"/plan":          "design first, execute after you approve (plan on|off)",
-	"/mode":          "set the permission mode: default|acceptEdits|plan|bypassPermissions",
+	"/mode":          "set the permission mode: default|acceptEdits|plan|bypassPermissions|fullAccess",
 	"/jobs":          "scheduled prompts: /jobs list [all] · create <cron> <提示词> · run/pause/resume/delete <id>（list 只看本工作区，all 看全部）",
 	"/quest":         "drive the whole project from a spec: /quest [spec路径] · 判定由代码跑验收命令，不是模型的自述（Esc 停）",
 	"/terminal":      "run shell commands directly, bypassing the model (Esc exits)",
@@ -1453,8 +1454,8 @@ type fullModel struct {
 	autoCompactAt int
 
 	// permission mode, mirrored from the session: default asks, acceptEdits trusts
-	// file writes, plan refuses them, bypass answers everything. It lives on the
-	// session so the CLI, the HTTP API and a restart all see the same thing.
+	// file writes, plan refuses them, bypass answers tool permissions, and fullAccess
+	// answers every gate. It lives on the session so every client sees the same thing.
 	mode string
 
 	// git change stats shown in the footer (+added -deleted vs HEAD)
@@ -3104,8 +3105,9 @@ func (m *fullModel) questArgs(rest string) {
 	// purpose, so that carries over; anything narrower than the default does not,
 	// because a loop that cannot write is not a quest.
 	in := app.QuestInput{Workdir: m.app.Cfg.Workdir, Spec: spec}
-	if modeOr(m.mode) == core.ModeBypass {
-		in.Mode = core.ModeBypass
+	switch modeOr(m.mode) {
+	case core.ModeBypass, core.ModeFull:
+		in.Mode = m.mode
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := app.NewQuestDriver(m.app, in)
@@ -5167,7 +5169,7 @@ func (m *fullModel) runCommand(v string) string {
   /connect         add a provider interactively (id, base URL, api key, model, thinking effort)
   /reload          reload config + providers from disk
   /config          show config file location
-  /theme [name]    switch colour theme: dark | light | monokai | beige (bare /theme picks from a list)
+  /theme [name]    switch colour theme: dark | light | monokai | beige | pink (bare /theme picks from a list)
   /agents          list agents
   /agent <name>    switch agent
   /new             open a new conversation in a new tab (the running one keeps going)
@@ -5180,7 +5182,7 @@ func (m *fullModel) runCommand(v string) string {
   /undo [-force]   roll back the files the last answer changed
   /redo [-force]   re-apply what /undo rolled back
   /plan [on|off]   plan-only mode: read and search, no writes until you approve
-  /mode <name>     default | acceptEdits | bypassPermissions | plan
+  /mode <name>     default | acceptEdits | bypassPermissions | fullAccess | plan
   /steer <text>    hand the message to the running turn instead of waiting
   /cancel [n]      drop a queued message — n lists them when left out; a steer is
                    already inside the turn and cannot be taken back
@@ -5206,7 +5208,7 @@ Keys:
   Ctrl+O           expand / collapse all thinking blocks
   Ctrl+T           expand / collapse the task panel (the wheel scrolls its window)
   Ctrl+S           copy the last reply to the clipboard
-  Shift+Tab        cycle permission mode: ASK → EDIT → YOLO → PLAN
+  Shift+Tab        cycle permission mode: ASK → EDIT → YOLO → FULL → PLAN
   Esc              interrupt / close overlays
   Alt+N            new tab (also: click the + at the end of the tab strip)
   Alt+W            close this tab (also: click its × box)
@@ -9604,7 +9606,7 @@ func progressBarWidth(pct, cells int) string {
 // context gauge: grey while only the first third is done, amber once more than
 // that has landed, green when nothing is left. These four styles sit out of
 // applyTheme on purpose — the plan's progress has to read identically under
-// dark, light, monokai and beige.
+// dark, light, monokai, beige and pink.
 func taskProgressBar(pct, cells int) string {
 	pct = max(0, min(100, pct))
 	fill := taskBarLow
@@ -10408,7 +10410,7 @@ func tuiFull(args []string) error {
 	agent := fs.String("agent", "", "agent name")
 	model := fs.String("model", "", "model reference (e.g. qwen/qwen-plus)")
 	sessionID := fs.String("session", "", "continue an existing session")
-	mode := fs.String("mode", "", "permission mode: default|acceptEdits|bypassPermissions|plan")
+	mode := fs.String("mode", "", "permission mode: default|acceptEdits|bypassPermissions|fullAccess|plan")
 	plan := fs.Bool("plan", false, "start in plan mode: read and search, ask before writing")
 	yolo := fs.Bool("yolo", false, "start in bypassPermissions mode")
 	nonInt := fs.String("non-interactive", "ask", "deny|ask: answer permission requests without a client")

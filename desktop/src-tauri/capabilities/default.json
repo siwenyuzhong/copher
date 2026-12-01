@@ -3,7 +3,10 @@
   "identifier": "default",
   "description": "Grants the loopback page the desktop conveniences it asks for. The window loads http://127.0.0.1:<port>, not a tauri:// origin, so the permission list is keyed to that remote domain; everything else — the sidecar, the tray, the dialogs — is driven from Rust and never passes through this file. The origins are enumerated rather than wildcarded, and must be kept in step with PORT_RANGE in src/server.rs: a port the shell can pick that is not listed here is a page with no IPC, and a wildcard would grant this list to whichever local process happened to hold the port first. shell:default is only the open permission (the plugin's default set), which is what the page's external-link buttons use; nothing here lets the page ask for a process.",
   "windows": [
-    "main"
+    "main",
+    "wake",
+    "notifier",
+    "ambient-tasks"
   ],
   "remote": {
     "urls": [
@@ -31,12 +34,23 @@
   },
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
     "notification:default",
     "shell:default",
     "allow-choose-workspace",
     "allow-set-window-fullscreen",
+    "allow-ambient-collapse",
+    "allow-ambient-restore",
+    "allow-ambient-hide",
+    "allow-ambient-set-mode",
+    "allow-ambient-get-mode",
+    "allow-ambient-close",
+    "allow-ambient-wake-view",
+    "allow-ambient-open-tasks",
     "allow-restart-app",
     "allow-save-text-file",
+    "allow-choose-wallpaper",
+    "allow-set-window-theme-color",
     "allow-freetokens-admin-token",
     "allow-freetokens-admin-addr",
     "allow-freetokens-restart",

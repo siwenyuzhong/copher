@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { cn, btn, btnGhost, btnOutline, btnPrimary, EmptyState, Field, inputCls, panelCls, Pill, Spinner } from "../ui";
 import { api } from "@/lib/api";
-import { isDesktop } from "@/lib/desktop";
+import { isDesktopNative } from "@/lib/desktop";
 import { gatewayDefaults, type GatewayDefaults } from "@/components/freetokens/api";
 import { maskSecret } from "@/components/freetokens/ui";
 import { fmtCost, fmtTokens, prettyJSON, shortRef, truncate } from "@/lib/format";
@@ -350,7 +350,7 @@ export function ModelsPanel() {
   const editIsCopher = editForm.provider.trim().toLowerCase() === "copher";
 
   function ensureGateway() {
-    gatewayReq.current ??= isDesktop() ? gatewayDefaults() : Promise.resolve(null);
+    gatewayReq.current ??= isDesktopNative() ? gatewayDefaults() : Promise.resolve(null);
     void gatewayReq.current.then(setGateway);
     return gatewayReq.current;
   }
@@ -654,13 +654,11 @@ export function ModelsPanel() {
           </Field>
           <VisionToggle value={form.vision} onChange={(v) => setForm((f) => ({ ...f, vision: v }))} />
 
-          <p className="text-[10.5px] leading-relaxed text-faint">
-            {isCopher
-              ? t("models.copherHint")
-              : existingProvider
-                ? t("models.existingProviderHint")
-                : t("models.globalHint")}
-          </p>
+          {!isCopher ? (
+            <p className="text-[10.5px] leading-relaxed text-faint">
+              {existingProvider ? t("models.existingProviderHint") : t("models.globalHint")}
+            </p>
+          ) : null}
 
           {formError ? (
             <div className="anim-fade flex items-start gap-1.5 rounded-lg border border-err/40 bg-err-soft px-2 py-1 text-[11px] text-err">

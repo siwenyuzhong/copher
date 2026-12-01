@@ -27,12 +27,12 @@ export const viewport: Viewport = {
 // 主题在首屏绘制前落地，避免深浅色闪一下。默认：桌面浏览器浅色（亮着白墙的桌面应用
 // 才是常态），手机 App（Tauri 壳）深色 —— 原生窗口底色已是 copher 深色画布，状态栏
 // 图标走浅色，首帧必须同色，否则白底一闪、图标看不清。
-// store 用 JSON 字符串读写这个键，所以这里也要 JSON.parse。认得的值只有四个，和 store 的
+// store 用 JSON 字符串读写这个键，所以这里也要 JSON.parse。认得的值只有五个，和 store 的
 // Theme 联合一一对应；认不出的（手改过的存储、别处写进来的）回落到上面算出的默认值，
 // 而不是让 <html> 带一个 globals.css 里没有的 data-theme —— 那会命中 :root 那组令牌，
 // 首屏和水合后不一致就会闪一下。
 const themeBoot = `
-(function(){var k=['dark','light','monokai','beige'];var inShell=!!(window.__TAURI__||window.__TAURI_INTERNALS__);var def=inShell?'dark':'light';var v=def,had=false;try{var raw=localStorage.getItem('copher_theme');if(raw!==null){v=JSON.parse(raw);had=true;}}catch(e){}document.documentElement.dataset.theme=(!had&&inShell&&v==='light')?'dark':(k.indexOf(v)>=0?v:def);var s=true;try{s=JSON.parse(localStorage.getItem('copher_splash')||'true');}catch(e){}if(s===false)document.documentElement.dataset.splashOff='1';var fu='',fc='';try{fu=JSON.parse(localStorage.getItem('copher_font_ui_stack')||'""');fc=JSON.parse(localStorage.getItem('copher_font_code_stack')||'""');}catch(e){}if(fu)document.documentElement.style.setProperty('--font-sans-stack',fu);if(fc)document.documentElement.style.setProperty('--font-mono-stack',fc);})();
+(function(){var k=['dark','light','monokai','beige','pink'];var inShell=!!(window.__TAURI__||window.__TAURI_INTERNALS__);var def=inShell?'dark':'light';var v=def,had=false;try{var raw=localStorage.getItem('copher_theme');if(raw!==null){v=JSON.parse(raw);had=true;}}catch(e){}document.documentElement.dataset.theme=(!had&&inShell&&v==='light')?'dark':(k.indexOf(v)>=0?v:def);var bars=window.CopherSystemBars;if(bars&&bars.setTheme)bars.setTheme(document.documentElement.dataset.theme);var s=true;try{s=JSON.parse(localStorage.getItem('copher_splash')||'true');}catch(e){}if(s===false)document.documentElement.dataset.splashOff='1';if(/[?&]ambient=(wake|notifier|tasks|ambient-tasks)([&#]|$)/.test(location.search))document.documentElement.dataset.ambient='1';var fu='',fc='';try{fu=JSON.parse(localStorage.getItem('copher_font_ui_stack')||'""');fc=JSON.parse(localStorage.getItem('copher_font_code_stack')||'""');}catch(e){}if(fu)document.documentElement.style.setProperty('--font-sans-stack',fu);if(fc)document.documentElement.style.setProperty('--font-mono-stack',fc);})();
 `;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

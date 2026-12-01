@@ -1,16 +1,47 @@
-// 桌面壳（Tauri）与浏览器的差异只在这里收敛：浏览器里全部是 no-op。
+// Tauri 壳（桌面 + 手机）与浏览器的差异只在这里收敛：浏览器里全部是 no-op。
 //
 // 用 window.__TAURI__ 的全局 invoke 而不是 @tauri-apps/* 包：这份 UI 同时服务
 // 浏览器，为一个只有壳里才会走到的调用往打包产物里塞依赖不值得；壳侧
 // tauri.conf.json 已开 withGlobalTauri，插件的命令名与权限由 capabilities 约束。
+//
+// 注意区分两个概念：isDesktop() 只问「是不是 Tauri 壳」，手机 App 也是壳；
+// isDesktopNative() 才是「桌面原生」，唤醒模式/流水线等桌面专属功能用它守卫。
 
 function invoke(): (<T>(cmd: string, args?: Record<string, unknown>) => Promise<T>) | null {
   const tauri = (window as any).__TAURI__;
   return typeof tauri?.core?.invoke === "function" ? tauri.core.invoke : null;
 }
 
+// 在任意 Tauri 壳里（桌面 + 手机）。只用于「壳能力」本身：通知、文件保存、外链、
+// FCM 这类两端都有的原生桥。要区分桌面/手机的功能不要用这个 —— 手机壳也是壳。
 export function isDesktop(): boolean {
   return typeof window !== "undefined" && invoke() !== null;
+}
+
+// 真正的「桌面原生」：在 Tauri 壳里，且不是手机。唤醒模式、流水线自动弹出这类
+// 只操作桌面窗口/托盘/sidecar 的功能用它做守卫，避免在手机壳里显示点了没反应的按钮。
+//
+// 手机判据取两个信号，任一命中即视为手机：
+//   1. Android 壳注入的 JS 桥 CopherSystemBars（configure-android.mjs 里 addJavascriptInterface），
+//      桌面壳与浏览器都没有；
+//   2. WebView 的 UA 含 Android / iPhone / iPad，给 iOS 壳和自定义 UA 做兜底。
+// 两个信号都不依赖 Tauri 版本，也不需要改壳端代码。
+export function isMobileShell(): boolean {
+  if (typeof window === "undefined") return false;
+  if ((window as any).CopherSystemBars) return true;
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  return /Android|iPhone|iPad|iPod/i.test(ua);
+}
+
+export function isDesktopNative(): boolean {
+  return isDesktop() && !isMobileShell();
+}
+
+export function syncSystemBars(theme: string): void {
+  if (typeof window === "undefined") return;
+  const bridge = (window as any).CopherSystemBars;
+  if (typeof bridge?.setTheme === "function") bridge.setTheme(theme);
+  void invoke()?.("set_window_theme_color", { theme });
 }
 
 let permission: Promise<boolean> | null = null;
@@ -58,6 +89,20 @@ export function relaunch(): Promise<void> {
   return call("restart_app");
 }
 
+// 设置页「添加壁纸」：壳弹原生图片选择器并把图片读成 data URL 返回。
+// 用户取消时壳回 Err("cancelled")，这里吞掉并返回 null，调用方安静收场。
+export async function chooseWallpaper(): Promise<string | null> {
+  const call = invoke();
+  if (!call) return null;
+  try {
+    return await call<string>("choose_wallpaper");
+  } catch (e) {
+    const msg = typeof e === "string" ? e : ((e as Error)?.message ?? "");
+    if (msg === "cancelled") return null;
+    throw e;
+  }
+}
+
 // 壳在同源换好了工作目录：不发这个事件，页面就得靠整页导航才知道后端换了，那一下白屏正是
 // 用户抱怨的"闪"。浏览器里没有壳，返回 null 让调用方跳过注册。
 export function onWorkspaceChanged(cb: (dir: string) => void): (() => void) | null {
@@ -68,6 +113,26 @@ export function onWorkspaceChanged(cb: (dir: string) => void): (() => void) | nu
   void listen("copher://workspace-changed", (e: any) => cb(String(e?.payload ?? "")))
     .then((dispose: () => void) => {
       // 注册完成前页面已经卸载的话，把手里这份监听立刻退掉：它会一直攥着 cb 的闭包。
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+// 壳把主窗口从唤醒模式/托盘恢复回来时发的事件。WKWebView 的 visibilitychange
+// 在 window.hide()/show() 之间不可靠，所以恢复靠这个显式信号触发数据自愈，
+// 而不是等前台自愈兜底。浏览器里没有壳，返回 null 让调用方跳过注册。
+export function onAmbientResume(cb: () => void): (() => void) | null {
+  const listen = (window as any).__TAURI__?.event?.listen;
+  if (typeof listen !== "function") return null;
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen("ambient://resume", () => cb())
+    .then((dispose: () => void) => {
       if (disposed) dispose();
       else unlisten = dispose;
     })
@@ -179,6 +244,167 @@ export function onFcmMessage(cb: (msg: { title: string; body: string; data?: Rec
     const payload = e?.payload || {};
     cb({ title: String(payload.title ?? ""), body: String(payload.body ?? ""), data: payload });
   })
+    .then((dispose: () => void) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+// ---- 唤醒模式 ----
+
+export type AmbientMode = "wake";
+export type AmbientSettings = { wake: boolean; wake_hotkey: string | null };
+
+// 把主窗口收成灵感球，由壳负责置顶 / 任务栏。
+export function ambientCollapse(mode: AmbientMode): Promise<void> {
+  const call = invoke();
+  if (!call) return Promise.resolve();
+  return call("ambient_collapse", { mode });
+}
+
+// 恢复普通窗口尺寸与焦点。
+export function ambientRestore(): Promise<void> {
+  const call = invoke();
+  if (!call) return Promise.resolve();
+  return call("ambient_restore");
+}
+
+// 收起动画播完后彻底隐身到托盘。
+export function ambientHide(): Promise<void> {
+  const call = invoke();
+  if (!call) return Promise.resolve();
+  return call("ambient_hide");
+}
+
+// 写入模式开关 / 唤醒快捷键，返回最新的壳设置。
+export function ambientSetMode(
+  mode: AmbientMode,
+  enabled: boolean,
+  hotkey?: string
+): Promise<AmbientSettings> {
+  const call = invoke();
+  if (!call) return Promise.resolve({ wake: false, wake_hotkey: null });
+  return call("ambient_set_mode", { mode, enabled, hotkey: hotkey ?? null });
+}
+
+export function ambientGetMode(): Promise<AmbientSettings | null> {
+  const call = invoke();
+  if (!call) return Promise.resolve(null);
+  return call("ambient_get_mode");
+}
+
+// 壳把窗口收成灵感球 / 恢复普通窗口时发来的事件，页面据此切换动画。
+export function onAmbientForm(cb: (form: "orb" | "full") => void): (() => void) | null {
+  const listen = (window as any).__TAURI__?.event?.listen;
+  if (typeof listen !== "function") return null;
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen("ambient://form", (e: any) => {
+    const v = String(e?.payload ?? "full");
+    cb(v === "orb" ? v : "full");
+  })
+    .then((dispose: () => void) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+// 关掉自己所在的浮窗（wake / notifier / ambient-tasks）。
+export function ambientClose(label: "wake" | "notifier" | "ambient-tasks"): Promise<void> {
+  const call = invoke();
+  if (!call) return Promise.resolve();
+  return call("ambient_close", { label });
+}
+
+// 唤醒条在输入态与任务报告态之间切换原生窗口尺寸。
+export function ambientWakeView(expanded: boolean): Promise<void> {
+  const call = invoke();
+  if (!call) return Promise.resolve();
+  return call("ambient_wake_view", { expanded });
+}
+
+// 从刘海通知点进任务中心：复用同一个浮窗，壳每次会让它重新拉列表。
+export function ambientOpenTasks(): Promise<void> {
+  const call = invoke();
+  if (!call) return Promise.resolve();
+  return call("ambient_open_tasks");
+}
+
+export function onTasksRefresh(cb: () => void): (() => void) | null {
+  const listen = (window as any).__TAURI__?.event?.listen;
+  if (typeof listen !== "function") return null;
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen("ambient://tasks", () => cb())
+    .then((dispose: () => void) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+// 唤醒窗与主窗口是两个 webview，任务账本变化后用壳事件让主窗口立即刷侧栏。
+export function signalTasksRefresh(): void {
+  const emit = (window as any).__TAURI__?.event?.emit;
+  if (typeof emit !== "function") return;
+  void emit("ambient://tasks", "refresh").catch(() => {});
+}
+
+export function onAmbientNotice(cb: (payload: { title?: string; body?: string }) => void): (() => void) | null {
+  const listen = (window as any).__TAURI__?.event?.listen;
+  if (typeof listen !== "function") return null;
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen("ambient://notice", (e: any) => cb(e?.payload ?? {}))
+    .then((dispose: () => void) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+// 用户按下唤醒快捷键时壳发来的事件，页面收到后弹出指令输入框。
+export function onAmbientWake(cb: () => void): (() => void) | null {
+  const listen = (window as any).__TAURI__?.event?.listen;
+  if (typeof listen !== "function") return null;
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen("ambient://wake", () => cb())
+    .then((dispose: () => void) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+export function onWakeWatchdog(cb: () => void): (() => void) | null {
+  const listen = (window as any).__TAURI__?.event?.listen;
+  if (typeof listen !== "function") return null;
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen("ambient://watchdog", () => cb())
     .then((dispose: () => void) => {
       if (disposed) dispose();
       else unlisten = dispose;

@@ -124,7 +124,7 @@ Usage:
   copher        Start interactive terminal UI (default)
   copher tui    Start interactive terminal UI
                 [-dir DIR] [-agent NAME] [-model REF] [-session ID]
-                [-mode default|acceptEdits|bypassPermissions|plan] [-plan] [-yolo]
+                [-mode default|acceptEdits|bypassPermissions|fullAccess|plan] [-plan] [-yolo]
                 [-non-interactive deny|ask]
   copher serve  [-addr HOST:PORT] [-dir DIR] [-token TOKEN] [-db FILE]
   copher run    [-dir DIR] [-agent NAME] [-model REF] [-session ID] [-json]
@@ -134,7 +134,7 @@ Usage:
                 Drive a project to a spec from outside the turn: rounds keep going until
                 the approved acceptance commands all exit 0 and the task ledger is clear.
                 -approve walks the commands and asks a person about each one; -yolo does
-                not bypass that, because it is a trust decision, not a permission prompt.
+                not bypass that. Use -mode fullAccess to include acceptance commands.
   copher sessions [-addr URL] [-token TOKEN] [-dir DIR] [-limit N] [-all]
   copher prune   [-dir DIR] [-db FILE] [-json]
                 Run one retention pass now and report what it removed
@@ -198,7 +198,8 @@ Usage:
 Permission modes:
   default            ask whenever policy has no rule for the action
   acceptEdits        edits inside the workspace are approved without asking
-  bypassPermissions  approve everything except the hard shell deny rules
+  bypassPermissions  approve every tool action; hard policies still apply
+  fullAccess         no permission prompts, including turn and acceptance gates
   plan               read and search only; writing requires approving the plan
 
 Environment:
@@ -555,7 +556,7 @@ func run(args []string) error {
 	agent := fs.String("agent", "", "agent name")
 	model := fs.String("model", "", "model reference")
 	sessionID := fs.String("session", "", "continue an existing session")
-	mode := fs.String("mode", "", "permission mode: default|acceptEdits|bypassPermissions|plan")
+	mode := fs.String("mode", "", "permission mode: default|acceptEdits|bypassPermissions|fullAccess|plan")
 	plan := fs.Bool("plan", false, "plan only: read and search, then ask before writing")
 	yolo := fs.Bool("yolo", false, "approve every permission request")
 	nonInt := fs.String("non-interactive", "ask", "deny|ask: answer requests without a client, or wait for stdin")
@@ -695,7 +696,7 @@ func questCmd(args []string) error {
 	specPath := fs.String("spec", "", "spec file (default .copher/spec.jsonc in the project)")
 	agent := fs.String("agent", "", "agent for the rounds (default build, whose evidence gates are on)")
 	model := fs.String("model", "", "model reference")
-	mode := fs.String("mode", "", "permission mode: default|acceptEdits|bypassPermissions|plan")
+	mode := fs.String("mode", "", "permission mode: default|acceptEdits|bypassPermissions|fullAccess|plan")
 	yolo := fs.Bool("yolo", false, "approve every permission request (never the acceptance commands)")
 	approve := fs.Bool("approve", false, "walk through the acceptance commands and ask for each one")
 	dryRun := fs.Bool("dry-run", false, "judge once and stop: run no rounds")

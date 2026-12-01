@@ -38,7 +38,7 @@ func mcpCmd(args []string) error {
 	dir := fs.String("dir", ".", "working directory")
 	db := fs.String("db", "", "SQLite database path")
 	allow := fs.String("allow", "", "comma separated tool names a client may call, or '*' for every tool")
-	mode := fs.String("mode", "", "permission mode: default|acceptEdits|bypassPermissions|plan")
+	mode := fs.String("mode", "", "permission mode: default|acceptEdits|bypassPermissions|fullAccess|plan")
 	httpAddr := fs.String("http", "", "serve over streamable HTTP on this address instead of stdio")
 	urlPath := fs.String("path", "/mcp", "HTTP path the server answers on")
 	logLevel := fs.String("log-level", "warn", "debug|info|warn|error")

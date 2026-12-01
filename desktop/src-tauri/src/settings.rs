@@ -2,6 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPosition {
+    pub x: i32,
+    pub y: i32,
+}
+
 /// The shell's own choices, kept beside the window's state and deliberately out
 /// of copher's config file: none of this is something the agent reads.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +29,12 @@ pub struct Settings {
     /// that stored it in its TokenGate keeps working after the desktop app is
     /// relaunched; see `server::start`. Generated once, then reused.
     pub token: Option<String>,
+    /// 唤醒模式是否开启。开启后窗口收成灵感球并隐藏到后台。
+    pub wake: bool,
+    /// 唤醒模式的全局快捷键，格式如 "CommandOrControl+Shift+W"。
+    pub wake_hotkey: Option<String>,
+    pub notifier_position: Option<WindowPosition>,
+    pub tasks_position: Option<WindowPosition>,
 }
 
 impl Default for Settings {
@@ -35,6 +47,10 @@ impl Default for Settings {
             db: None,
             port: None,
             token: None,
+            wake: false,
+            wake_hotkey: Some("CommandOrControl+Shift+W".into()),
+            notifier_position: None,
+            tasks_position: None,
         }
     }
 }
@@ -64,6 +80,9 @@ pub fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&file, serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    std::fs::write(
+        &file,
+        serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
 }

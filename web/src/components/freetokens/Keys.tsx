@@ -100,10 +100,10 @@ export default function Keys() {
           <colgroup>
             <col style={{ width: "7%" }} />
             <col style={{ width: "17%" }} />
-            <col style={{ width: "36%" }} />
+            <col style={{ width: "34%" }} />
             <col style={{ width: "13%" }} />
-            <col style={{ width: "13%" }} />
-            <col style={{ width: "14%" }} />
+            <col style={{ width: "17%" }} />
+            <col style={{ width: "12%" }} />
           </colgroup>
           <thead>
             <tr><th>#</th><th>名称</th><th>sk</th><th>预算</th><th>今日</th><th></th></tr>
@@ -135,8 +135,8 @@ export default function Keys() {
                     </button>
                   </td>
                   <td>{k.daily_token_limit ? fmtTokens(k.daily_token_limit) : "不限"}</td>
-                  <td>{fmtTokens(used[k.secret] ?? 0)}</td>
-                  <td>
+                  <td className="ft-usage-cell">{fmtTokens(used[k.secret] ?? 0)}</td>
+                  <td className="ft-revoke-cell">
                     <button
                       className="ft-btn small danger ft-icon-btn"
                       onClick={() => setArmed(armed === k.id ? null : k.id)}

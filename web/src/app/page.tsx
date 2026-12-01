@@ -1,7 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { ArrowLeft } from "lucide-react";
+import { Ambient } from "@/components/Ambient";
+import { AmbientTasks } from "@/components/AmbientTasks";
+import { WakeBar } from "@/components/WakeBar";
+import { NotchNotice } from "@/components/NotchNotice";
 import { ChatPanel } from "@/components/ChatPanel";
 import { FormDialog } from "@/components/Approvals";
 import { ImageLightbox } from "@/components/ImageLightbox";
@@ -17,13 +21,61 @@ import { TokenGate } from "@/components/TokenGate";
 import { TopBar } from "@/components/TopBar";
 import { cn } from "@/components/ui";
 import { scrubToken } from "@/lib/api";
-import { onWorkspaceChanged } from "@/lib/desktop";
+import { detectLang } from "@/lib/i18n";
+import { isDesktopNative, onAmbientResume, onTasksRefresh, onWorkspaceChanged, syncSystemBars } from "@/lib/desktop";
 import { startSpinDriver } from "@/lib/spin";
 import { useStore } from "@/store/useStore";
 
 export default function Home() {
+  const [ambientPage] = useState(() => {
+    if (typeof window === "undefined") return null;
+    const v = new URL(location.href).searchParams.get("ambient");
+    // 兼容旧壳直接把窗口 label（ambient-tasks）拼进 URL 的版本。
+    const page = v === "ambient-tasks" ? "tasks" : v;
+    return page === "wake" || page === "notifier" || page === "tasks" ? page : null;
+  });
+
+  // 唤醒窗 / 通知窗 / 任务中心：透明 webview 里只有轻量组件，绝不渲染主界面。
+  //
+  // 关键：浮窗不能挂载 MainApp。唤醒窗是预热后永久隐藏地活着的，如果它跑主应用
+  // 逻辑，boot() 会拉全部会话、建一条会话 SSE 长连接、启动 4s/6s 轮询和 spin
+  // rAF 驱动 —— 这些空闲 WinView 在后台持续抢 CPU。用户切回主窗口查看历史会话
+  // 时，几个 WebView 各自处理事件和轮询，页面就卡、消息迟迟加载不出来。
+  // 浮窗只需要 api.ts 在模块加载时从 URL fragment 收下的 token，别的一点不要。
+  if (ambientPage)
+    return (
+      <div className="h-dvh w-screen overflow-hidden bg-transparent">
+        <AmbientLocale />
+        {ambientPage === "wake" ? <WakeBar /> : ambientPage === "tasks" ? <AmbientTasks /> : <NotchNotice />}
+      </div>
+    );
+
+  return <MainApp />;
+}
+
+// 浮窗不跑 syncPrefs（那会把整轮 boot 拉起来），但语言偏好必须补上：
+// 英文环境下的唤醒条 / 刘海通知也要说英文。
+// 用 layout effect 在首帧绘制前改，用户看不到中文闪一下。
+function AmbientLocale() {
+  useLayoutEffect(() => {
+    // React 水合会移除启动脚本写入、但 JSX 未声明的 data-ambient；布局阶段补回，避免圆角外透出主题底色。
+    document.documentElement.dataset.ambient = "1";
+    const lang = detectLang();
+    if (useStore.getState().lang !== lang) useStore.setState({ lang });
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    return () => {
+      delete document.documentElement.dataset.ambient;
+    };
+  }, []);
+  return null;
+}
+
+// 只有主窗口才挂载：所有副作用（boot/SSE/轮询/spin）都留在这里，浮窗碰不到。
+function MainApp() {
   const boot = useStore((s) => s.boot);
   const reloadWorkspace = useStore((s) => s.reloadWorkspace);
+  const resumeSession = useStore((s) => s.resumeSession);
+  const refreshSessionsAll = useStore((s) => s.refreshSessionsAll);
   const syncPrefs = useStore((s) => s.syncPrefs);
   const authed = useStore((s) => s.authed);
   const needsToken = useStore((s) => s.needsToken);
@@ -34,6 +86,7 @@ export default function Home() {
   const mobileTab = useStore((s) => s.mobileTab);
   const currentID = useStore((s) => s.currentID);
   const drafting = useStore((s) => s.drafting);
+  const wallpaper = useStore((s) => s.wallpaper);
   const setMobileTab = useStore((s) => s.setMobileTab);
   const closeMobileSession = useStore((s) => s.closeMobileSession);
   const [ready, setReady] = useState(false);
@@ -62,6 +115,22 @@ export default function Home() {
     return () => off?.();
   }, [reloadWorkspace]);
 
+  // 唤醒模式收起主窗口时 WKWebView 不触发 visibilitychange，SSE 静默死掉、恢复后
+  // 骨架屏卡住。壳在 show_main / restore 恢复主窗口时发 ambient://resume，这里接住
+  // 并对当前会话做一次完整自愈（重拉消息 + 重连流 + 撤骨架），比只靠前台自愈兜底可靠。
+  useEffect(() => {
+    const off = onAmbientResume(() => {
+      void resumeSession();
+    });
+    return () => off?.();
+  }, [resumeSession]);
+
+  // 唤醒窗与主窗口不共享 store；任务创建或结束时用壳事件补一次即时列表刷新。
+  useEffect(() => {
+    const off = onTasksRefresh(() => void refreshSessionsAll());
+    return () => off?.();
+  }, [refreshSessionsAll]);
+
   // 手机端审批实时推送由 store 内部的移动端 SSE 长连接统一处理：收到
   // permission.requested 即刷新待审批清单与等待状态，无需在页面层再挂监听。
   // FCM 注册仍在 connectRemote 内作为海外可用时的推送兜底，失败不影响 SSE。
@@ -72,21 +141,58 @@ export default function Home() {
   }, [lang]);
 
   useEffect(() => {
+    // 只有桌面原生壳会切到 Overlay 标题栏；浏览器和手机壳保留普通顶部安全区。
+    if (isDesktopNative()) document.documentElement.dataset.desktopNative = "1";
+    else delete document.documentElement.dataset.desktopNative;
     document.documentElement.dataset.theme = theme;
+    syncSystemBars(theme);
   }, [theme]);
 
-  if (needsToken)
-    return (
-      <>
-        {splash ? <Splash /> : null}
-        <TokenGate />
-      </>
-    );
+  // 桌面壁纸：A/B/C 三区独立配置，分别注入图片、色纱透明度和展示位置 CSS 变量。
+  useEffect(() => {
+    const root = document.documentElement;
+    const cleanup: string[] = [];
+    for (const zone of ["a", "b", "c"] as const) {
+      const cfg = wallpaper[zone];
+      const flag = `wallpaper${zone.toUpperCase()}` as "wallpaperA" | "wallpaperB" | "wallpaperC";
+      const imageVar = `--wallpaper-${zone}`;
+      const veilVar = `--wallpaper-${zone}-veil`;
+      const posVar = `--wallpaper-${zone}-position`;
+      if (cfg.image) {
+        root.style.setProperty(imageVar, `url("${cfg.image}")`);
+        root.dataset[flag] = "1";
+        cleanup.push(imageVar);
+      } else {
+        root.style.removeProperty(imageVar);
+        delete root.dataset[flag];
+      }
+      // 色纱不透明度 = 1 - 清晰度；清晰度 100 时色纱全透明（原图）。
+      root.style.setProperty(veilVar, String(1 - Math.max(0, Math.min(100, cfg.clarity)) / 100));
+      root.style.setProperty(posVar, `${cfg.position[0]}% ${cfg.position[1]}%`);
+      cleanup.push(veilVar, posVar);
+    }
+    return () => {
+      for (const key of cleanup) root.style.removeProperty(key);
+      delete root.dataset.wallpaperA;
+      delete root.dataset.wallpaperB;
+      delete root.dataset.wallpaperC;
+    };
+  }, [wallpaper]);
 
   // 手机端是否在看某条会话的对话（或新建任务的草稿输入框）：只有 tasks 页且有会话
-  // 打开、或在草稿态时，ChatPanel 才在移动布局里露出来；其余情况（待办首页、任务
-  // 列表）由移动组件占主区。
+  // 打开、或在草稿态时，ChatPanel 才在移动布局里露出来；其余情况（待办首页、
+  // 任务列表）由移动组件占主区。
   const mobileInSession = mobileTab === "tasks" && (!!currentID || drafting) && ready && authed;
+
+  // 静态壳在服务端的初值是未认证；boot 完成前只渲染开屏，避免水合或开屏提前结束时闪出连接配置。
+  if (ready && (needsToken || !authed)) {
+    return (
+      <div className="h-dvh overflow-hidden bg-canvas">
+        <TokenGate />
+        {splash ? <Splash /> : null}
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-canvas">
@@ -96,8 +202,9 @@ export default function Home() {
         {/* 桌面侧栏：窄屏隐藏，由底部导航承担会话入口 */}
         {ready ? (
           <div
+            data-wallpaper-zone="a"
             className={cn(
-              "hidden h-full w-[260px] shrink-0 border-r border-line bg-surface/60 md:relative md:block md:overflow-hidden md:transition-[width]",
+              "wallpapered hidden h-full w-[260px] shrink-0 border-r border-line bg-surface/60 md:relative md:block md:overflow-hidden md:transition-[width]",
               sidebarOpen && "md:block",
               !sidebarOpen && "md:invisible md:w-0 md:border-r-0",
             )}
@@ -106,8 +213,9 @@ export default function Home() {
           </div>
         ) : (
           <div
+            data-wallpaper-zone="a"
             className={cn(
-              "hidden h-full w-[260px] shrink-0 border-r border-line bg-surface/60 md:block md:overflow-hidden",
+              "wallpapered hidden h-full w-[260px] shrink-0 border-r border-line bg-surface/60 md:block md:overflow-hidden",
               !sidebarOpen && "md:w-0 md:border-r-0",
             )}
           >
@@ -166,6 +274,7 @@ export default function Home() {
       {/* 手机端底部导航：待办 / 任务。桌面隐藏。 */}
       <MobileNav />
 
+      <Ambient />
       <FormDialog />
       <ImageLightbox />
       <Toasts />

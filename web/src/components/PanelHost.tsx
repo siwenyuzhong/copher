@@ -21,7 +21,7 @@ import { FlowPanel } from "./panels/lazy";
 import type { Key } from "@/lib/i18n";
 import { useStore, type Panel } from "@/store/useStore";
 import { useFetch } from "@/lib/useFetch";
-import { isDesktop } from "@/lib/desktop";
+import { isDesktopNative } from "@/lib/desktop";
 
 const TITLES: Record<Exclude<Panel, null>, Key> = {
   models: "nav.models",
@@ -91,6 +91,7 @@ export function PanelHost() {
   const sid = useStore((s) => s.current?.id ?? null);
   const status = useStore((s) => s.current?.status);
   const flowAuto = useStore((s) => s.flowAuto);
+  const welcomePersistent = useStore((s) => s.welcomePersistent);
 
   // 桌面端：当前会话的任务清单从无到有（agent 刚规划出 todo）时，自动把右侧流水线
   // 面板弹出来，让"打包/传送/安检"的实时动效第一时间可见，不用用户先去点顶栏按钮。
@@ -105,8 +106,12 @@ export function PanelHost() {
     }
     const appeared = base.current.n === 0 && n > 0;
     base.current.n = n;
-    if (appeared && panel === null && isDesktop() && flowAuto) setPanel("flow");
+    if (appeared && panel === null && isDesktopNative() && flowAuto) setPanel("flow");
   }, [tasks, sid, panel, setPanel, flowAuto]);
+  // 欢迎页面常驻：关掉任意功能页后不再让 B 区独占整窗，而是把 C 区留在欢迎页。
+  useEffect(() => {
+    if (welcomePersistent && panel === null) setPanel("welcome");
+  }, [panel, setPanel, welcomePersistent]);
   // 三个目录页的标题带数量：models 走 store 缓存（随 boot 拉取，增删后同步），
   // skills/tools 仅在面板激活时各拉一次，未激活传 null 不发请求，避免多余流量。
   const skillsFetch = useFetch<{ skills: unknown[] }>(panel === "skills" ? "/api/skills" : null);
@@ -133,8 +138,9 @@ export function PanelHost() {
 
   return (
     <aside
+      data-wallpaper-zone="c"
       className={cn(
-        "anim-slide flex h-full min-h-0 shrink-0 flex-col bg-surface",
+        "wallpapered anim-slide flex h-full min-h-0 shrink-0 flex-col bg-surface",
         termExpanded ? "fixed inset-0 z-50 w-full" : "w-[440px] border-l border-line",
       )}
     >
@@ -171,7 +177,7 @@ export function PanelHost() {
             </>
           ) : null}
           <button
-            onClick={() => setPanel(null)}
+            onClick={() => setPanel(useStore.getState().welcomePersistent ? "welcome" : null)}
             className="rounded-lg p-1 text-faint transition-colors hover:bg-raised hover:text-fg"
             title={t("panel.close")}
           >

@@ -203,7 +203,7 @@ copher workflow      delete [-dir DIR] [-db FILE] <name|id>
 copher version
 ```
 
-`-mode` 取 `default | acceptEdits | bypassPermissions | plan`；`-plan` / `-yolo` 是
+`-mode` 取 `default | acceptEdits | bypassPermissions | fullAccess | plan`；`-plan` / `-yolo` 是
 `-mode plan` / `-mode bypassPermissions` 的简写，显式 `-mode` 优先。`-session` 续用时，
 旗标会覆盖会话里存的模式（没给旗标就沿用原来的）。
 
@@ -819,10 +819,11 @@ effect:"ask"}`。`acceptance` 的批准写在已有的 `approvals` 表里、按�
 | --- | --- | --- |
 | `default` | 所有写操作逐个询问：`edit`（含 `delete_file`/`move_file`/`multi_edit`）与写型 `shell` 命令（裸 `rm` 也算）都先弹审批；只读工具与只读 shell 命令（`ls`/`cat`/`grep`/`git status` 等白名单）保持安静，配置的 allow 规则或先前记下的 "always allow" 可豁免 | `ASK` |
 | `acceptEdits` | 工作区内的文件写入不再询问（工作区外仍走 `external_directory`；shell 仍要问） | `EDIT` |
-| `bypassPermissions` | 权限提示一律代答，包括破坏性 shell 命令（`rm -rf`、`sudo`）、写型 git 与往别的机器写——这一档的名字就是它的作用范围。**仍然生效的只有不是权限的那几类**：`policies` 里的硬 deny、plan 的计划批准、回合超限的"还要继续吗"、quest 的验收命令批准 | `YOLO` |
+| `bypassPermissions` | 普通权限提示一律代答，包括破坏性 shell 命令（`rm -rf`、`sudo`）、写型 git 与往别的机器写。**仍然生效的只有不是权限的那几类**：`policies` 里的硬 deny、plan 的计划批准、回合超限的"还要继续吗"、quest 的验收命令批准 | `YOLO` |
+| `fullAccess` | 最高权限档：普通权限、回合超限继续与 quest 验收命令全部自动放行，不再弹人工确认。`policies` 里的硬 deny、agent 工具白名单与 sandbox/OS 权限仍然生效 | `FULL` |
 | `plan` | 只读调研：`edit` 与 `shell` 进硬 deny 层，连先前存过的 "always allow" 也压得住 | `PLAN` |
 
-`⇧Tab` 按 `ASK → EDIT → YOLO → PLAN` 循环；`/plan [on|off]` 单独开关规划模式；
+`⇧Tab` 按 `ASK → EDIT → YOLO → FULL → PLAN` 循环；`/plan [on|off]` 单独开关规划模式；
 `/mode <name>` 直接指定（非法名字会被拒绝并保持原模式）。
 
 plan 模式不只是"关掉写工具"：进入时把会话切到只读的 `plan` agent，回合结束如果没有工具调用，
@@ -3118,9 +3119,9 @@ go test -tags evals -count=1 -run 'TestScenarios/(rate-limit-waits-and-retries)'
   `-terminals` 起服务时才注册，见「持久 shell、后台命令与伪终端」
 - CLI、Go 客户端、HTTP API，以及 `/metrics` 上的 Prometheus 指标：进程状态之外还记回合、工具调用、
   provider 尝试、token 与成本（计数发生在事情本身的那一处，见「运行时指标」）
-- **四种持久化权限模式**（`default` / `acceptEdits` / `bypassPermissions` / `plan`）存在
+- **五种持久化权限模式**（`default` / `acceptEdits` / `bypassPermissions` / `fullAccess` / `plan`）存在
   `core.Session.Mode` 上：TUI chip、`PATCH /api/sessions/{id}`、CLI `--mode/--plan/--yolo` 与重启后的
-  会话共用同一份真相；模式规则叠加在 agent 规则之后，`policies` 硬 deny 与破坏性 shell 永不被绕过
+  会话共用同一份真相；模式规则叠加在 agent 规则之后，`policies` 里的硬 deny 永不被绕过
 - **可审批的 plan 模式**：只读调研 → `plan.proposed` → 用户 `y/a/n`（或 HTTP `/permissions/{id}`）→
   同一回合继续执行并回到原 agent；`--non-interactive=deny` 让无客户端跑法不再卡审批超时
 - **`agents/*.md` 文件式 agent**（头部 `name/description/mode/model/tools/disableTools/permissions/

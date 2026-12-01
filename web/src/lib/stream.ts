@@ -59,12 +59,6 @@ export function reduceEvent(msgs: Message[], ev: CopherEvent): Message[] {
   }
 }
 
-export function reduceEvents(msgs: Message[], evs: CopherEvent[]): Message[] {
-  let out = msgs;
-  for (const ev of evs) out = reduceEvent(out, ev);
-  return out;
-}
-
 function upsertMessage(msgs: Message[], m: Message): Message[] {
   const i = msgs.findIndex((x) => x.id === m.id);
   if (i < 0) return [...msgs, m];

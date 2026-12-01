@@ -16,7 +16,7 @@ import (
 )
 
 // The desktop has always worn the same colour themes as the web UI — dark,
-// light, monokai and beige. /theme wears the same names here. A picked palette
+// light, monokai, beige and pink. /theme wears the same names here. A picked palette
 // lands on config.Theme, because that is the one source applyTheme reads, and
 // the name travels in a state file beside the database: rewriting a
 // hand-authored config.jsonc from the TUI would drop its comments, the same
@@ -24,7 +24,7 @@ import (
 
 // themeNames is the palette list in the order /theme shows it.
 func themeNames() []string {
-	return []string{"dark", "light", "monokai", "beige"}
+	return []string{"dark", "light", "monokai", "beige", "pink"}
 }
 
 // themePalette maps a theme name onto the six overrides applyTheme reads.
@@ -75,11 +75,19 @@ func themePalette(name string) (config.Theme, bool) {
 		// the welcome line and the footer model wear the paper's own warm-black
 		// terminal ink, not the info blue, which is reserved for links/info.
 		return config.Theme{
-			Info:   "#2F54A3",
-			OK:     "#2F7D4E",
-			Warn:   "#96690E",
-			Error:  "#BF3B30",
-			Muted:  "#5B5546",
+			Info:  "#2F54A3",
+			OK:    "#2F7D4E",
+			Warn:  "#96690E",
+			Error: "#BF3B30",
+			Muted: "#5B5546",
+		}, true
+	case "pink":
+		return config.Theme{
+			Info:  "#D64078",
+			OK:    "#2F8A63",
+			Warn:  "#A56A1A",
+			Error: "#C03551",
+			Muted: "#7A5568",
 		}, true
 	}
 	return config.Theme{}, false
@@ -92,7 +100,7 @@ func themePalette(name string) (config.Theme, bool) {
 // probe, which is how the plate has always been settled.
 func themeForcedPlate(name string) (dark bool, forced bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "light", "beige":
+	case "light", "beige", "pink":
 		return false, true
 	case "dark", "monokai":
 		return true, true
@@ -132,6 +140,8 @@ func themeTerminalColors(name string) (fg, bg, cursor string, ok bool) {
 		return "#F8F8F2", "#272822", "#F92672", true
 	case "beige":
 		return "#2A2620", "#E8E4D9", "#2F54A3", true
+	case "pink":
+		return "#3A202C", "#FDF2F7", "#D64078", true
 	}
 	return "", "", "", false
 }
@@ -203,7 +213,7 @@ func (m *fullModel) setTheme(name string) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	th, ok := themePalette(name)
 	if !ok {
-		m.push(errStyle.Render("unknown theme: " + name + " — dark, light, monokai or beige"))
+		m.push(errStyle.Render("unknown theme: " + name + " — dark, light, monokai, beige or pink"))
 		return
 	}
 	m.app.Cfg.Theme = th

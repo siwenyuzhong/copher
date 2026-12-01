@@ -23,7 +23,7 @@ import {
 import { useEffect, useState } from "react";
 import { cn } from "./ui";
 import { useGatewayUp } from "./freetokens";
-import { isDesktop } from "@/lib/desktop";
+import { isDesktopNative } from "@/lib/desktop";
 import type { Key } from "@/lib/i18n";
 import { useStore, type Panel } from "@/store/useStore";
 
@@ -45,8 +45,8 @@ const PANELS: { id: Panel; icon: IconType; label: Key; desktop?: boolean }[] = [
   // 执行流水线：只读的一层动画展示，画的是 todo 工具已经在推的那份任务清单。它不接管
   // 任何面板的默认位置 —— 用户点它才开，开了也不改变任务本身的跑法。
   // desktop: true 是用户要的那条界：这套动效只为桌面版的等待而做，CLI/TUI 里没有右侧
-  // 面板可开（那份界面自己有一套进度条），浏览器里也不给这颗按钮。isDesktop() 认的是
-  // __TAURI__，所以守卫只在壳里为真。
+  // 面板可开（那份界面自己有一套进度条），浏览器和手机壳里也不给这颗按钮。
+  // 用 isDesktopNative()：手机壳同样有 __TAURI__，但那是远程客户端，没有这套动效。
   { id: "flow", icon: Workflow, label: "flow.title", desktop: true },
 ];
 
@@ -61,10 +61,11 @@ export function TopBar() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const setSidebarOpen = useStore((s) => s.setSidebarOpen);
   const permissions = useStore((s) => s.permissions);
+  const welcomePersistent = useStore((s) => s.welcomePersistent);
 
   // 静态导出的首屏里 __TAURI__ 还不存在，所以只能在挂载后问一次，不能写在模块顶层。
   const [desktop, setDesktop] = useState(false);
-  useEffect(() => setDesktop(isDesktop()), []);
+  useEffect(() => setDesktop(isDesktopNative()), []);
   // M 按钮前那颗呼吸绿点只在桌面壳里有意义（手机与浏览器不跑 freetokens sidecar）。
   const gatewayUp = useGatewayUp(desktop);
 
@@ -72,7 +73,7 @@ export function TopBar() {
     // 这一条是文档流里的顶栏，不是浮在内容之上的浮层：背后只有纯色画布，模糊等于把
     // 纯色再糊一遍，看不出差别，却让 WebKit 为每帧去取背景快照。长会话切换时那一下
     // 卡顿与随之而来的「先模糊后清晰」就是它带来的，桌面端不需要它。
-    <header className="relative z-20 flex min-h-11 shrink-0 items-center gap-3 border-b border-line bg-surface px-3 pt-[env(safe-area-inset-top)]">
+    <header data-wallpaper-zone="a" data-tauri-drag-region className="wallpapered topbar-safe relative z-20 flex min-h-11 shrink-0 items-center gap-3 border-b border-line bg-surface px-3 pt-[env(safe-area-inset-top)]">
       {/* 会话栏收起只在桌面宽度有意义：窄屏下它本来就是浮层，由左下角那个按钮管着 */}
       <button
         onClick={() => setSidebarOpen(!sidebarOpen)}
@@ -100,10 +101,10 @@ export function TopBar() {
             手机上让位给底部导航，避免顶栏挤成一团。 */}
         <div className="hidden items-center gap-0.5 md:flex">
         <button
-          onClick={() => setPanel(null)}
+          onClick={() => setPanel(useStore.getState().welcomePersistent ? "welcome" : null)}
           className={cn(
             "rounded-lg p-1.5 transition-colors",
-            panel === null ? "bg-accent-soft text-accent" : "text-faint hover:bg-raised hover:text-fg",
+            (panel === null || (welcomePersistent && panel === "welcome")) ? "bg-accent-soft text-accent" : "text-faint hover:bg-raised hover:text-fg",
           )}
           title={t("nav.chat")}
         >
@@ -112,7 +113,7 @@ export function TopBar() {
         {PANELS.filter((p) => !p.desktop || desktop).map(({ id, icon: Icon, label }) => (
           <button
             key={id}
-            onClick={() => setPanel(panel === id ? null : id)}
+            onClick={() => setPanel(panel === id ? (welcomePersistent ? "welcome" : null) : id)}
             className={cn(
               "rounded-lg p-1.5 transition-colors",
               panel === id ? "bg-accent-soft text-accent" : "text-faint hover:bg-raised hover:text-fg",

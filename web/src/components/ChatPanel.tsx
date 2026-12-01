@@ -12,7 +12,7 @@ import { groupBlocks } from "@/lib/turns";
 import { compactionPct, fmtTokens } from "@/lib/format";
 import type { Key } from "@/lib/i18n";
 import { useStore, inflightList } from "@/store/useStore";
-import { isDesktop } from "@/lib/desktop";
+import { isDesktopNative } from "@/lib/desktop";
 import { liveTool } from "@/lib/stream";
 import type { TaskItem, ToolPartState } from "@/lib/types";
 
@@ -64,6 +64,9 @@ export function ChatPanel({ ready }: { ready: boolean }) {
     if (historyRef.current.start === 0 && historyRef.current.total <= HISTORY_BATCH && blocks.length > HISTORY_BATCH && pinnedRef.current) {
       historyRef.current.start = blocks.length - HISTORY_BATCH;
     }
+    // 服务端补回更早消息时不要前移窗口：那些块必须真的挂进 DOM，
+    // scrollHeight 才会变高，锚点 effect 才能把视口按在原来的消息上。
+    // 前移会把刚取回的块切掉，滚动高度不变，用户停在顶部再也收不到 scroll 事件。
     historyRef.current.total = blocks.length;
   }
   const visibleStart = historyRef.current.start;
@@ -103,11 +106,18 @@ export function ChatPanel({ ready }: { ready: boolean }) {
         useStore.getState().setScrollHold(false);
       }
       lastScrollTopRef.current = top;
-      if (top <= 48 && historyRef.current.start > 0 && !prependAnchorRef.current) {
-        const next = Math.max(0, historyRef.current.start - HISTORY_BATCH);
-        prependAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
-        historyRef.current.start = next;
-        setHistoryVersion((v) => v + 1);
+      if (top <= 48 && !prependAnchorRef.current) {
+        if (historyRef.current.start > 0) {
+          const next = Math.max(0, historyRef.current.start - HISTORY_BATCH);
+          prependAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
+          historyRef.current.start = next;
+          setHistoryVersion((v) => v + 1);
+        } else if (useStore.getState().historyAbove) {
+          // 本地窗口已经展开到头，更早的消息还在服务端 —— 首屏只拉了尾部一页。
+          // 拉回来的消息会拼到前面，ScrollEffect 的锚定逻辑接着把视口按住。
+          prependAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
+          void useStore.getState().loadEarlier();
+        }
       }
     };
     const onWheel = (event: WheelEvent) => {
@@ -160,7 +170,7 @@ export function ChatPanel({ ready }: { ready: boolean }) {
     // "还没有会话"，可在会话到之前谁也不知道是不是真的没有，画出来就是一句假话闪一下。
     if (!ready) return <div className="min-w-0 flex-1" />;
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+      <div data-wallpaper-zone="b" className="wallpapered flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
         <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-line bg-surface">
           <MessagesSquare size={24} className="text-accent" />
         </div>
@@ -182,7 +192,7 @@ export function ChatPanel({ ready }: { ready: boolean }) {
   }
 
   return (
-    <section className="flex min-w-0 flex-1 flex-col">
+    <section data-wallpaper-zone="b" className="wallpapered flex min-w-0 flex-1 flex-col">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line px-3.5">
         <span className="truncate text-[13px] font-medium">{current?.title || t("session.untitled")}</span>
         {/* 草稿还没落成会话，报一个"空闲"状态是假信息 */}
@@ -612,7 +622,7 @@ function TaskStrip({ tasks, running, sessionID }: { tasks: TaskItem[]; running: 
             {done}/{tasks.length}
           </span>
         </button>
-        {isDesktop() ? (
+        {isDesktopNative() ? (
           <button
             onClick={() => setPanel(panel === "flow" ? null : "flow")}
             title={t("flow.title")}

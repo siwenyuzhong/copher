@@ -265,3 +265,35 @@ func TestReconcileClosesStaleTasks(t *testing.T) {
 		t.Error("no task.updated event: a live client never learns the spinner can stop")
 	}
 }
+
+func TestPresentationGroupSurvivesPersistenceAndFork(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	meta, err := e.mgr.Create(ctx, session.CreateInput{
+		Title: "[wake] fixture", ProjectID: "prj_shared", GroupID: "ambient:wake",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := e.st.GetSession(ctx, meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.GroupID != "ambient:wake" || stored.ProjectID != "prj_shared" {
+		t.Fatalf("stored grouping/permission identity = %q/%q", stored.GroupID, stored.ProjectID)
+	}
+	reopened, err := restart(t, e).Get(ctx, meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Meta().GroupID; got != "ambient:wake" {
+		t.Fatalf("reopened group = %q", got)
+	}
+	forked, err := e.mgr.Fork(ctx, meta.ID, session.ForkInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forked.GroupID != "ambient:wake" || forked.ProjectID != "prj_shared" {
+		t.Fatalf("forked grouping/permission identity = %q/%q", forked.GroupID, forked.ProjectID)
+	}
+}

@@ -20,12 +20,13 @@ import { fmtExact, fmtTime, shortRef, truncate, baseName } from "@/lib/format";
 import { fetchAllTenants, showsAllTenants, useStore } from "@/store/useStore";
 import type { JobInfo } from "@/lib/types";
 
-const MODES = ["default", "acceptEdits", "plan", "bypassPermissions"] as const;
+const MODES = ["default", "acceptEdits", "plan", "bypassPermissions", "fullAccess"] as const;
 const MODE_KEYS = {
   default: "mode.default",
   acceptEdits: "mode.acceptEdits",
   plan: "mode.plan",
   bypassPermissions: "mode.bypassPermissions",
+  fullAccess: "mode.fullAccess",
 } as const;
 
 const CATCH_UP = ["", "collapse", "last", "all", "none"] as const;
@@ -458,11 +459,11 @@ export function JobsPanel() {
               value={form.mode}
               onChange={(e) => set("mode", e.target.value)}
               disabled={!!editing}
-              className={cn(selectCls, editing && "cursor-not-allowed opacity-50")}
+              className={cn(selectCls, form.mode === "fullAccess" && "text-err", editing && "cursor-not-allowed opacity-50")}
             >
-              <option value="">—</option>
+              <option value="" className="text-fg">—</option>
               {MODES.map((m) => (
-                <option key={m} value={m}>
+                <option key={m} value={m} className={m === "fullAccess" ? "text-err" : "text-fg"}>
                   {t(MODE_KEYS[m])}
                 </option>
               ))}

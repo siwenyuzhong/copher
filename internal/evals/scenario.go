@@ -39,7 +39,7 @@ type Cfg struct {
 	Context int    `json:"context"` // the model window the provider claims
 	Output  int    `json:"output"`
 	Agent   string `json:"agent"`
-	Mode    string `json:"mode"` // permission mode: default, acceptEdits, plan, bypassPermissions
+	Mode    string `json:"mode"` // permission mode: default, acceptEdits, plan, bypassPermissions, fullAccess
 	// Tools is a whitelist for the agent; empty keeps the default (everything).
 	Tools        []string      `json:"tools"`
 	DisableTools []string      `json:"disableTools"`

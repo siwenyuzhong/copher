@@ -1,7 +1,7 @@
 {
   "name": "copher-desktop",
   "private": true,
-  "version": "1.2.20",
+  "version": "1.4.10",
   "description": "Tauri desktop shell for copher: a window over copher serve",
   "type": "module",
   "scripts": {
@@ -13,6 +13,7 @@
     "build:mac": "npm run sidecar && tauri build --bundles app,dmg",
     "build:linux": "npm run sidecar && tauri build --bundles deb",
     "build:win": "npm run sidecar && tauri build --bundles nsis",
+    "prebuild:android": "node scripts/configure-android.mjs",
     "build:android": "tauri android build",
     "verify": "node scripts/verify-packaged.mjs",
     "verify:terminal": "node --experimental-strip-types scripts/verify-terminal.mjs",

@@ -43,10 +43,10 @@ func TestTaskPanelIsAStyledBox(t *testing.T) {
 	}
 
 	// The boundary has a fixed neutral ink under every theme: no named theme
-	// (where the header and open steps used to be plain black) and each of the
-	// three palettes. The edge colour is the one thing the panel must never lose.
+	// (where the header and open steps used to be plain black) and each named
+	// palette. The edge colour is the one thing the panel must never lose.
 	t.Cleanup(func() { m.app.Cfg.Theme = config.Theme{}; applyTheme(m.app) })
-	for _, name := range []string{"", "dark", "light", "monokai"} {
+	for _, name := range []string{"", "dark", "light", "monokai", "beige", "pink"} {
 		if name != "" {
 			m.setTheme(name)
 		}

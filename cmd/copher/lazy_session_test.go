@@ -82,6 +82,23 @@ func TestSessionIsCreatedByFirstPrompt(t *testing.T) {
 	if got := count(); got != before+1 {
 		t.Fatalf("the list holds %d rows, want exactly one more", got)
 	}
+
+	m.mode = core.ModeFull
+	if chip, _ := modeChip(m.mode, nextMode(m.mode)); !strings.Contains(chip, "FULL") {
+		t.Fatalf("fullAccess chip = %q", chip)
+	}
+	for _, tc := range []struct{ mode, next string }{
+		{core.ModeDefault, core.ModeAccept},
+		{core.ModeAccept, core.ModeBypass},
+		{core.ModeBypass, core.ModeFull},
+		{core.ModeFull, core.ModePlan},
+		{core.ModePlan, core.ModeDefault},
+	} {
+		if got := nextMode(tc.mode); got != tc.next {
+			t.Errorf("nextMode(%q) = %q, want %q", tc.mode, got, tc.next)
+		}
+	}
+
 	// /undo before anything exists stays a note, not a store error.
 	m.sid = ""
 	m.runCommand("/undo")

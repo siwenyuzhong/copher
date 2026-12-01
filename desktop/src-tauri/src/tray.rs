@@ -17,6 +17,7 @@ pub const CHOOSE_WORKSPACE: &str = "choose-workspace";
 pub const RECONNECT: &str = "reconnect";
 pub const AUTOSTART: &str = "autostart";
 pub const CLOSE_TO_TRAY: &str = "close-to-tray";
+pub const WAKE: &str = "wake";
 
 /// Managed so a toggle can hand the rebuilt menu back to the icon that is showing.
 pub struct Tray(pub TrayIcon);
@@ -56,7 +57,11 @@ pub fn build(app: &AppHandle) -> tauri::Result<Tray> {
             AUTOSTART => {
                 let autostart = app.autolaunch();
                 let enabled = autostart.is_enabled().unwrap_or(false);
-                let result = if enabled { autostart.disable() } else { autostart.enable() };
+                let result = if enabled {
+                    autostart.disable()
+                } else {
+                    autostart.enable()
+                };
                 if let Err(e) = result {
                     eprintln!("[copher-desktop] 开机自动启动设置失败: {e}");
                 }
@@ -67,6 +72,23 @@ pub fn build(app: &AppHandle) -> tauri::Result<Tray> {
                 current.close_to_tray = !current.close_to_tray;
                 if let Err(e) = settings::save(app, &current) {
                     eprintln!("[copher-desktop] 设置没能保存: {e}");
+                }
+                let _ = refresh(app);
+            }
+            WAKE => {
+                let mut current = settings::load(app);
+                current.wake = !current.wake;
+                let on = current.wake;
+                if let Err(e) = settings::save(app, &current) {
+                    eprintln!("[copher-desktop] 设置没能保存: {e}");
+                }
+                crate::ambient::update_hotkey(app, &current);
+                if on {
+                    if let Err(e) = crate::ambient::collapse(app) {
+                        eprintln!("[copher-desktop] 收起窗口失败: {e}");
+                    }
+                } else {
+                    crate::ambient::restore(app);
                 }
                 let _ = refresh(app);
             }
@@ -95,14 +117,16 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         app.autolaunch().is_enabled().unwrap_or(false),
         None::<&str>,
     )?;
+    let current = settings::load(app);
     let close_to_tray = CheckMenuItem::with_id(
         app,
         CLOSE_TO_TRAY,
         "关闭窗口时留在托盘",
         true,
-        settings::load(app).close_to_tray,
+        current.close_to_tray,
         None::<&str>,
     )?;
+    let wake = CheckMenuItem::with_id(app, WAKE, "唤醒模式", true, current.wake, None::<&str>)?;
     let quit = PredefinedMenuItem::quit(app, Some("退出 Copher"))?;
     MenuBuilder::new(app)
         .item(&show)
@@ -112,6 +136,8 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&autostart)
         .item(&close_to_tray)
+        .item(&PredefinedMenuItem::separator(app)?)
+        .item(&wake)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&quit)
         .build()
@@ -124,9 +150,8 @@ fn toggle_window(app: &AppHandle) {
     if window.is_visible().unwrap_or(false) {
         let _ = window.hide();
     } else {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        // 走 ambient::show_main：顺手作废一次还没执行的收起兜底，并让页面撤掉收起遮罩。
+        crate::ambient::show_main(app);
     }
 }
 

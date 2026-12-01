@@ -71,7 +71,7 @@ func BenchmarkSetModeCycling(b *testing.B) {
 	mgr, _, _ := newBenchEnv(b)
 	ctx := context.Background()
 	a := benchActor(b, mgr, core.ModeDefault)
-	modes := []string{core.ModeDefault, core.ModeAccept, core.ModeBypass, core.ModePlan}
+	modes := []string{core.ModeDefault, core.ModeAccept, core.ModeBypass, core.ModeFull, core.ModePlan}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

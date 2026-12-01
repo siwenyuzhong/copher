@@ -29,6 +29,7 @@ import { ProcessRows } from "./ProcessRows";
 import { liveRows } from "@/lib/process";
 import { useStore } from "@/store/useStore";
 import { splitTurn, stepsOf, turnDuration, turnText, isCancelError, type Turn, type TurnNode } from "@/lib/turns";
+import { shortError } from "@/lib/errtext";
 import type { Message, Part } from "@/lib/types";
 
 export function UserRow({ msg, enter = false }: { msg: Message; enter?: boolean }) {
@@ -488,7 +489,31 @@ function CompactionCard({ msg, fill }: { msg: Message; fill?: boolean }) {
 }
 
 function ErrorBox({ text }: { text: string }) {
-  return <div className="rounded-[10px] border border-err/40 bg-err-soft px-3 py-2 font-mono text-[11.5px] text-err">{text}</div>;
+  const lang = useStore((s) => s.lang);
+  const t = useStore((s) => s.t);
+  const { brief, detail } = shortError(text, lang);
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-[10px] border border-err/40 bg-err-soft px-3 py-2 text-[11.5px] leading-relaxed text-err">
+      <div>{brief}</div>
+      {detail ? (
+        <>
+          <button
+            onClick={() => setOpen((v) => !v)}
+            className="mt-1 flex items-center gap-1 text-[10.5px] text-err/70 transition-colors hover:text-err"
+          >
+            <ChevronRight size={11} className={cn("transition-transform", open && "rotate-90")} />
+            {open ? t("common.collapse") : t("error.detail")}
+          </button>
+          {open ? (
+            <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[10.5px] text-err/80">
+              {detail}
+            </pre>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
 }
 
 function textOf(msg: Message): string {

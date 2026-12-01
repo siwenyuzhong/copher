@@ -1,13 +1,14 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Copher",
-  "version": "1.2.20",
+  "version": "1.4.10",
   "identifier": "com.copher.desktop",
   "build": {
     "frontendDist": "../desktop-shell"
   },
   "app": {
     "withGlobalTauri": true,
+    "macOSPrivateApi": true,
     "windows": [],
     "security": {
       "csp": null
@@ -16,7 +17,7 @@
   "bundle": {
     "active": true,
     "targets": ["app", "dmg"],
-    "externalBin": ["binaries/copher", "binaries/freetokens"],
+    "externalBin": ["binaries/copher", "binaries/freetokens", "binaries/mobile-proxy"],
     "category": "DeveloperTool",
     "shortDescription": "Desktop UI for the copher coding agent",
     "longDescription": "Copher desktop app: sessions, models, skills and files of the local copher agent, in a native window.",

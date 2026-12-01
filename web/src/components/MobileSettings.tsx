@@ -1,11 +1,15 @@
 "use client";
 
+import { useState } from "react";
 import {
   ArrowLeft,
   ChevronRight,
   Cpu,
   FolderTree,
   GitBranch,
+  KeyRound,
+  Loader,
+  Network,
   Plug,
   ScrollText,
   Server,
@@ -25,9 +29,10 @@ import { RemotePanel } from "@/components/panels/RemotePanel";
 import { FlowPanel } from "@/components/panels/lazy";
 import { TerminalPanel } from "@/components/panels/TerminalPanel";
 import { VcsPanel } from "@/components/panels/VcsPanel";
-import { cn } from "@/components/ui";
+import { btn, btnPrimary, cn, inputCls, panelCls, Spin } from "@/components/ui";
+import { getToken } from "@/lib/api";
 import type { Key } from "@/lib/i18n";
-import { isDesktop } from "@/lib/desktop";
+import { isDesktopNative } from "@/lib/desktop";
 import { useStore, type Panel } from "@/store/useStore";
 
 // 手机端的「设置」页：把顶部栏原来那批面板入口收进底部 tab。入口与桌面顶栏共用
@@ -88,16 +93,19 @@ export function MobileSettings() {
   const t = useStore((s) => s.t);
   const panel = useStore((s) => s.panel);
   const setPanel = useStore((s) => s.setPanel);
-  const desktop = isDesktop();
+  const desktop = isDesktopNative();
+  const [connectionOpen, setConnectionOpen] = useState(false);
 
   const open = ENTRIES.find((e) => e.id === panel && (!e.desktop || desktop));
+
+  if (connectionOpen) return <ConnectionPanel onBack={() => setConnectionOpen(false)} />;
 
   if (open) {
     return (
       <div className="flex h-full min-h-0 flex-col md:hidden">
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
           <button
-            onClick={() => setPanel(null)}
+            onClick={() => setPanel(useStore.getState().welcomePersistent ? "welcome" : null)}
             className="rounded-lg p-1 text-faint transition-colors hover:bg-raised hover:text-fg"
             aria-label={t("mobile.settingsBack")}
             title={t("mobile.settingsBack")}
@@ -135,6 +143,127 @@ export function MobileSettings() {
             </span>
           </button>
         ))}
+        <button
+          onClick={() => setConnectionOpen(true)}
+          className="flex min-h-[72px] flex-col items-start justify-center gap-2 rounded-xl border border-line bg-surface px-3 py-2.5 text-left transition-colors active:bg-raised"
+        >
+          <Network size={18} className="text-accent" />
+          <span className="flex w-full items-center justify-between gap-1 text-[12.5px] font-medium text-fg">
+            {t("settings.connection")}
+            <ChevronRight size={13} className="text-faint" />
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ConnectionPanel({ onBack }: { onBack: () => void }) {
+  const t = useStore((s) => s.t);
+  const connectionBase = useStore((s) => s.connectionBase);
+  const connectRemote = useStore((s) => s.connectRemote);
+  const clearToken = useStore((s) => s.clearToken);
+  const bootError = useStore((s) => s.bootError);
+  const toast = useStore((s) => s.toast);
+  const [base, setBase] = useState(connectionBase);
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const tokenSaved = !!getToken();
+
+  async function connect() {
+    if (!base.trim() || !token.trim() || busy) return;
+    setBusy(true);
+    try {
+      await connectRemote(base.trim(), token.trim());
+      const state = useStore.getState();
+      if (state.authed && !state.needsToken && state.serverUp) {
+        toast(t("settings.connectionSaved"), "success");
+        onBack();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col md:hidden">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
+        <button
+          onClick={onBack}
+          className="rounded-lg p-1 text-faint transition-colors hover:bg-raised hover:text-fg"
+          aria-label={t("mobile.settingsBack")}
+          title={t("mobile.settingsBack")}
+        >
+          <ArrowLeft size={16} />
+        </button>
+        <span className="text-[13px] font-medium">{t("settings.connection")}</span>
+      </div>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+        <div className={cn(panelCls, "space-y-3 px-3 py-3")}>
+          <p className="text-[12px] leading-relaxed text-muted">{t("settings.connectionBody")}</p>
+          <div className="flex items-center gap-2 text-[11.5px] text-faint">
+            <Server size={12} />
+            <span className="min-w-0 flex-1 truncate font-mono">{connectionBase || "—"}</span>
+            <span className={tokenSaved ? "text-ok" : "text-err"}>
+              {tokenSaved ? t("settings.tokenSaved") : t("settings.tokenMissing")}
+            </span>
+          </div>
+          <div>
+            <label htmlFor="mobile-server-address" className="mb-1 block text-[11.5px] text-faint">
+              {t("settings.serverAddress")}
+            </label>
+            <input
+              id="mobile-server-address"
+              type="text"
+              value={base}
+              onChange={(e) => setBase(e.target.value)}
+              placeholder={t("auth.remotePlaceholder")}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              className={cn(inputCls, "h-9 font-mono")}
+            />
+          </div>
+          <div>
+            <label htmlFor="mobile-api-token" className="mb-1 block text-[11.5px] text-faint">
+              API Token
+            </label>
+            <input
+              id="mobile-api-token"
+              type="password"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && void connect()}
+              placeholder={t("auth.placeholder")}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              className={cn(inputCls, "h-9 font-mono")}
+            />
+          </div>
+          <button
+            onClick={() => void connect()}
+            disabled={!base.trim() || !token.trim() || busy}
+            className={cn(btnPrimary, "h-9 w-full justify-center disabled:opacity-40")}
+          >
+            {busy ? <Spin><Loader size={13} /></Spin> : <KeyRound size={13} />}
+            {busy ? t("auth.connecting") : t("settings.connect")}
+          </button>
+          {bootError ? (
+            <p className="text-[11.5px] leading-relaxed text-err">{t("auth.remoteError")} · {bootError}</p>
+          ) : null}
+          <p className="text-[10.5px] leading-relaxed text-faint">{t("settings.connectionHint")}</p>
+        </div>
+        <button
+          onClick={() => {
+            clearToken();
+            toast(t("auth.clear"), "info");
+          }}
+          disabled={busy}
+          className={cn(btn, "w-full justify-center border border-line text-err hover:bg-err-soft disabled:opacity-40")}
+        >
+          {t("auth.clear")}
+        </button>
       </div>
     </div>
   );

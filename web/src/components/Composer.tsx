@@ -1,16 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, CircleAlert, Cpu, Loader, Paperclip, Quote, Sparkles, Square, Timer, X, Zap } from "lucide-react";
+import { ChevronDown, ChevronUp, CircleAlert, Cpu, Loader, Minimize2, Paperclip, Quote, Sparkles, Square, Timer, X, Zap } from "lucide-react";
 import { cn, inputCls, Pill, Spin } from "./ui";
 import { UsageBar } from "./UsageBar";
 import { api } from "@/lib/api";
-import { chooseWorkspace, isDesktop } from "@/lib/desktop";
+import { chooseWorkspace, isDesktopNative } from "@/lib/desktop";
 import { gatewayModelSources } from "@/components/freetokens/api";
 import { useStore } from "@/store/useStore";
 import type { AttachmentDraft, SkillInfo } from "@/lib/types";
 
-const MODES = ["default", "acceptEdits", "plan", "bypassPermissions"] as const;
+const MODES = ["default", "acceptEdits", "plan", "bypassPermissions", "fullAccess"] as const;
 
 // A skill ID is what the server scans after an @: letters, digits, dot, dash and
 // underscore. Keeping the same set here means the popup closes exactly where the
@@ -66,7 +66,7 @@ export function Composer() {
   // workspace-changed，由 page.tsx 重新走一遍 boot() —— 地址不变、不重载，workdir 是
   // /api/config 带回的新的。浏览器里没这条路，所以不给入口。
   const [desktop, setDesktop] = useState(false);
-  useEffect(() => setDesktop(isDesktop()), []);
+  useEffect(() => setDesktop(isDesktopNative()), []);
   const changeWorkspace = () => {
     void chooseWorkspace().catch((e: unknown) =>
       toast(String((e as Error)?.message || e), "error"),
@@ -74,6 +74,9 @@ export function Composer() {
   };
 
   const [text, setText] = useState("");
+  // 输入区收起：收起时只留一条矮条（正文摘要 + 展开按钮），对话区因此多出几十像素。
+  // 手机上一屏本来就窄，这块空盒子占的比例比桌面上大得多。
+  const [collapsed, setCollapsed] = useState(false);
   const [attachments, setAttachments] = useState<AttachmentDraft[]>([]);
   // 悬浮预览：鼠标停在图片附件缩略图上时，在它上方弹一张大图。存的是图片 data URL，
   // 移出缩略图（或发送/清空附件）即消失。base64 已在草稿里，不必走 objectURL。
@@ -287,9 +290,12 @@ export function Composer() {
     if (!inbox.length) setPendingOpen(false);
   }, [inbox.length]);
 
-  // 挂上引用就把光标接进输入框：点「引用」的人下一步就是打字。
+  // 挂上引用就把光标接进输入框：点「引用」的人下一步就是打字。收起状态下去打字
+  // 而不展开输入区的话，用户看不到自己打的东西。
   useEffect(() => {
-    if (quote) areaRef.current?.focus();
+    if (!quote) return;
+    setCollapsed(false);
+    requestAnimationFrame(() => areaRef.current?.focus());
   }, [quote]);
 
   async function submit() {
@@ -356,10 +362,71 @@ export function Composer() {
 
   if (!current && !drafting) return null;
 
+  // 输入区收起时的高度：圆角 + 上下内边距 + 按钮 32px + 安全区，比展开时矮一截。
+  // 手机上原先那块输入框连附件行约占掉一屏的 1/4。
+  if (collapsed) {
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          className="relative z-20 -mt-2 mb-1 flex h-7 w-14 shrink-0 items-center justify-center self-center rounded-full border border-line bg-surface text-muted shadow-raise transition-colors hover:text-fg active:bg-raised md:hidden"
+          title={t("composer.hiddenHint")}
+          aria-label={t("composer.hiddenHint")}
+          aria-expanded={false}
+        >
+          <ChevronUp size={15} />
+        </button>
+        <div data-wallpaper-zone="a" className="wallpapered relative flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2">
+          <button
+            onClick={() => setCollapsed(false)}
+            aria-expanded={false}
+            title={t("composer.hiddenHint")}
+            className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-panel border border-line bg-canvas px-2.5 text-left text-[13px] text-faint transition-colors hover:border-line-strong"
+          >
+            <ChevronUp size={13} className="shrink-0" />
+            <span className="truncate">
+              {text.trim() ? text.trim().replace(/\s+/g, " ").slice(0, 60) : t("composer.hidden")}
+            </span>
+            {attachments.length ? (
+              <span className="shrink-0 rounded border border-line px-1 font-mono text-[10px] text-muted">
+                {attachments.length}
+              </span>
+            ) : null}
+          </button>
+          {running ? (
+            <button
+              onClick={() => interrupt()}
+              className="flex h-8 shrink-0 items-center rounded-lg border border-line bg-surface px-2 text-err transition-colors hover:bg-err-soft"
+              title={t("composer.interrupt")}
+              aria-label={t("composer.interrupt")}
+            >
+              <Square size={11} fill="currentColor" />
+            </button>
+          ) : null}
+        </div>
+      </>
+    );
+  }
+
+  // 输入框区在文档流里，背景是不透明的 surface：backdrop-blur 在这里既看不见效果，
+  // 又逼 WebKit 每帧取背景快照，长会话切换的卡顿与「先模糊后清晰」都有它一份。
   return (
-    // 输入框区在文档流里，背景是不透明的 surface：backdrop-blur 在这里既看不见效果，
-    // 又逼 WebKit 每帧取背景快照，长会话切换的卡顿与「先模糊后清晰」都有它一份。
-    <div className="relative border-t border-line bg-surface px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5">
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          setCollapsed(true);
+          areaRef.current?.blur();
+        }}
+        className="relative z-20 -mt-2 mb-1 flex h-7 w-14 shrink-0 items-center justify-center self-center rounded-full border border-line bg-surface text-muted shadow-raise transition-colors hover:text-fg active:bg-raised md:hidden"
+        title={t("composer.hide")}
+        aria-label={t("composer.hide")}
+        aria-expanded={true}
+      >
+        <ChevronDown size={15} />
+      </button>
+      <div data-wallpaper-zone="a" className="wallpapered relative border-t border-line bg-surface px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5">
       {attachments.length ? (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {attachments.map((a, i) => (
@@ -709,26 +776,38 @@ export function Composer() {
         </div>
 
         <div className="mt-1 flex items-end justify-between gap-2">
-          <span
-            role={desktop ? "button" : undefined}
-            onClick={desktop ? changeWorkspace : undefined}
-            title={foreign ? `${t("composer.foreignWorkspace")} · ${shownDir}` : desktop ? t("nav.changeWorkspace") : shownDir}
-            className={cn(
-              // 手机只操作电脑，不需要（也没有）在本机换工作目录：窄屏彻底隐藏这个
-              // "选择工作区"的位置，桌面宽度仍保留状态点与点击换目录入口。
-              "hidden shrink-0 max-w-[260px] items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px] md:flex",
-              !serverUp ? "border-err/40 text-err" : foreign ? "border-warn/40 text-warn" : "border-line text-faint",
-              desktop && "cursor-pointer transition-colors hover:border-line-strong hover:text-fg",
-            )}
-          >
+          <div className="flex min-w-0 items-center gap-1.5">
             <span
+              role={desktop ? "button" : undefined}
+              onClick={desktop ? changeWorkspace : undefined}
+              title={foreign ? `${t("composer.foreignWorkspace")} · ${shownDir}` : desktop ? t("nav.changeWorkspace") : shownDir}
               className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                !serverUp ? "bg-err" : foreign ? "bg-warn" : running ? "bg-accent animate-pulse" : "bg-ok",
+                // 手机只操作电脑，不需要（也没有）在本机换工作目录：窄屏彻底隐藏这个
+                // "选择工作区"的位置，桌面宽度仍保留状态点与点击换目录入口。
+                "hidden min-w-0 max-w-[260px] items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px] md:flex",
+                !serverUp ? "border-err/40 text-err" : foreign ? "border-warn/40 text-warn" : "border-line text-faint",
+                desktop && "cursor-pointer transition-colors hover:border-line-strong hover:text-fg",
               )}
-            />
-            <span className="min-w-0 truncate font-mono">{shownDir.split("/").filter(Boolean).slice(-2).join("/") || "/"}</span>
-          </span>
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full",
+                  !serverUp ? "bg-err" : foreign ? "bg-warn" : running ? "bg-accent animate-pulse" : "bg-ok",
+                )}
+              />
+              <span className="min-w-0 truncate font-mono">{shownDir.split("/").filter(Boolean).slice(-2).join("/") || "/"}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-raised hover:text-fg md:flex"
+              title={t("composer.hide")}
+              aria-label={t("composer.hide")}
+              aria-expanded={true}
+            >
+              <Minimize2 size={14} />
+            </button>
+          </div>
           {/* 等待/中断和发送归成一组贴右边：三个子元素摊在 justify-between 里会把
               等待/中断顶到整行中间，离发送按钮半个输入框远。工作区 chip 在手机端
               隐藏后这一组是行里唯一子元素，ml-auto 保证发送按钮仍贴最右。 */}
@@ -806,9 +885,10 @@ export function Composer() {
           onChange={(m) => patch({ mode: m })}
           title={t("composer.mode")}
           className="min-w-0 flex-1 md:w-[104px] md:flex-none lg:w-[124px] xl:w-[136px]"
+          valueClassName={modeVal === "fullAccess" ? "text-err" : undefined}
         >
           {MODES.map((m) => (
-            <option key={m} value={m}>
+            <option key={m} value={m} className={m === "fullAccess" ? "text-err" : "text-fg"}>
               {t(`mode.${m}` as never)}
             </option>
           ))}
@@ -816,7 +896,8 @@ export function Composer() {
 
         <UsageBar inline />
       </div>
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -831,6 +912,7 @@ function SelectChip({
   title,
   onOpen,
   className,
+  valueClassName,
   children,
 }: {
   icon: React.ReactNode;
@@ -839,6 +921,7 @@ function SelectChip({
   title: string;
   onOpen?: () => void;
   className?: string;
+  valueClassName?: string;
   children: React.ReactNode;
 }) {
   return (
@@ -849,7 +932,7 @@ function SelectChip({
         onChange={(e) => onChange(e.target.value)}
         onFocus={onOpen}
         title={title}
-        className="h-full w-full appearance-none truncate rounded-md border border-line bg-surface pl-[22px] pr-5 text-[11.5px] text-fg outline-none transition-colors hover:border-line-strong focus:border-accent"
+        className={cn("h-full w-full appearance-none truncate rounded-md border border-line bg-surface pl-[22px] pr-5 text-[11.5px] outline-none transition-colors hover:border-line-strong focus:border-accent", valueClassName || "text-fg")}
       >
         {children}
       </select>

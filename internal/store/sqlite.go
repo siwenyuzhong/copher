@@ -657,6 +657,23 @@ func (s *SQLite) AppendEvent(ctx context.Context, sessionID string, ev core.Even
 	}
 	defer tx.Rollback()
 
+	// An event belongs to a session that exists. Without this check every projection
+	// below could conjure one back: deleting a conversation whose turn is still
+	// winding down leaves that turn writing session.updated as it goes, and the
+	// upsert put the row — and the conversation in every list — straight back. The
+	// turn's own tail then lands nowhere, which is what a deleted session means.
+	// ErrNotFound is the answer the actor already expects here.
+	if ev.Type != core.EvSessionCreated {
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE id=?`, sessionID).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO events(session_id, seq, type, created_at, data) VALUES(?,?,?,?,?)`,
 		sessionID, ev.Seq, ev.Type, ev.Time.UnixNano(), data); err != nil {

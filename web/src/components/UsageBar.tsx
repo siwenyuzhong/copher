@@ -59,9 +59,12 @@ export function UsageBar({ inline = false }: { inline?: boolean }) {
           onClick={() => compact()}
           className={cn("flex items-center gap-1 rounded-md text-faint transition-colors hover:bg-raised hover:text-fg", inline ? "px-0.5 py-0 text-[10px] lg:px-1 lg:text-[10.5px]" : "px-1.5 py-0.5 text-[11px]")}
           title={t("usage.compacting")}
+          aria-label={t("usage.context")}
         >
           <Minimize2 size={10} />
-          <span className={cn(inline && "hidden lg:inline")}>{t("usage.context")}</span>
+          {/* 移动端底部那条本就只在 md 以下出现，文字一挤出就换行；这里只留图标，
+              宽屏的 inline 版照旧在 lg 以上带文字。 */}
+          {inline ? <span className="hidden lg:inline">{t("usage.context")}</span> : null}
         </button>
       )}
     </>

@@ -13,6 +13,13 @@ const (
 	StatusError   = "error"
 )
 
+// Durable outcomes distinguish a stopped turn from a completed one after restart.
+const (
+	TurnOutcomeCompleted = "completed"
+	TurnOutcomeFailed    = "failed"
+	TurnOutcomeCancelled = "cancelled"
+)
+
 // Message roles.
 const (
 	RoleUser       = "user"
@@ -55,10 +62,11 @@ const (
 	ModeAccept  = "acceptEdits"
 	ModePlan    = "plan"
 	ModeBypass  = "bypassPermissions"
+	ModeFull    = "fullAccess"
 )
 
-// Modes lists every valid mode, in the order Shift+Tab cycles them.
-var Modes = []string{ModeDefault, ModeAccept, ModePlan, ModeBypass}
+// Modes lists every valid mode.
+var Modes = []string{ModeDefault, ModeAccept, ModePlan, ModeBypass, ModeFull}
 
 // ClipBytes cuts a string to n bytes without splitting a character. Every summary,
 // title and trail line in this program is measured in bytes and every one of them is
@@ -279,7 +287,9 @@ type Usage struct {
 type Session struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectID"`
-	Location  string `json:"location"`
+	// GroupID changes history grouping without changing the ProjectID permission tenant.
+	GroupID  string `json:"groupID,omitempty"`
+	Location string `json:"location"`
 	// SandboxRoot is the widest directory this session's tools may touch without
 	// leaving the workspace: it bounds both the shell sandbox and the
 	// external_directory permission. Empty means the project root, which is what every
@@ -308,12 +318,14 @@ type Session struct {
 	// that was never the one that started it, with no schema change. It also means
 	// the quest's task ledger needs no new scope: the todo list is keyed by session,
 	// and a quest keeps one session for the whole project.
-	Quest     *QuestState `json:"quest,omitempty"`
-	Status    string      `json:"status"`
-	Revision  int64       `json:"revision"`
-	Usage     Usage       `json:"usage"`
-	CreatedAt time.Time   `json:"createdAt"`
-	UpdatedAt time.Time   `json:"updatedAt"`
+	Quest  *QuestState `json:"quest,omitempty"`
+	Status string      `json:"status"`
+	// LastTurnOutcome lets restart reconciliation tell cancellation from completion.
+	LastTurnOutcome string    `json:"lastTurnOutcome,omitempty"`
+	Revision        int64     `json:"revision"`
+	Usage           Usage     `json:"usage"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 // QuestState is what the outer loop remembers about its own progress. Every field

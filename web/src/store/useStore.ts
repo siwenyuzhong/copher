@@ -4,6 +4,7 @@ import { reduceEvent } from "@/lib/stream";
 import { detectLang, translate, LANG_KEY, type Key } from "@/lib/i18n";
 import { autoPreviewable } from "@/lib/filekind";
 import { fmtDur } from "@/lib/format";
+import { shortError } from "@/lib/errtext";
 import { notify, getFcmToken, isDesktop } from "@/lib/desktop";
 import { fetchRemoteHosts, type RemoteHostsPayload } from "@/lib/remote";
 import type {
@@ -22,13 +23,14 @@ import type {
 
 export type Panel = null | "models" | "skills" | "tools" | "mcp" | "jobs" | "audit" | "files" | "vcs" | "terminal" | "remote" | "freetokens" | "settings" | "chain" | "preview" | "welcome" | "tree" | "flow";
 
-// 四套主题：深浅两色是界面自己长出来的，Monokai 是从编辑器里带来的那一套（底色 #272822、
-// 粉关键字黄字符串紫数字），米色是 #e8e4d9 那张暖亚麻纸配蓝黑墨水。类型写成联合而不是
-// string，是为了让读存储的那一处（asTheme）和首屏那段 boot 脚本白名单保持同一份真相：
-// 脚本只认这四个值，认不得的一律回落浅色。
-export type Theme = "dark" | "light" | "monokai" | "beige";
+// 五套主题：深浅两色是界面自己长出来的，Monokai 是从编辑器里带来的那一套（底色 #272822、
+// 粉关键字黄字符串紫数字），米色是 #e8e4d9 那张暖亚麻纸配蓝黑墨水，粉色是 #fdf2f7 樱花纸
+// 配玫瑰粉。类型写成联合而不是 string，是为了让读存储的那一处（asTheme）和首屏那段 boot
+// 脚本白名单保持同一份真相：脚本只认这几个值，认不得的一律回落浅色。
+export type Theme = "dark" | "light" | "monokai" | "beige" | "pink";
 
-const asTheme = (v: unknown): Theme => (v === "dark" || v === "monokai" || v === "beige" ? v : "light");
+const asTheme = (v: unknown): Theme =>
+  v === "dark" || v === "monokai" || v === "beige" || v === "pink" ? v : "light";
 
 // 右侧那一列的两格：这一轮的结论，与走到它中间经过的思考与工具调用。
 export type ChainTab = "answer" | "process" | "system";
@@ -143,6 +145,9 @@ interface AppState {
   drafting: boolean;
   draft: { agent: string; model: string; mode: string; location: string };
   messages: Message[];
+  // 首屏只拉会话尾部的消息窗口。historyAbove 记着服务端还有没有更早的，
+  // 加载更早时把拿到的消息拼到 messages 前面 —— 2000 条的会话不再一次搬运 12 MB。
+  historyAbove: boolean;
   tasks: TaskItem[];
   permissions: PermissionRequest[];
   forms: FormRequest[];
@@ -163,6 +168,12 @@ interface AppState {
   // 3D 流水线是否随任务清单的出现自动弹出。关掉只是不弹这一列，动画本身还在：
   // 顶栏和任务条上的「执行流水线」按钮随时能手动打开。
   flowAuto: boolean;
+  // 桌面壁纸：A=左侧任务历史，B=中间对话框，C=右侧功能区，三区各自独立。
+  // image 是本地图片 data URL；clarity 0=完全被主题色盖住、100=原图；
+  // position 是 background-position 的百分比，用来拖动选择展示图片的哪一部分。
+  wallpaper: Record<"a" | "b" | "c", { image: string | null; clarity: number; position: [number, number] }>;
+  // 关闭 C 区功能页后显示欢迎页，而不是让 B 区占满整个中间和右侧。
+  welcomePersistent: boolean;
   // 字体覆盖：空串=跟随内置栈。UI 字体喂 --font-sans-stack（菜单/标题/正文/输入框），
   // 代码字体喂 --font-mono-stack（代码块/文件预览/工具输出/终端）。
   fontUI: string;
@@ -230,6 +241,14 @@ interface AppState {
   refreshAwaiting: () => Promise<void>;
   refreshModels: () => Promise<void>;
   openSession: (id: string) => Promise<void>;
+  // 主窗口收进后台（唤醒模式）时把长连接与心跳停掉，恢复时由 resumeSession 重连。
+  suspendSession: () => void;
+  // 不切会话地自愈当前会话：重拉消息/元数据并重连 SSE，清掉可能卡住的骨架屏。
+  // 唤醒模式收起主窗口时 WKWebView 不触发 visibilitychange，SSE 静默死掉后
+  // 恢复窗口需要壳显式发 ambient://resume 来走这里，而不是等前台自愈兜底。
+  resumeSession: () => Promise<void>;
+  // 把服务端更早的消息拼到当前列表前面。滚到顶时调，加载中/已到顶时直接返回。
+  loadEarlier: () => Promise<void>;
   beginDraft: (location?: string) => void;
   patchDraft: (p: Partial<{ agent: string; model: string; mode: string }>) => void;
   patchSession: (id: string, body: Record<string, unknown>) => Promise<void>;
@@ -282,6 +301,8 @@ interface AppState {
   setSound: (v: boolean) => void;
   setSplashEnabled: (v: boolean) => void;
   setFlowAuto: (v: boolean) => void;
+  setWallpaper: (zone: "a" | "b" | "c", patch: Partial<{ image: string | null; clarity: number; position: [number, number] }>) => void;
+  setWelcomePersistent: (v: boolean) => void;
   setFontUI: (v: string) => void;
   setFontCode: (v: string) => void;
   setSidebarOpen: (open: boolean) => void;
@@ -296,6 +317,20 @@ let rafId = 0;
 let batchTimer = 0;
 let esRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let subscribedID: string | null = null;
+
+// 这次运行里已经被删掉的会话。删除之后仍可能有在途事件晚到（DELETE 走 HTTP，
+// 事件走 SSE，两条路没有共同的顺序），而事件里带的是删除前那一份 session。
+// 让它落到列表上，就正好把刚删掉的那条又放了回来。上限只是别让它一直涨。
+const deletedSessions = new Set<string>();
+function markDeleted(id: string) {
+  deletedSessions.add(id);
+  if (deletedSessions.size > 500) {
+    for (const oldest of deletedSessions) {
+      deletedSessions.delete(oldest);
+      break;
+    }
+  }
+}
 
 // ---- 移动端跨会话 SSE（模块级：长连接不属于 React 生命周期）----
 // 手机连上远程 copher serve 后，保持一条到 /api/mobile/events 的长连接。
@@ -359,6 +394,66 @@ const busyPollEvery = 4000;
 // 所以它常年开着也不贵；6s 是"定时任务刚触发"到"侧栏那个点开始闪"的延迟上限。
 const idlePollEvery = 6000;
 
+// 首屏拉多少条消息。一个会话平均十来个 block/条消息，80 条已经能铺满几屏，
+// 而两千条的会话是十几兆 —— 首屏只背尾部这一窗，剩下的滚到顶再要。
+const FIRST_PAGE = 80;
+// 手机端首屏多要一截。窄屏一屏放得下好几个 block，80 条消息往往一屏刚填满就到底，
+// 而再往下滚就是一条外网 RTT 的空白；服务端已经压了 gzip，多要这几百毫秒的字节
+// 比多等一次往返便宜。
+const FIRST_PAGE_TOUCH = 200;
+// 首屏页大小。手机经代理走外网，多翻一次页就是多等一个 RTT，所以只按触屏/窄屏
+// 区分：桌面窗口拉得再窄也仍按 80 条，不为了手机把桌面拖慢。
+function firstPageSize(): number {
+  const touch =
+    typeof window !== "undefined" &&
+    !!(window.matchMedia?.("(pointer: coarse)")?.matches || window.matchMedia?.("(max-width: 767px)")?.matches);
+  return touch ? FIRST_PAGE_TOUCH : FIRST_PAGE;
+}
+// 向上取更早消息时一次要多少条。翻历史的节奏和首屏不同，可以大一些。
+const EARLIER_PAGE = 200;
+// loadEarlier 的重入锁：滚轮抖一下会连着触发几次，只该有一次请求在飞。
+let loadingEarlier = false;
+
+// 切会话是一个人能直接感知的等待，所以整条链路要能被作废：点了另一条，上一条还
+// 在路上的消息请求就没有意义了（回来也会被 currentID 守卫丢掉），留着它只会占住
+// 同源那几条连接，让真正要看的那条排在它后面。signal 一 abort，fetch 立刻结束。
+let loadCtl: AbortController | null = null;
+function beginLoad(): AbortSignal {
+  loadCtl?.abort();
+  loadCtl = new AbortController();
+  return loadCtl.signal;
+}
+
+// 主窗口收进后台（唤醒模式）时挂起：隐藏的 webview 里再跑 SSE 重连和心跳只是空转，
+// 而且连接被系统悄悄掐断后页面收不到任何信号。恢复时由 resumeSession 统一重拉重连。
+let suspended = false;
+
+// 一次 setTimeout(0) 实际被调度了多久。它在主线程被占满、或系统把整个进程降频
+// （App Nap / 后台节流）时会从 1ms 涨到几百甚至上千毫秒 —— 这是"页面没坏但就是慢"
+// 最直接的指纹，所以跟着慢切换一起报上去。
+function timerDrift(): Promise<number> {
+  return new Promise((resolve) => {
+    const t = performance.now();
+    setTimeout(() => resolve(performance.now() - t), 0);
+  });
+}
+
+// 切会话慢到人能察觉时，把四段耗时交给服务端日志（/api/client-log）。以后用户说"慢"，
+// 日志里就能直接看出是请求没发出去、还是发出去等回包、还是数据到了画不出来。
+// 正常切换（<400ms）一声不响，不产生任何额外请求。
+function reportSlowSwitch(fields: Record<string, number | string | boolean>) {
+  if (Number(fields.total ?? 0) < 400) return;
+  void api("/api/client-log", {
+    method: "POST",
+    body: {
+      event: "session.switch.slow",
+      ...fields,
+      ua: typeof navigator !== "undefined" ? navigator.userAgent : "",
+    },
+    timeout: 5000,
+  }).catch(() => {});
+}
+
 function isBusy(s: Session): boolean {
   return s.status === "running" || s.status === "waiting";
 }
@@ -399,6 +494,36 @@ const SOUND_KEY = "copher_sound";
 const SPLASH_KEY = "copher_splash";
 const SIDEBAR_KEY = "copher_sidebar";
 const FLOW_AUTO_KEY = "copher_flow_auto";
+const WALLPAPER_KEY = "copher_wallpaper_v2";
+const WELCOME_PERSISTENT_KEY = "copher_welcome_persistent";
+
+type WallpaperZone = "a" | "b" | "c";
+type WallpaperConfig = { image: string | null; clarity: number; position: [number, number] };
+const DEFAULT_WALLPAPER: Record<WallpaperZone, WallpaperConfig> = {
+  a: { image: null, clarity: 35, position: [50, 50] },
+  b: { image: null, clarity: 35, position: [50, 50] },
+  c: { image: null, clarity: 35, position: [50, 50] },
+};
+
+function readWallpaper(): Record<WallpaperZone, WallpaperConfig> {
+  const raw = readJSON<unknown>(WALLPAPER_KEY, null);
+  if (!raw || typeof raw !== "object") return DEFAULT_WALLPAPER;
+  const zones = raw as Partial<Record<WallpaperZone, Partial<WallpaperConfig>>>;
+  const result = { ...DEFAULT_WALLPAPER };
+  for (const zone of ["a", "b", "c"] as const) {
+    const v = zones[zone];
+    if (!v) continue;
+    const pos = Array.isArray(v.position) && v.position.length === 2
+      ? [Number(v.position[0]) || 50, Number(v.position[1]) || 50] as [number, number]
+      : [50, 50] as [number, number];
+    result[zone] = {
+      image: typeof v.image === "string" ? v.image : null,
+      clarity: typeof v.clarity === "number" ? Math.max(0, Math.min(100, Math.round(v.clarity))) : 35,
+      position: pos,
+    };
+  }
+  return result;
+}
 const FONT_UI_KEY = "copher_font_ui";
 const FONT_CODE_KEY = "copher_font_code";
 // 解析好的整段栈另存一份：首屏绘制前的 boot 脚本没有本文件的函数可用，
@@ -666,12 +791,17 @@ export const useStore = create<AppState>((set, get) => {
         case "session.updated": {
           const s = d as Session;
           if (!s || !s.id) break;
+          // A deleted conversation is gone for good. Its turn may still be winding
+          // down and re-announcing itself in the next instant, and the row it would
+          // bring back is not one the person asked to keep.
+          if (deletedSessions.has(s.id)) break;
           sessions = mergeSession(sessions, s);
           if (s.id === st.currentID) current = s;
           break;
         }
         case "session.deleted": {
           const id = d.sessionID || d.id;
+          if (id) markDeleted(id);
           sessions = sessions.filter((s) => s.id !== id);
           if (id === st.currentID) {
             patch.currentID = null;
@@ -790,10 +920,10 @@ export const useStore = create<AppState>((set, get) => {
           break;
         }
         case "turn.failed": {
-          // 裸的 context canceled 是"有人按了停止"的老说法：翻成人话，别当失败吓人。
+          // 原始错误常是三层嵌套 JSON，直接弹出来就是一大串。翻成人话短提示，
+          // 详情留在消息气泡里可展开，这里只负责让人一眼看懂发生了什么。
           const raw = String(d.error || "");
-          const failed = raw.replace(/^\s*context canceled\s*$/, get().t("turn.cancelled"));
-          notices.push({ level: "warn", text: failed || "turn failed" });
+          notices.push({ level: "warn", text: shortError(raw, get().lang).brief || "turn failed" });
           break;
         }
         case "session.idle": {
@@ -866,12 +996,50 @@ export const useStore = create<AppState>((set, get) => {
     });
   }
 
+  // 桌面壳把主窗口收进后台（唤醒模式的灵感球）再放出来时，WKWebView 经历一次挂起/
+  // 恢复：会话 SSE 可能已经死在网络进程里而页面侧收不到 error 事件，此后事件增量
+  // 全部丢失，切会话的首屏请求也可能因为恢复瞬间的重连风暴挤进同主机连接队列 ——
+  // 表现就是切换卡、骨架屏一直不落内容。回到前台超过一秒才做一次恢复：强制重连
+  // 当前会话的流并重拉首屏，代价是几条小请求，换来卡死状态的自愈。
+  let hiddenAt = 0;
+  let resumeInProgress = false;
+  let resumePromise: Promise<void> | null = null;
+  let lastResumeAt = 0;
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        hiddenAt = Date.now();
+        return;
+      }
+      if (!hiddenAt || Date.now() - hiddenAt < 1000 || resumeInProgress) return;
+      const { currentID, authed } = get();
+      if (!authed || !currentID) return;
+      resumeInProgress = true;
+      applyBatch();
+      void get().resumeSession().finally(() => {
+        resumeInProgress = false;
+      });
+    });
+    // 从系统休眠 / 应用切换回来时 pageshow 也会触发，同一套恢复兜底。
+    window.addEventListener("pageshow", () => {
+      if (hiddenAt && Date.now() - hiddenAt >= 1000 && !resumeInProgress) {
+        const { currentID, authed } = get();
+        if (!authed || !currentID) return;
+        resumeInProgress = true;
+        void get().resumeSession().finally(() => {
+          resumeInProgress = false;
+        });
+      }
+    });
+  }
+
   // 会话状态只有一个来源是服务端：一个在我们离开期间结束的回合，它的 session.updated
   // 发进了已经关掉的那条流，列表里那份 status 就永远停在 running。开一个会话时先问一次
   // 真实状态，别拿列表里的旧值当现状。
-  async function refreshMeta(id: string): Promise<void> {
+  async function refreshMeta(id: string, signal?: AbortSignal): Promise<void> {
     try {
-      const meta = await api<Session>(`/api/sessions/${id}`);
+      const meta = await api<Session>(`/api/sessions/${id}`, { signal });
+      if (get().currentID !== id || signal?.aborted) return;
       set({ current: meta, sessions: mergeSession(get().sessions, meta) });
     } catch {
       // 留着列表里那份，至少标题和时间是对的
@@ -887,40 +1055,51 @@ export const useStore = create<AppState>((set, get) => {
     }
   }
 
-  // resync 分两阶段：第一阶段是进详情页立刻要画的东西（消息、待审批、表单、事件游标），
-  // 4 个请求并行；第二阶段（inbox/任务清单/后台任务）晚到无所谓，不挡着首屏。
-  // 过去 7 个挤在一个 Promise.all 里，最慢的那个决定"查看详情"要转多久。
-  async function resync(id: string | null) {
+  // resync 分两阶段：先取事件游标，再取消息快照；权限与表单和游标并行。
+  // 游标必须先在服务端落定，否则首条消息可能落在消息快照之后、游标之前，SSE 从游标
+  // 续读时恰好跳过它，唤醒任务就会停在空白首屏。第二阶段不挡首屏。
+  //
+  // 消息只拉尾部一个窗口：两千条的会话是十几兆，而首屏只画最后几十个 block，
+  // 把整份历史搬过来是纯等。更早的部分由 loadEarlier 在滚到顶时补。
+  async function resync(id: string | null, signal?: AbortSignal) {
     if (!id) return;
     try {
-      const [msgs, perms, formsRes, eventsRes] = await Promise.all([
-        api<{ messages: Message[] }>(`/api/sessions/${id}/messages`),
-        api<{ permissions: PermissionRequest[] }>(`/api/sessions/${id}/permissions`),
-        api<{ forms: FormRequest[] }>(`/api/sessions/${id}/forms`),
-        // 事件窗只要 lastSeq：SSE 从这里续读，一条增量都不会漏。
-        api<{ events: CopherEvent[]; lastSeq: number }>(`/api/sessions/${id}/events?after=0&limit=1`).catch(() => ({ events: [], lastSeq: 0 })),
+      const eventsPromise = api<{ events: CopherEvent[]; lastSeq: number }>(
+        `/api/sessions/${id}/events?after=0&limit=1`,
+        { signal },
+      ).catch(() => ({ events: [], lastSeq: 0 }));
+      const permsPromise = api<{ permissions: PermissionRequest[] }>(`/api/sessions/${id}/permissions`, { signal });
+      const formsPromise = api<{ forms: FormRequest[] }>(`/api/sessions/${id}/forms`, { signal });
+      const eventsRes = await eventsPromise;
+      const [msgs, perms, formsRes] = await Promise.all([
+        api<{ messages: Message[]; hasMore?: boolean }>(`/api/sessions/${id}/messages?limit=${firstPageSize()}`, { signal }),
+        permsPromise,
+        formsPromise,
       ]);
+      // 落地时还必须仍是这一条会话；切走之后回来的结果不能覆盖新选中的内容。
+      if (get().currentID !== id || signal?.aborted) return;
       set({
         messages: msgs.messages || [],
+        historyAbove: !!msgs.hasMore,
         permissions: perms.permissions || [],
         forms: formsRes.forms || [],
-        lastSeq: eventsRes.lastSeq || get().lastSeq,
+        lastSeq: eventsRes.lastSeq || 0,
       });
     } catch (e: any) {
-      if (e?.status !== 401) get().toast(String(e?.message || e), "error");
+      if (e?.status !== 401 && !signal?.aborted) get().toast(String(e?.message || e), "error");
     }
     // 第二阶段完全后台：这几列晚几百毫秒出现没人察觉，但能省下详情页的等待。
     void (async () => {
       const [inboxRes, tasksRes, backgroundRes] = await Promise.all([
-        api<{ prompts: any[] }>(`/api/sessions/${id}/inbox`).catch(() => ({ prompts: [] })),
+        api<{ prompts: any[] }>(`/api/sessions/${id}/inbox`, { signal }).catch(() => ({ prompts: [] })),
         // 任务清单读存储里的当前状态（和 CLI 同一个来源）。之前这里回放
         // events?after=0&limit=1000 的 task.updated：事件按 seq 升序取，长会话里
         // 只有最早一千条，后面的计划更新全落在窗口外——桌面画的是旧计划的残影，
         // CLI 画的却是完成的新计划，同一个会话两边对不上。
-        api<{ tasks: TaskItem[] }>(`/api/sessions/${id}/tasks`).catch(() => ({ tasks: [] as TaskItem[] })),
-        api<{ tasks: BackgroundTask[] }>(`/api/sessions/${id}/background`).catch(() => ({ tasks: [] as BackgroundTask[] })),
+        api<{ tasks: TaskItem[] }>(`/api/sessions/${id}/tasks`, { signal }).catch(() => ({ tasks: [] as TaskItem[] })),
+        api<{ tasks: BackgroundTask[] }>(`/api/sessions/${id}/background`, { signal }).catch(() => ({ tasks: [] as BackgroundTask[] })),
       ]);
-      if (get().currentID !== id) return;
+      if (get().currentID !== id || signal?.aborted) return;
       set({
         inbox: (inboxRes.prompts || []).map((p: any) => ({ promptID: p.id || "", text: p.text || "", delivery: p.delivery || "queue" })),
         tasks: tasksRes.tasks || [],
@@ -931,6 +1110,7 @@ export const useStore = create<AppState>((set, get) => {
 
   function openStream(id: string) {
     closeStream();
+    suspended = false;
     subscribedID = id;
     const connect = () => {
       if (subscribedID !== id) return;
@@ -975,6 +1155,14 @@ export const useStore = create<AppState>((set, get) => {
     pending = [];
   }
 
+  function requireToken() {
+    // 旧 token 的 SSE 会自动重连，先关掉再等重新认证。
+    persistToken("");
+    closeMobileSSE();
+    closeStream();
+    set({ needsToken: true, authed: false });
+  }
+
   // 后台回合只能靠轮询知道：一条流只送得到被订阅的那个会话，而给每个运行中的会话各开
   // 一条 EventSource 是不可行的 —— 浏览器对同一主机的并发连接只有个位数，会话列表、
   // 消息、面板请求会把它们占满，界面会直接卡住。
@@ -983,7 +1171,7 @@ export const useStore = create<AppState>((set, get) => {
   // 终端里的 TUI、第二个标签页），本地那份列表还说它空闲，于是"开始忙"这件事本身永远
   // 看不到——该闪的圆点会一直idle到用户手动刷新。所以空闲时也留一条慢心跳，它只负责发现。
   function syncPoller() {
-    if (!get().authed) return; // 没登录时拉什么都回 401，别空转
+    if (suspended || !get().authed) return; // 没登录或窗口挂起时拉什么都只是空转
     const { sessions, currentID } = get();
     const busy = sessions.some((s) => s.id !== currentID && isBusy(s));
     const every = busy ? busyPollEvery : idlePollEvery;
@@ -995,6 +1183,11 @@ export const useStore = create<AppState>((set, get) => {
 
   async function pollBackground() {
     busyTimer = null;
+    // 挂起期间不空转：窗口在后台，这些请求既没人看也只会占连接；恢复时 resumeSession 会重来。
+    if (suspended) {
+      busyEvery = 0;
+      return;
+    }
     // 一次心跳问两件事：谁还在跑，以及谁在等人回答。后者不能等用户自己撞上去 ——
     // 一条卡在问题上的会话，在修好之前读起来就是"任务被悄悄打断了"。
     await Promise.all([get().refreshSessions(), get().refreshAwaiting()]);
@@ -1030,6 +1223,7 @@ export const useStore = create<AppState>((set, get) => {
     drafting: false,
     draft: blankDraft,
     messages: [],
+    historyAbove: false,
     tasks: [],
     permissions: [],
     forms: [],
@@ -1047,6 +1241,8 @@ export const useStore = create<AppState>((set, get) => {
     sound: true,
     splashEnabled: true,
     flowAuto: true,
+    wallpaper: DEFAULT_WALLPAPER,
+    welcomePersistent: false,
     fontUI: "",
     fontCode: "",
     panel: null,
@@ -1075,7 +1271,7 @@ export const useStore = create<AppState>((set, get) => {
       // 首次真实手势时建并解锁 AudioContext（WebKit 只认手势里开的音频线）
       window.addEventListener("pointerdown", unlockAudio, { capture: true });
       window.addEventListener("keydown", unlockAudio, { capture: true });
-      setUnauthorizedHandler(() => set({ needsToken: true, authed: false }));
+      setUnauthorizedHandler(requireToken);
       try {
         const health = await api<{ status: string; version: string }>("/healthz");
         set({ version: health.version, serverUp: true });
@@ -1129,10 +1325,11 @@ export const useStore = create<AppState>((set, get) => {
         if (get().panel === null && !get().splash) set({ panel: "welcome" });
       } catch (e: any) {
         if (e?.status === 401) {
-          set({ needsToken: true, authed: false });
+          requireToken();
+          set({ bootError: "unauthorized" });
           return;
         }
-        set({ bootError: String(e?.message || e), serverUp: false });
+        set({ authed: false, needsToken: true, bootError: String(e?.message || e), serverUp: false });
       }
     },
 
@@ -1153,13 +1350,14 @@ export const useStore = create<AppState>((set, get) => {
 
     async submitToken(t: string) {
       persistToken(t.trim());
-      set({ authed: true, needsToken: false });
+      set({ authed: false, needsToken: true, bootError: "" });
       await get().boot();
     },
 
     clearToken() {
-      persistToken("");
-      set({ authed: false, needsToken: true });
+      requireToken();
+      // 整页重置，避免已挂载的移动设置页继续显示旧连接。
+      window.location.reload();
     },
 
     // 手机端远程连接：设好 base + token，重新 boot 拉取远程服务端状态。
@@ -1168,8 +1366,9 @@ export const useStore = create<AppState>((set, get) => {
     async connectRemote(base: string, token: string) {
       setBase(base);
       persistToken(token.trim());
-      set({ connectionBase: getBase(), authed: true, needsToken: false, bootError: "" });
+      set({ connectionBase: getBase(), authed: false, needsToken: true, bootError: "" });
       await get().boot();
+      if (!get().authed || get().needsToken || !get().serverUp) return;
       // 移动端长连接：连上后立即建立 SSE，权限请求可实时推送。FCM 注册作为
       // 推送兜底（海外可用时），失败不阻断 SSE。
       openMobileSSE();
@@ -1200,10 +1399,9 @@ export const useStore = create<AppState>((set, get) => {
 
     // 断开远程连接：清空 base 和 token，回到同源模式。
     async disconnectRemote() {
-      closeMobileSSE();
       clearBase();
-      persistToken("");
-      set({ connectionBase: "", authed: false, needsToken: true, bootError: "" });
+      requireToken();
+      set({ connectionBase: "", bootError: "" });
     },
 
     // 只刷新后台会话。当前会话那一条由还开着的流负责，轮询回来的快照可能比刚收到的事件
@@ -1252,6 +1450,11 @@ export const useStore = create<AppState>((set, get) => {
 
     async openSession(id: string) {
       if (get().currentID === id) return;
+      const started = performance.now();
+      const drift = timerDrift();
+      // 上一条会话还没回来的请求就此作废：它回来也只会被 currentID 守卫丢掉，
+      // 留着只会占住同源连接，让这一条排在它后面。
+      const signal = beginLoad();
       // 真会话进来了，草稿就此作废：两处同时活着，输入框就不知道该改谁的状态。
       if (get().drafting) set({ drafting: false, draft: blankDraft });
       const listed = get().sessions.find((x) => x.id === id) || null;
@@ -1273,6 +1476,7 @@ export const useStore = create<AppState>((set, get) => {
         lightbox: null,
         sessionLoading: true,
         messages: [],
+        historyAbove: false,
         tasks: [],
         permissions: [],
         forms: [],
@@ -1282,13 +1486,126 @@ export const useStore = create<AppState>((set, get) => {
         lastSeq: 0,
       });
       history.replaceState(null, "", `/?session=${encodeURIComponent(id)}`);
+      // 上一条会话没跑完的翻页请求作废：它的 finally 才有资格清锁，
+      // 但结果已经在 currentID 校验那里被丢掉了，这里先把锁放开。
+      loadingEarlier = false;
       // meta + resync 第一阶段并行：从 7 个串行请求砍到两批并行，详情页不再久等。
       // 关键在 resync 落地的那一刻才撤 sessionLoading、再开 SSE：这样消息已在手上，
       // 既不会闪"还没消息"的空态，lastSeq 也已就位，SSE 从正确游标续读不重放。
-      await Promise.all([refreshMeta(id), resync(id)]);
-      if (get().currentID === id) set({ sessionLoading: false });
-      openStream(id);
-      syncPoller();
+      await Promise.all([refreshMeta(id, signal), resync(id, signal)]);
+      if (get().currentID !== id || signal.aborted) return;
+      const loaded = performance.now();
+      set({ sessionLoading: false });
+      // 收进后台的同时刚好在切会话：别把刚停掉的流又开回来，恢复时重连即可。
+      if (!suspended) {
+        openStream(id);
+        syncPoller();
+      }
+      // 两帧之后才算真的"画上屏"：一帧提交、一帧合成。窗口被系统挂起时 rAF 根本不
+      // 来，所以再挂一条兜底——那时 paint 会是一个很大的数，正好把这种情况记下来。
+      let reported = false;
+      const flush = () => {
+        if (reported) return;
+        reported = true;
+        void drift.then((d) =>
+          reportSlowSwitch({
+            session: id,
+            total: Math.round(performance.now() - started),
+            api: Math.round(loaded - started),
+            paint: Math.round(performance.now() - loaded),
+            drift: Math.round(d),
+            hidden: typeof document !== "undefined" ? document.hidden : false,
+            focus: typeof document !== "undefined" ? document.hasFocus() : false,
+          }),
+        );
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(flush));
+      setTimeout(flush, 3000);
+    },
+
+    // 不换会话地把当前会话"再拉一遍 + 重连流"。唤醒模式收起主窗口时 WKWebView
+    // 不触发 visibilitychange / pageshow，挂在网络进程里的 SSE 已经静默死掉而页面
+    // 收不到 error；恢复窗口后会话首屏也可能因为恢复瞬间的重连风暴挤进同主机
+    // 连接队列而迟迟不落。壳在 show_main / restore 时发 ambient://resume，页面走
+    // 这里强制重连当前会话的流并重拉首屏 —— 比只靠 visibilitychange 更可靠。
+    async resumeSession() {
+      // 壳事件、visibilitychange、pageshow 可能同时到达，只允许一条恢复链路。
+      if (resumePromise) return resumePromise;
+      if (Date.now() - lastResumeAt < 500) return;
+      const { currentID: id, authed } = get();
+      if (!authed) return;
+      resumePromise = (async () => {
+        suspended = false;
+        const signal = id ? beginLoad() : null;
+        if (id) set({ sessionLoading: true });
+        try {
+          await Promise.all([
+            get().refreshSessionsAll(),
+            id && signal ? Promise.all([refreshMeta(id, signal), resync(id, signal)]) : Promise.resolve(),
+          ]);
+        } finally {
+          // 无论如何都要撤骨架：refreshMeta/resync 内部虽各自兜了异常，但保险起见
+          // 用 finally 确保 sessionLoading 不会因为任何漏网异常永远卡在 true（否则
+          // 草稿/新会话会被骨架屏盖住，看起来"建不了任务"）。
+          if (id && get().currentID === id) set({ sessionLoading: false });
+        }
+        // 恢复期间用户可能已经点了别的会话：那条的流已经开好了，这里不能再关掉它去
+        // 订阅上一条（旧代码就会这么干，切过去后新会话不再实时更新，而骨架上方的
+        // 内容却是对的，看起来像"卡住了"）。
+        if (signal?.aborted || get().currentID !== id) return;
+        lastResumeAt = Date.now();
+        if (id) openStream(id);
+        syncPoller();
+      })().finally(() => {
+        resumePromise = null;
+      });
+      return resumePromise;
+    },
+
+    // 主窗口收进后台（唤醒模式收起）：把流和心跳停掉。隐藏的 webview 里它们既收不到
+    // 事件（连接被系统掐断但页面不知道），又一直在系统降频的计时器上排队；恢复时
+    // resumeSession 会重新拉一遍并重连，一条增量都不会漏（从 lastSeq 续读）。
+    suspendSession() {
+      suspended = true;
+      if (loadCtl) {
+        loadCtl.abort();
+        loadCtl = null;
+      }
+      closeStream();
+      if (busyTimer) {
+        clearTimeout(busyTimer);
+        busyTimer = null;
+        busyEvery = 0;
+      }
+    },
+
+    // 滚到顶时把服务端更早的一页消息拼到前面。并发的第二次调用直接返回，
+    // 否则快速上下滚动会叠出一串重复请求；已到顶（historyAbove 为假）时也不再问。
+    async loadEarlier() {
+      const { currentID: id, messages, historyAbove } = get();
+      if (!id || !historyAbove || messages.length === 0) return;
+      if (loadingEarlier) return;
+      const head = messages[0]?.id;
+      if (!head) return;
+      loadingEarlier = true;
+      try {
+        const res = await api<{ messages: Message[]; hasMore?: boolean }>(
+          `/api/sessions/${id}/messages?limit=${EARLIER_PAGE}&before=${encodeURIComponent(head)}`,
+        );
+        const older = res.messages || [];
+        // 切换会话期间回来的结果属于上一条会话，不能接到这一条上面。
+        if (get().currentID !== id) return;
+        const known = new Set(get().messages.map((m) => m.id));
+        const fresh = older.filter((m) => !known.has(m.id));
+        set({
+          messages: [...fresh, ...get().messages],
+          historyAbove: !!res.hasMore,
+        });
+      } catch (e: any) {
+        if (e?.status !== 401) get().toast(String(e?.message || e), "error");
+      } finally {
+        loadingEarlier = false;
+      }
     },
 
     // 「新建会话」不落库，只开本地草稿。带 location 时草稿钉在那个工作区（侧栏哪个组的
@@ -1309,6 +1626,7 @@ export const useStore = create<AppState>((set, get) => {
         currentID: null,
         current: null,
         messages: [],
+        historyAbove: false,
         tasks: [],
         permissions: [],
         forms: [],
@@ -1323,6 +1641,9 @@ export const useStore = create<AppState>((set, get) => {
         lightbox: null,
         scrollHold: false,
         quote: null,
+        // 草稿态不该还留着上一轮会话的加载标志：否则 ChatPanel 会一直画骨架屏，
+        // 用户点「新建任务」后既看不到输入框也看不到欢迎语，就像按钮没反应。
+        sessionLoading: false,
       });
       // 草稿还没有 id，URL 里那个 ?session= 指的是别的会话，留着只会骗到下一次 boot。
       history.replaceState(null, "", "/");
@@ -1346,6 +1667,7 @@ export const useStore = create<AppState>((set, get) => {
     async deleteSession(id) {
       try {
         await api(`/api/sessions/${id}`, { method: "DELETE" });
+        markDeleted(id);
         const views = { ...get().views };
         delete views[id];
         set({ sessions: get().sessions.filter((s) => s.id !== id), views });
@@ -1375,6 +1697,7 @@ export const useStore = create<AppState>((set, get) => {
       for (const id of ids) {
         try {
           await api(`/api/sessions/${id}`, { method: "DELETE" });
+          markDeleted(id);
           gone.add(id);
         } catch (e: any) {
           get().toast(String(e?.message || e), "error");
@@ -1592,6 +1915,7 @@ export const useStore = create<AppState>((set, get) => {
         drafting: false,
         draft: blankDraft,
         messages: [],
+        historyAbove: false,
         permissions: [],
         forms: [],
         tasks: [],
@@ -1760,6 +2084,8 @@ export const useStore = create<AppState>((set, get) => {
         sidebarOpen: readJSON<boolean>(SIDEBAR_KEY, true),
         splashEnabled: splashOn,
         flowAuto: readJSON<boolean>(FLOW_AUTO_KEY, true),
+        wallpaper: readWallpaper(),
+        welcomePersistent: readJSON<boolean>(WELCOME_PERSISTENT_KEY, false),
         fontUI,
         fontCode,
         // 关着开屏时首帧就撤掉它：水合前那段脚本已用 data-splash-off 把 .splash
@@ -1806,6 +2132,25 @@ export const useStore = create<AppState>((set, get) => {
     setFlowAuto(v) {
       set({ flowAuto: v });
       localStorage.setItem(FLOW_AUTO_KEY, JSON.stringify(v));
+    },
+
+    setWallpaper(zone, patch) {
+      const next = { ...get().wallpaper, [zone]: { ...get().wallpaper[zone], ...patch } };
+      set({ wallpaper: next });
+      try {
+        localStorage.setItem(WALLPAPER_KEY, JSON.stringify(next));
+      } catch {
+        // 图片 data URL 较大，私密模式/配额满时写不进去：这一会话里仍生效，不打断用户
+      }
+    },
+
+    setWelcomePersistent(v) {
+      set({ welcomePersistent: v });
+      try {
+        localStorage.setItem(WELCOME_PERSISTENT_KEY, JSON.stringify(v));
+      } catch {
+        // localStorage 不可用时仅本次会话生效
+      }
     },
 
     setFontUI(v) {

@@ -9,7 +9,7 @@ import { FactoryScene, DEFAULT_PARAMS, type FactoryPalette, type FactoryTask } f
 function readPalette(theme: string): FactoryPalette {
   const cs = getComputedStyle(document.documentElement);
   const v = (k: string, fb: string) => (cs.getPropertyValue(k) || fb).trim();
-  const bright = theme === "light" || theme === "beige";
+  const bright = theme === "light" || theme === "beige" || theme === "pink";
   return {
     bright,
     bg: v("--c-canvas", bright ? "#f7f8fa" : "#0b0d11"),

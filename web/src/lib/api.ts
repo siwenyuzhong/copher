@@ -91,29 +91,62 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
-  const res = await fetch(apiURL(path), {
-    method: opts.method || "GET",
-    headers: headers(opts.body !== undefined),
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-  if (res.status === 401) {
-    if (onUnauthorized) onUnauthorized();
-    throw new ApiError(401, "unauthorized");
+// 一次 API 调用的默认上限。没有上限时，一条卡住的请求（连接被占满、后端卡死、
+// 网络栈被系统挂起）会让"加载中"永远不结束——界面上就是骨架屏常驻，用户只能
+// 重启。超时至少让调用方收场、把原因说出来，再点一次就能重来。
+const API_TIMEOUT_MS = 20000;
+
+export async function api<T = any>(
+  path: string,
+  opts: { method?: string; body?: unknown; signal?: AbortSignal; timeout?: number } = {},
+): Promise<T> {
+  const limit = opts.timeout ?? API_TIMEOUT_MS;
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, limit);
+  // 调用方的 signal（切会话时作废上一条会话的在途请求）直接接管这次 abort。
+  const relay = () => ctrl.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) ctrl.abort();
+    else opts.signal.addEventListener("abort", relay, { once: true });
   }
-  if (!res.ok) {
-    const text = await res.text();
-    let message = text || res.statusText;
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed && typeof parsed.error === "string") message = parsed.error;
-    } catch {}
-    throw new ApiError(res.status, message);
+  try {
+    const res = await fetch(apiURL(path), {
+      method: opts.method || "GET",
+      headers: headers(opts.body !== undefined),
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: ctrl.signal,
+    });
+    if (res.status === 401) {
+      if (onUnauthorized) onUnauthorized();
+      throw new ApiError(401, "unauthorized");
+    }
+    if (!res.ok) {
+      const text = await res.text();
+      let message = text || res.statusText;
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed.error === "string") message = parsed.error;
+      } catch {}
+      throw new ApiError(res.status, message);
+    }
+    if (res.status === 204) return undefined as T;
+    const ct = res.headers.get("content-type") || "";
+    if (ct.includes("json")) return (await res.json()) as T;
+    return (await res.text()) as unknown as T;
+  } catch (e) {
+    // 被调用方主动作废（切了别的会话）不算错误，让上层原样吞掉；超时要能说清楚。
+    if (e instanceof ApiError) throw e;
+    if (timedOut) throw new ApiError(0, `${path}: 请求超时（${Math.round(limit / 1000)}s）`);
+    if (opts.signal?.aborted) throw new ApiError(0, "aborted");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", relay);
   }
-  if (res.status === 204) return undefined as T;
-  const ct = res.headers.get("content-type") || "";
-  if (ct.includes("json")) return (await res.json()) as T;
-  return (await res.text()) as unknown as T;
 }
 
 // SSE 端点不能带 header，token 走 query（本机端口可接受，与旧版一致）

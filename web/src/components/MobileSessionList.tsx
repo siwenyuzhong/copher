@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState, type TouchEvent } from "react";
 import { ArrowDown, CheckCircle2, ChevronDown, ChevronRight, GitBranch, Loader, MessageSquare, Pin, Plus, Search, Trash2, XCircle } from "lucide-react";
 import { cn, btnDanger, btnGhost, Pill, Spin, Spinner } from "@/components/ui";
-import { ARCHIVED, buildSessionGroups } from "@/lib/sessionGroups";
+import { AMBIENT_WAKE_GROUP, ARCHIVED, buildSessionGroups } from "@/lib/sessionGroups";
 import { useStore } from "@/store/useStore";
 
 // 手机端「任务」tab 在没有打开会话时显示的会话列表。
@@ -78,6 +78,7 @@ export function MobileSessionList() {
         query,
         pinnedLabel: t("session.pinned"),
         archivedLabel: t("session.archived"),
+        ambientLabel: t("settings.wakeMode"),
       }),
     [sessions, views, workdir, query, t],
   );
@@ -152,16 +153,18 @@ export function MobileSessionList() {
                     <span className="font-mono">{g.list.length}</span>
                     {/* 只能按分类新建：目录取自该组会话的共同工作目录，确保任务落在电脑上的
                         对应目录，而不是 serve 的当前目录。点 + 不触发展开/折叠。 */}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        beginDraft(g.dir || undefined);
-                      }}
-                      title={t("session.new")}
-                      className="ml-auto rounded p-1 text-muted hover:bg-raised hover:text-accent"
-                    >
-                      <Plus size={14} />
-                    </button>
+                    {g.key !== AMBIENT_WAKE_GROUP ? (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          beginDraft(g.dir || undefined);
+                        }}
+                        title={t("session.new")}
+                        className="ml-auto rounded p-1 text-muted hover:bg-raised hover:text-accent"
+                      >
+                        <Plus size={14} />
+                      </button>
+                    ) : null}
                   </div>
                   {folded ? null : (
                     <div className="mt-1 space-y-1.5">

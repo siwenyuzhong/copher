@@ -185,7 +185,7 @@ func TestToolChipInkFollowsCanvas(t *testing.T) {
 		label string
 		dark  bool
 	}{
-		{"light", false}, {"beige", false}, {"dark", true}, {"monokai", true}, {"terminal-dark", true},
+		{"light", false}, {"beige", false}, {"pink", false}, {"dark", true}, {"monokai", true}, {"terminal-dark", true},
 	} {
 		ink := themeChipInk(s.label, s.dark)
 		if s.label == "terminal-dark" {

@@ -156,14 +156,20 @@ pub fn spawn(app: &AppHandle) -> Result<(), String> {
                     let line = String::from_utf8_lossy(&b).to_string();
                     let _ = app2.emit(
                         "freetokens://log",
-                        LogPayload { stream: "err", line },
+                        LogPayload {
+                            stream: "err",
+                            line,
+                        },
                     );
                 }
                 CommandEvent::Stdout(b) => {
                     let line = String::from_utf8_lossy(&b).to_string();
                     let _ = app2.emit(
                         "freetokens://log",
-                        LogPayload { stream: "out", line },
+                        LogPayload {
+                            stream: "out",
+                            line,
+                        },
                     );
                 }
                 CommandEvent::Terminated(p) => {
@@ -250,8 +256,11 @@ pub fn freetokens_import_config(app: AppHandle, src: String) -> Result<String, S
     // user's config says instead of being re-anchored to a fixed port.
     value["db_path"] = serde_json::Value::String("freetokens.db".into());
     let out = dir.join("config.json");
-    std::fs::write(&out, serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        &out,
+        serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     private(&out);
     Ok(out.display().to_string())
 }

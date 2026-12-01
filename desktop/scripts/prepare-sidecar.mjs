@@ -54,6 +54,17 @@ execFileSync("go", ["build", "-o", path.join(out, name), "./cmd/copher"], {
 });
 console.log(`sidecar ready: ${path.join(out, name)} (${GOOS}/${GOARCH})`);
 
+// The phone proxy is third sidecar built from this repo. It sits between frp and
+// `copher serve`, smoothing the cross-origin Tauri origin away; the desktop app
+// starts it against whichever port `copher serve` picked this run.
+const proxyName = `mobile-proxy-${triple}${triple.includes("windows") ? ".exe" : ""}`;
+execFileSync("go", ["build", "-o", path.join(out, proxyName), "./mobile-proxy"], {
+  cwd: repo,
+  stdio: "inherit",
+  env: { ...process.env, GOOS, GOARCH, CGO_ENABLED: "0" },
+});
+console.log(`mobile-proxy sidecar ready: ${path.join(out, proxyName)} (${GOOS}/${GOARCH})`);
+
 // The FreeTokens gateway is a second sidecar built from the sibling free_tokens
 // checkout (its own Go module). Rebuild it when that source is there so the
 // bundle never ships a stale gateway; otherwise keep whatever binary is already

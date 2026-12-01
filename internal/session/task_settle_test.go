@@ -135,3 +135,41 @@ func TestFailedTurnLeavesStepsInProgress(t *testing.T) {
 		t.Fatalf("failed turn's step = %q, want in_progress", got)
 	}
 }
+
+func TestTurnOutcomeSurvivesRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status string
+		want   string
+	}{
+		{name: "completed", status: core.StatusIdle, want: core.TurnOutcomeCompleted},
+		{name: "cancelled", err: context.Canceled, status: core.StatusIdle, want: core.TurnOutcomeCancelled},
+		{name: "failed", err: errors.New("provider refused"), status: core.StatusError, want: core.TurnOutcomeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.mgr.SetRunner(fixedRunner{err: tc.err})
+			a := e.create(t, core.ModeDefault)
+			promptAndWait(t, a)
+
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				meta, err := e.st.GetSession(context.Background(), a.ID())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if meta.LastTurnOutcome == tc.want {
+					if meta.Status != tc.status {
+						t.Fatalf("status = %q, want %q", meta.Status, tc.status)
+					}
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("last turn outcome = %q, want %q", meta.LastTurnOutcome, tc.want)
+				}
+				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+}

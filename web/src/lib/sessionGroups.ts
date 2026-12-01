@@ -5,6 +5,7 @@ import { baseName, commonAncestor, shortRef } from "@/lib/format";
 import type { Session, SessionView } from "@/lib/types";
 
 export const ARCHIVED = "archived";
+export const AMBIENT_WAKE_GROUP = "ambient:wake";
 
 export interface ShownGroup {
   key: string;
@@ -34,8 +35,10 @@ export function buildSessionGroups(opts: {
   query: string;
   pinnedLabel: string;
   archivedLabel: string;
+  ambientLabel?: string;
 }): ShownGroup[] {
   const { sessions, views, workdir, query, pinnedLabel, archivedLabel } = opts;
+  const ambientLabel = opts.ambientLabel || "唤醒模式";
   const q = query.trim().toLowerCase();
   const filtered = q
     ? sessions.filter(
@@ -48,6 +51,7 @@ export function buildSessionGroups(opts: {
 
   const pinned: Session[] = [];
   const archived: Session[] = [];
+  const ambient: Session[] = [];
   // 归档优先于置顶：一条被收起来的会话同时出现在顶上那摞里，等于没归档。
   const byProject = new Map<string, Session[]>();
   for (const s of filtered) {
@@ -60,7 +64,11 @@ export function buildSessionGroups(opts: {
       pinned.push(s);
       continue;
     }
-    const key = s.projectID || s.location || "default";
+    if (s.groupID?.startsWith("ambient:") || /^\[wake\]/.test(s.title || "")) {
+      ambient.push(s);
+      continue;
+    }
+    const key = s.groupID || s.projectID || s.location || "default";
     const list = byProject.get(key);
     if (list) list.push(s);
     else byProject.set(key, [s]);
@@ -90,6 +98,17 @@ export function buildSessionGroups(opts: {
     out.push({ key: "pinned", label: pinnedLabel, title: "", dir: workdir, list: pinned });
   }
   out.push(...projects);
+  if (ambient.length) {
+    ambient.sort(byNewest);
+    const dir = commonAncestor(ambient.map((s) => s.location)) || workdir;
+    out.push({
+      key: AMBIENT_WAKE_GROUP,
+      label: ambientLabel,
+      title: ambientLabel,
+      dir,
+      list: ambient,
+    });
+  }
   // 归档这一摞始终只有一个头：点开是它自己展开，平时收着只显示条数。
   if (archived.length) {
     archived.sort(byNewest);

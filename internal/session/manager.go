@@ -45,6 +45,8 @@ type CreateInput struct {
 	// project; an API key scoped to a tenant names that tenant here, so a session a
 	// client creates is a session that client can list afterwards.
 	ProjectID string `json:"projectID,omitempty"`
+	// GroupID separates background sessions in history without changing their permission tenant.
+	GroupID string `json:"-"`
 	// Depth is the subagent chain length above the new session; 0 for a top-level one.
 	Depth int `json:"depth"`
 }
@@ -290,6 +292,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (core.Session, err
 	meta := core.Session{
 		ID:          id.New("ses"),
 		ProjectID:   project,
+		GroupID:     strings.TrimSpace(in.GroupID),
 		Location:    loc,
 		SandboxRoot: in.SandboxRoot,
 		ParentID:    in.ParentID,
@@ -358,6 +361,7 @@ func (m *Manager) Fork(ctx context.Context, sid string, in ForkInput) (core.Sess
 		Mode:      parent.Mode,
 		Location:  parent.Location,
 		ProjectID: parent.ProjectID,
+		GroupID:   parent.GroupID,
 	})
 	if err != nil {
 		return core.Session{}, err
@@ -401,6 +405,15 @@ func (m *Manager) Move(ctx context.Context, sid, location string) (core.Session,
 		return core.Session{}, err
 	}
 	return a.Meta(), nil
+}
+
+// SessionExists checks persistence even if retention left an actor resident.
+func (m *Manager) SessionExists(ctx context.Context, sid string) (bool, error) {
+	_, err := m.store.GetSession(ctx, sid)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Get loads a session actor, creating it from persistence if needed.

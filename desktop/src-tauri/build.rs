@@ -8,6 +8,14 @@ fn main() {
             "choose_workspace",
             "set_window_fullscreen",
             "save_text_file",
+            "ambient_collapse",
+            "ambient_restore",
+            "ambient_hide",
+            "ambient_set_mode",
+            "ambient_get_mode",
+            "ambient_close",
+            "ambient_wake_view",
+            "ambient_open_tasks",
         ]),
     ))
     .unwrap();

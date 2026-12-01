@@ -271,7 +271,7 @@ func TestQuestRoundRunsAgainstARealSession(t *testing.T) {
 // would report Allow for a command nobody had ever looked at — and then run repository
 // text in this machine's shell. This test is the hole, found by running the real `-yolo`
 // command and watching an unapproved gate execute.
-func TestQuestApprovalIsNotAWidenablePermission(t *testing.T) {
+func TestQuestBypassStillRequiresAcceptanceApproval(t *testing.T) {
 	cfg := fakeCfg(t)
 	cfg.Root = cfg.Workdir
 	cfg.Project = config.ProjectID(cfg.Root)
@@ -335,5 +335,56 @@ func TestQuestApprovalIsNotAWidenablePermission(t *testing.T) {
 	}
 	if got := act.CheckAcceptance(gate); got != policy.Allow {
 		t.Fatalf("after approval the command checks as %v, want Allow", got)
+	}
+}
+
+func TestQuestFullAccessRunsAcceptanceWithoutApproval(t *testing.T) {
+	cfg := fakeCfg(t)
+	cfg.Root = cfg.Workdir
+	cfg.Project = config.ProjectID(cfg.Root)
+	a := newTestApp(t, cfg)
+	ctx := context.Background()
+
+	specPath := filepath.Join(cfg.Root, ".copher", "spec.jsonc")
+	if err := os.MkdirAll(filepath.Dir(specPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const gate = `test -f made.txt`
+	if err := os.WriteFile(specPath, []byte(`{"goal":"make the file the gate asks for",`+
+		`"acceptance":{"commands":["`+gate+`"]},"limits":{"maxRounds":1}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := quest.Load("", cfg.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drv := NewQuestDriver(a, QuestInput{Workdir: cfg.Workdir, Spec: spec, Mode: core.ModeFull})
+	sid, err := drv.EnsureSession(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	act, err := a.Sessions.Get(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if act.Meta().Mode != core.ModeFull {
+		t.Fatalf("session mode = %q, want fullAccess", act.Meta().Mode)
+	}
+	if got := act.CheckAcceptance(gate); got != policy.Allow {
+		t.Fatalf("fullAccess acceptance = %v, want allow without approval", got)
+	}
+	j, err := drv.Judge(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := j.Evaluate(ctx, spec, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Commands) != 1 || v.Commands[0].Skipped {
+		t.Fatalf("fullAccess did not run the acceptance command: %+v", v)
+	}
+	if v.Reason != quest.ReasonCommandsFailed || v.Commands[0].Exit == 0 {
+		t.Fatalf("the missing file should fail the gate: %+v", v)
 	}
 }

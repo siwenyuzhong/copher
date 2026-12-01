@@ -1,28 +1,42 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 
 export function useFetch<T>(path: string | null, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(!!path);
+  const pathRef = useRef(path);
+  const inFlight = useRef(new Map<string, Promise<void>>());
+  pathRef.current = path;
 
-  const run = useCallback(
-    async (p: string) => {
-      setLoading(true);
+  const run = useCallback((p: string) => {
+    const pending = inFlight.current.get(p);
+    if (pending) return pending;
+    setLoading(true);
+    const request = (async () => {
       try {
-        setData(await api<T>(p));
-        setError(null);
+        const next = await api<T>(p);
+        if (pathRef.current === p) {
+          setData(next);
+          setError(null);
+        }
       } catch (e) {
-        setError(String((e as Error)?.message || e));
+        if (pathRef.current === p) setError(String((e as Error)?.message || e));
       } finally {
-        setLoading(false);
+        inFlight.current.delete(p);
+        if (pathRef.current === p) setLoading(false);
       }
-    },
-    // 每次调用都重新请求，deps 由调用方决定
-    [],
-  );
+    })();
+    inFlight.current.set(p, request);
+    return request;
+  }, []);
+
+  const reload = useCallback(() => {
+    const p = pathRef.current;
+    return p ? run(p) : undefined;
+  }, [run]);
 
   useEffect(() => {
     if (!path) {
@@ -33,5 +47,5 @@ export function useFetch<T>(path: string | null, deps: unknown[] = []) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, ...deps]);
 
-  return { data, error, loading, reload: () => (path ? run(path) : undefined) };
+  return { data, error, loading, reload };
 }

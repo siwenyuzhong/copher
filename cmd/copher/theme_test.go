@@ -29,6 +29,14 @@ func TestThemePalettesAndPlates(t *testing.T) {
 	if th, ok := themePalette(" BEIGE "); !ok || th.Accent != "" || th.Error != "#BF3B30" || th.Info != "#2F54A3" {
 		t.Fatalf("beige palette = %+v ok=%v, want the plain-ink brand, info blue and paper red", th, ok)
 	}
+	if th, ok := themePalette(" PINK "); !ok || th != (config.Theme{
+		Info: "#D64078", OK: "#2F8A63", Warn: "#A56A1A", Error: "#C03551", Muted: "#7A5568",
+	}) {
+		t.Fatalf("pink palette = %+v ok=%v, want the desktop pink inks", th, ok)
+	}
+	if fg, bg, cur, ok := themeTerminalColors("pink"); !ok || fg != "#3A202C" || bg != "#FDF2F7" || cur != "#D64078" {
+		t.Fatalf("pink canvas = %q/%q/%q ok=%v", fg, bg, cur, ok)
+	}
 	// The brand slot: dark canvases name their own foreground for it — light
 	// papers need nothing, the terminal's ink is already dark there.
 	if th, _ := themePalette("light"); th.Accent != "" {
@@ -51,6 +59,9 @@ func TestThemePalettesAndPlates(t *testing.T) {
 	}
 	if dark, forced := themeForcedPlate("beige"); !forced || dark {
 		t.Fatal("beige does not force the pale slab")
+	}
+	if dark, forced := themeForcedPlate("pink"); !forced || dark {
+		t.Fatal("pink does not force the pale slab")
 	}
 	if dark, forced := themeForcedPlate("monokai"); !forced || !dark {
 		t.Fatal("monokai does not force the dark slab")
@@ -226,8 +237,8 @@ func TestThemePickerAndCommand(t *testing.T) {
 	// Bare /theme opens the picker, and it dots the theme actually worn.
 	m.picker = nil
 	m.runCommand("/theme")
-	if m.picker == nil || m.picker.kind != "theme" || len(m.picker.items) != 4 {
-		t.Fatalf("bare /theme did not open a four-row picker: %+v", m.picker)
+	if m.picker == nil || m.picker.kind != "theme" || len(m.picker.items) != 5 {
+		t.Fatalf("bare /theme did not open a five-row picker: %+v", m.picker)
 	}
 	if m.picker.items[m.picker.sel].value != "light" {
 		t.Fatalf("the picker highlights %q, not the worn light", m.picker.items[m.picker.sel].value)

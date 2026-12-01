@@ -247,8 +247,12 @@ func (a *Actor) refreshFromStore() {
 	}
 	a.meta = meta
 	a.messages = a.messages[:0]
+	if a.msgHashes == nil {
+		a.msgHashes = map[string]string{}
+	}
 	for i := range msgs {
 		a.messages = append(a.messages, msgs[i].Clone())
+		a.msgHashes[msgs[i].ID] = messageHash(&msgs[i])
 	}
 }
 
@@ -262,6 +266,7 @@ func (a *Actor) applyObserved(ev core.Event) {
 		if !decodeInto(ev.Data, &m) || m.ID == "" {
 			return
 		}
+		hash := messageHash(&m)
 		a.mu.Lock()
 		if !a.closed {
 			found := false
@@ -275,6 +280,13 @@ func (a *Actor) applyObserved(ev core.Event) {
 			if !found {
 				a.messages = append(a.messages, &m)
 			}
+			// Keep the published-snapshot fingerprint in step with what the owner
+			// sent, so a message this process later updates is compared against the
+			// version clients actually hold.
+			if a.msgHashes == nil {
+				a.msgHashes = map[string]string{}
+			}
+			a.msgHashes[m.ID] = hash
 		}
 		a.mu.Unlock()
 	case core.EvSessionUpdated:

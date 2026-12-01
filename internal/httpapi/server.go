@@ -21,6 +21,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"copher/internal/agent"
+	"copher/internal/ambient"
 	"copher/internal/blob"
 	"copher/internal/config"
 	"copher/internal/fonts"
@@ -89,6 +90,9 @@ type Deps struct {
 	// session layer broadcasts permission requests to it. Nil means the mobile
 	// bridge is not installed and the endpoint answers 503.
 	Mobile *mobile.Hub
+	// Ambient owns the wake mode and its background tasks. Nil means the
+	// mode API answers 503 rather than silently doing nothing.
+	Ambient *ambient.Manager
 }
 
 // Server is the HTTP API.
@@ -126,6 +130,11 @@ func (s *Server) Handler() http.Handler {
 	h = s.auth(h)
 	h = s.cors(h)
 	h = s.hostGuard(h)
+	// 压缩贴着最外层：它只认 Content-Type 与 Accept-Encoding，链上没有别的中间件
+	// 需要看压缩后的字节。
+	h = s.compress(h)
+	// 只记慢请求与 5xx，常速请求一条不写；长连接路径直接透传（见 diagnostics.go）。
+	h = s.slowRequests(h)
 	h = s.recoverer(h)
 	return h
 }
@@ -142,6 +151,9 @@ func (s *Server) routes() {
 	// A browser posts a policy report with no header of its own to put a token in, so
 	// this is the one /api/ route the auth middleware is told to walk past. See csp.go.
 	m.HandleFunc("POST /api/csp-report", s.cspReport)
+	// 页面自己报的异常现场（例如"这次切会话花了 3.2s"）。需要 token：它是给本机
+	// 这一份 UI 用的，不是给外部探针用的。
+	m.HandleFunc("POST /api/client-log", s.clientLog)
 	m.HandleFunc("GET /api/config", s.configInfo)
 	m.HandleFunc("GET /api/devices", s.listDevices)
 	m.HandleFunc("POST /api/devices", s.registerDevice)
@@ -213,6 +225,15 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/jobs/{id}", s.updateJob)
 	m.HandleFunc("DELETE /api/jobs/{id}", s.deleteJob)
 	m.HandleFunc("POST /api/jobs/{id}/run", s.runJob)
+
+	// 唤醒模式的常驻开关：状态、文本判定、任务创建与进度查询。
+	m.HandleFunc("GET /api/ambient", s.ambientState)
+	m.HandleFunc("PATCH /api/ambient", s.ambientSetMode)
+	m.HandleFunc("POST /api/ambient/judge", s.ambientJudge)
+	m.HandleFunc("POST /api/ambient/tasks", s.ambientCreateTask)
+	m.HandleFunc("GET /api/ambient/tasks", s.ambientTasks)
+	m.HandleFunc("DELETE /api/ambient/tasks/{id}", s.ambientDeleteTask)
+	m.HandleFunc("GET /api/ambient/wakewatchdog", s.ambientWakeWatchdog)
 
 	m.HandleFunc("GET /api/vcs/status", s.vcsStatus)
 	m.HandleFunc("GET /api/vcs/diff", s.vcsDiff)

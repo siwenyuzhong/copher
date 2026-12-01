@@ -2,8 +2,14 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -106,6 +112,23 @@ type Actor struct {
 	pubMu sync.Mutex
 	seq   uint64
 
+	// msgHashes remembers, per message id, the content hash of the snapshot that was
+	// last published. Engine code calls UpdateMessage at every structural boundary of
+	// a step — each tool start, each state migration — and each call used to push the
+	// whole message again: every part, every reasoning block, every tool result. On a
+	// long turn that is the same 30–100 KB snapshot re-sent hundreds of times, and a
+	// client reading the stream spends the turn parsing bytes it already has. A
+	// snapshot whose content did not change says nothing, so it is not sent; the
+	// fine-grained delta events carry what actually moved.
+	msgHashes map[string]string
+
+	// 流式快照落盘限频：persistAt 记每条消息最近一次持久化的时刻，persistDirty
+	// 是被限流窗口扣住、待 flush 写盘的消息 id，persistTimer 单飞那个 flush。
+	// 只影响 events 表的写盘密度，wire 广播照旧全量。
+	persistAt    map[string]time.Time
+	persistDirty map[string]bool
+	persistTimer *time.Timer
+
 	mailbox chan command
 	wg      sync.WaitGroup
 }
@@ -129,10 +152,17 @@ func newActor(mgr *Manager, meta core.Session, messages []core.Message, seq uint
 		steerForceNow: make(chan struct{}),
 		lastUsed:      time.Now(),
 		seq:           seq,
+		msgHashes:     map[string]string{},
 	}
 	a.pol = buildPolicy(mgr.cfg, meta.Agent, meta.Mode, approvals)
 	for i := range messages {
 		a.messages = append(a.messages, messages[i].Clone())
+	}
+	// Seed the hashes with what is already on disk, so reopening a session and
+	// updating an untouched message does not look like a change.
+	a.msgHashes = make(map[string]string, len(a.messages))
+	for _, m := range a.messages {
+		a.msgHashes[m.ID] = messageHash(m)
 	}
 	return a
 }
@@ -688,13 +718,24 @@ func (a *Actor) finishRun(err error) {
 	a.notifyLocked()
 	a.mu.Unlock()
 
-	if err != nil && !errors.Is(err, context.Canceled) {
-		a.SetStatus(core.StatusError)
-		a.Emit(core.EvTurnFailed, map[string]any{"sessionID": a.id, "error": err.Error()})
-	} else {
-		a.SetStatus(core.StatusIdle)
+	outcome := core.TurnOutcomeCompleted
+	status := core.StatusIdle
+	if errors.Is(err, context.Canceled) {
+		outcome = core.TurnOutcomeCancelled
+	} else if err != nil {
+		outcome = core.TurnOutcomeFailed
+		status = core.StatusError
 	}
-	a.Emit(core.EvSessionIdle, map[string]any{"sessionID": a.id})
+	a.updateMeta(func(s *core.Session) bool {
+		changed := s.Status != status || s.LastTurnOutcome != outcome
+		s.Status = status
+		s.LastTurnOutcome = outcome
+		return changed
+	})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		a.Emit(core.EvTurnFailed, map[string]any{"sessionID": a.id, "error": err.Error()})
+	}
+	a.Emit(core.EvSessionIdle, map[string]any{"sessionID": a.id, "outcome": outcome})
 	if hasNext {
 		// The claim and its heartbeat carry over to the next turn, so a watching
 		// process never sees the session go unclaimed mid-queue.
@@ -1216,8 +1257,9 @@ func (a *Actor) ApprovePlan(ctx context.Context) (core.Decision, error) {
 func (a *Actor) ContinueTurn(ctx context.Context, reason string) (core.Decision, error) {
 	a.mu.Lock()
 	muted := a.turnAskMuted
+	full := a.meta.Mode == core.ModeFull
 	a.mu.Unlock()
-	if muted {
+	if muted || full {
 		return core.DecisionAlways, nil
 	}
 	if !a.answerable() {
@@ -1324,12 +1366,29 @@ func (a *Actor) AppendMessage(m *core.Message) {
 	if cp.SessionID == "" {
 		cp.SessionID = a.id
 	}
+	hash := messageHash(cp)
 	a.mu.Lock()
 	a.messages = append(a.messages, cp)
+	// 新消息是一条结构边界：把它从限流窗口里放出来，保证第一条快照必落盘。
+	if a.persistDirty != nil {
+		delete(a.persistDirty, cp.ID)
+	}
 	a.mu.Unlock()
+	a.rememberHash(cp.ID, hash)
 	a.Save(core.EvMessageUpdated, cp)
 }
 
+// UpdateMessage replaces a message and publishes it, unless the snapshot says
+// exactly what the last published one already said. The engine calls this at every
+// structural boundary of a step, so the check is what keeps a long turn from
+// re-sending its whole transcript hundreds of times; see Actor.msgHashes.
+//
+// Durable writes are throttled separately from the wire. A streaming turn used to
+// persist a full snapshot on every delta, and a single wake task grew its event log
+// to thirty thousand rows / a hundred-plus megabytes — every later open of that
+// session paid for all of them. Live clients still see every snapshot (the wire
+// publish is never throttled); the store just keeps only what it needs: at most one
+// snapshot per message per window, plus the final one when the message completes.
 func (a *Actor) UpdateMessage(m *core.Message) {
 	if m == nil {
 		return
@@ -1338,6 +1397,7 @@ func (a *Actor) UpdateMessage(m *core.Message) {
 	if cp.SessionID == "" {
 		cp.SessionID = a.id
 	}
+	hash := messageHash(cp)
 	a.mu.Lock()
 	found := false
 	for i, existing := range a.messages {
@@ -1351,7 +1411,197 @@ func (a *Actor) UpdateMessage(m *core.Message) {
 		a.messages = append(a.messages, cp)
 	}
 	a.mu.Unlock()
-	a.Save(core.EvMessageUpdated, cp)
+	if !a.rememberHash(cp.ID, hash) {
+		// Same content as the snapshot already on the wire: nothing moved that a
+		// client would draw differently.
+		return
+	}
+	if a.persistSnapshot(cp) {
+		a.Save(core.EvMessageUpdated, cp)
+		a.mu.Lock()
+		if a.persistDirty != nil {
+			delete(a.persistDirty, cp.ID)
+		}
+		a.mu.Unlock()
+		return
+	}
+	// Inside the throttle window: publish to live subscribers without paying for a
+	// durable row, and let the flush timer write the newest state shortly after.
+	a.Emit(core.EvMessageUpdated, cp)
+	a.mu.Lock()
+	if a.persistDirty == nil {
+		a.persistDirty = map[string]bool{}
+	}
+	a.persistDirty[cp.ID] = true
+	a.mu.Unlock()
+	a.schedulePersistFlush()
+}
+
+// persistWindow is the minimum spacing between durable snapshots of one message
+// during a streaming turn. The flush timer closes the window, so the newest state
+// lands within it; a crash inside the window loses at most its length of streamed
+// tail, which the recovery path already closes as "interrupted".
+const persistWindow = 400 * time.Millisecond
+
+// persistSnapshot decides whether this snapshot is worth a durable row: the first
+// one after a quiet stretch, or any final one. It records the write when it
+// recommends one.
+func (a *Actor) persistSnapshot(m *core.Message) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	final := !m.CompletedAt.IsZero() || m.Error != ""
+	if !final {
+		if last, ok := a.persistAt[m.ID]; ok && time.Since(last) < persistWindow {
+			return false
+		}
+	}
+	if a.persistAt == nil {
+		a.persistAt = map[string]time.Time{}
+	}
+	a.persistAt[m.ID] = time.Now()
+	return true
+}
+
+// schedulePersistFlush arms (or re-arms) the timer that drains dirty snapshots.
+func (a *Actor) schedulePersistFlush() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.persistTimer != nil {
+		return
+	}
+	a.persistTimer = time.AfterFunc(persistWindow, a.flushPersist)
+}
+
+// flushPersist writes the newest in-memory state of every message whose snapshot
+// was held back by the throttle, then clears the schedule.
+func (a *Actor) flushPersist() {
+	a.mu.Lock()
+	if a.closed || len(a.persistDirty) == 0 {
+		a.persistTimer = nil
+		a.mu.Unlock()
+		return
+	}
+	ids := make([]string, 0, len(a.persistDirty))
+	for id := range a.persistDirty {
+		ids = append(ids, id)
+	}
+	a.persistDirty = nil
+	a.persistTimer = nil
+	a.mu.Unlock()
+
+	for _, id := range ids {
+		a.mu.Lock()
+		var m *core.Message
+		for _, existing := range a.messages {
+			if existing.ID == id {
+				m = existing.Clone()
+				break
+			}
+		}
+		a.mu.Unlock()
+		if m == nil {
+			continue
+		}
+		// 直接写最新状态，不再问窗口：flush 本来就在窗口之外，这里的任务是把
+		// 被扣住的快照收敛进 store，再判断一次窗口只会让尾巴悬着。
+		if a.persistAt == nil {
+			a.persistAt = map[string]time.Time{}
+		}
+		a.persistAt[m.ID] = time.Now()
+		a.Save(core.EvMessageUpdated, m)
+	}
+}
+
+// rememberHash records the content hash published for one message and reports
+// whether it differed from the one before.
+func (a *Actor) rememberHash(id, hash string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.msgHashes == nil {
+		a.msgHashes = map[string]string{}
+	}
+	if prev, ok := a.msgHashes[id]; ok && prev == hash {
+		return false
+	}
+	a.msgHashes[id] = hash
+	return true
+}
+
+// messageHash fingerprints everything a client draws from a message. Order is the
+// message's own, so two snapshots with the same content hash identically, and a
+// snapshot that only reorders or rewrites a part does not.
+func messageHash(m *core.Message) string {
+	h := sha256.New()
+	writeField := func(s string) {
+		var n [8]byte
+		binary.LittleEndian.PutUint64(n[:], uint64(len(s)))
+		h.Write(n[:])
+		h.Write([]byte(s))
+	}
+	writeField(m.ID)
+	writeField(m.SessionID)
+	writeField(m.Role)
+	writeField(m.Agent)
+	writeField(m.Model)
+	writeField(m.Error)
+	writeField(m.CreatedAt.UTC().Format(time.RFC3339Nano))
+	writeField(m.CompletedAt.UTC().Format(time.RFC3339Nano))
+	if m.Usage != nil {
+		writeField(strconv.Itoa(m.Usage.Input) + "/" + strconv.Itoa(m.Usage.Output) + "/" +
+			strconv.Itoa(m.Usage.CacheRead) + "/" + strconv.Itoa(m.Usage.CacheWrite) + "/" +
+			strconv.Itoa(m.Usage.ContextTokens) + "/" + strconv.FormatFloat(m.Usage.Cost, 'g', -1, 64))
+	}
+	for _, p := range m.Parts {
+		if p == nil {
+			writeField("\x00nil")
+			continue
+		}
+		writeField(p.ID)
+		writeField(p.Type)
+		writeField(p.Text)
+		writeField(p.State)
+		writeField(p.Mime)
+		writeField(p.URL)
+		if p.Tool != nil {
+			writeField(p.Tool.Name)
+			writeField(p.Tool.CallID)
+			writeField(p.Tool.State)
+			writeField(p.Tool.RawInput)
+			writeField(p.Tool.Output)
+			writeField(p.Tool.Error)
+			for _, img := range p.Tool.Images {
+				writeField(img)
+			}
+			if p.Tool.Terminal != nil {
+				b, err := json.Marshal(p.Tool.Terminal)
+				if err == nil {
+					writeField(string(b))
+				}
+			}
+			writeField(p.Tool.StartedAt.UTC().Format(time.RFC3339Nano))
+			writeField(p.Tool.EndedAt.UTC().Format(time.RFC3339Nano))
+			// Input is a map, which has no stable iteration order. Its keys are
+			// sorted and its values are rendered by encoding/json, so the same map
+			// always hashes the same way.
+			if len(p.Tool.Input) > 0 {
+				keys := make([]string, 0, len(p.Tool.Input))
+				for k := range p.Tool.Input {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					writeField(k)
+					b, err := json.Marshal(p.Tool.Input[k])
+					if err != nil {
+						writeField("\x00err")
+						continue
+					}
+					writeField(string(b))
+				}
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (a *Actor) Emit(typ string, data any) {
@@ -1380,13 +1630,10 @@ func (a *Actor) Delta(messageID, partID, field, delta string) {
 // call would: an approval a person gave is folded into this same engine when the session
 // loads.
 //
-// A command is runnable when a person named that exact command, and otherwise it is not.
-// The distinction matters because the answer cannot come from Check alone: bypass
-// Permissions answers every action with `{*, *, Allow}`, so under `-yolo` a plain Check
-// reports Allow for a command nobody has looked at. An acceptance command is a trust
-// decision about running repository text in this machine's shell, not a permission prompt
-// a mode was ever meant to answer for someone, so the approval record is what is looked
-// for here and the mode's widening is deliberately ignored.
+// A command is runnable when a person named that exact command, except in fullAccess,
+// which explicitly includes this gate. The distinction matters because the answer cannot
+// come from Check alone: bypassPermissions answers every action with `{*, *, Allow}`, so
+// under `-yolo` a plain Check reports Allow for a command nobody has looked at.
 func (a *Actor) CheckAcceptance(cmd string) policy.Effect {
 	if a.pol == nil {
 		return policy.Ask
@@ -1396,10 +1643,13 @@ func (a *Actor) CheckAcceptance(cmd string) policy.Effect {
 	if a.pol.Check("acceptance", []string{cmd}) == policy.Deny {
 		return policy.Deny
 	}
-	if !a.pol.ApprovedExactly("acceptance", cmd) {
-		return policy.Ask
+	a.mu.RLock()
+	full := a.meta.Mode == core.ModeFull
+	a.mu.RUnlock()
+	if full || a.pol.ApprovedExactly("acceptance", cmd) {
+		return policy.Allow
 	}
-	return policy.Allow
+	return policy.Ask
 }
 
 // Ask is the one gate every tool action passes, and therefore the one place that can
@@ -1744,7 +1994,13 @@ func (a *Actor) publish(typ string, data any, durable bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		err := a.mgr.store.AppendEvent(ctx, a.id, ev)
 		cancel()
-		if err != nil && !errors.Is(err, store.ErrNotFound) && a.mgr.log != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			// The session is gone: whatever this turn still has to say about it is
+			// said to nobody. Broadcasting it would only hand every client the row
+			// the person just deleted.
+			return
+		}
+		if err != nil && a.mgr.log != nil {
 			a.mgr.log.Error("append event", "session", a.id, "type", typ, "err", err)
 		}
 	}

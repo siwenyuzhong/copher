@@ -104,6 +104,33 @@ func TestPresetBypassStillDenies(t *testing.T) {
 	}
 }
 
+func TestPresetFullAccessAllowsEverythingButHardDenials(t *testing.T) {
+	e := engineFor("fullAccess", nil)
+	for _, tc := range []struct {
+		action string
+		args   []string
+	}{
+		{"edit", []string{"src/main.go"}},
+		{"read", []string{"app/.env"}},
+		{"external_directory", []string{"/etc/hosts"}},
+		{"shell", ShellSegments("rm -rf build")},
+		{"git", []string{"git:commit"}},
+		{"browser", []string{"https://example.com"}},
+		{"acceptance", []string{"go test ./..."}},
+	} {
+		if got := e.Check(tc.action, tc.args); got != Allow {
+			t.Errorf("fullAccess %s %v = %v, want allow", tc.action, tc.args, got)
+		}
+	}
+
+	e = New(append(Defaults(), Preset("fullAccess")...), []Rule{
+		{Action: "shell", Resource: "rm -rf / *", Effect: Deny},
+	})
+	if got := e.Check("shell", ShellSegments("rm -rf / etc")); got != Deny {
+		t.Fatalf("configured deny under fullAccess = %v, want deny", got)
+	}
+}
+
 // TestPresetPlanBeatsStoredApproval is the reason planning lives in the hard deny
 // layer: an "always allow edit" recorded in an earlier session must not survive
 // the switch to plan.
@@ -145,7 +172,7 @@ func TestPresetUnknownModeAddsNothing(t *testing.T) {
 
 func TestPresetGitWritesAskAndPlanDenies(t *testing.T) {
 	// Inspecting the repository is as quiet as reading a file, in every mode.
-	for _, mode := range []string{"default", "acceptEdits", "plan", "bypassPermissions"} {
+	for _, mode := range []string{"default", "acceptEdits", "plan", "bypassPermissions", "fullAccess"} {
 		e := engineFor(mode, nil)
 		for _, op := range []string{"git:status", "git:diff", "git:log", "git:show"} {
 			if got := e.Check("git", []string{op}); got != Allow {

@@ -42,7 +42,7 @@ impl Server {
     }
 
     /// The token this app run has been using, if it has started one yet.
-    fn cached_token(&self) -> Option<String> {
+    pub fn cached_token(&self) -> Option<String> {
         self.token.lock().unwrap().clone()
     }
 
@@ -50,12 +50,16 @@ impl Server {
         *self.token.lock().unwrap() = Some(token.to_string());
     }
 
+    /// 当前生效的 `(port, token)`，给唤醒/通知小窗构造同源地址用。
+    pub fn served_address(&self) -> Option<(u16, String)> {
+        self.served.lock().unwrap().clone()
+    }
+
     /// True when a fresh sidecar would answer on the very address the window is on,
     /// which is the case that no longer needs a navigation. Records the pair either
     /// way, so the next start compares against this one.
     pub fn serves_same_address(&self, port: u16, token: &str) -> bool {
-        let same = *self.served.lock().unwrap()
-            == Some((port, token.to_string()));
+        let same = *self.served.lock().unwrap() == Some((port, token.to_string()));
         *self.served.lock().unwrap() = Some((port, token.to_string()));
         same
     }
@@ -126,7 +130,9 @@ fn preferred_port(app: &AppHandle) -> Option<u16> {
     if !PORT_RANGE.contains(&port) {
         return None;
     }
-    TcpListener::bind(("127.0.0.1", port)).is_ok().then_some(port)
+    TcpListener::bind(("127.0.0.1", port))
+        .is_ok()
+        .then_some(port)
 }
 
 fn remember_port(app: &AppHandle, port: u16) {
@@ -188,7 +194,11 @@ fn healthy(port: u16) -> bool {
 
 /// Spawns the sidecar and waits for it to answer, once on a second port if the
 /// first was taken.
-pub async fn start(app: &AppHandle, workspace: PathBuf, db: Option<String>) -> Result<Started, String> {
+pub async fn start(
+    app: &AppHandle,
+    workspace: PathBuf,
+    db: Option<String>,
+) -> Result<Started, String> {
     let mut reason = String::from("copher serve 没能在 15 秒内响应 /healthz");
     let mut avoid: Vec<u16> = Vec::new();
     for _ in 0..2 {
@@ -283,7 +293,9 @@ async fn spawn(
         .env("PATH", &path)
         .env("COPHER_DESKTOP", "1");
 
-    let (events, child) = command.spawn().map_err(|e| format!("启动 copher serve 失败: {e}"))?;
+    let (events, child) = command
+        .spawn()
+        .map_err(|e| format!("启动 copher serve 失败: {e}"))?;
     let pid = app.state::<Server>().claim(child);
 
     // Written before the window can load: when the server fails, whether PATH was
@@ -347,7 +359,7 @@ fn pump_logs(
     });
 }
 
-fn append_line(log_path: &PathBuf, line: &str) -> std::io::Result<()> {
+pub(crate) fn append_line(log_path: &PathBuf, line: &str) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -389,7 +401,8 @@ mod tests {
             "/capabilities/default.json"
         ))
         .expect("the capability file sits beside this source");
-        let doc: serde_json::Value = serde_json::from_str(&raw).expect("the capability file is JSON");
+        let doc: serde_json::Value =
+            serde_json::from_str(&raw).expect("the capability file is JSON");
         let listed: Vec<String> = doc["remote"]["urls"]
             .as_array()
             .expect("remote.urls is a list")

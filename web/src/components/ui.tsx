@@ -61,6 +61,41 @@ export function Spin({ children, className }: { children: React.ReactNode; class
   return <span className={cn("anim-spin inline-flex shrink-0 items-center justify-center", className)}>{children}</span>;
 }
 
+// 滑动开关：复用 JobsPanel 的视觉，抽成一个可复用的控件。
+export function Switch({
+  checked,
+  onChange,
+  disabled,
+  title,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+  title?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      title={title}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        "relative h-5 w-9 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+        checked ? "border-accent/60 bg-accent-soft" : "border-line bg-sunken",
+      )}
+    >
+      <span
+        className={cn(
+          "absolute top-0.5 h-4 w-4 rounded-full shadow transition-all",
+          checked ? "left-[18px] bg-accent" : "left-0.5 bg-line-strong",
+        )}
+      />
+    </button>
+  );
+}
+
 export function Spinner({ size = 12, className }: { size?: number; className?: string }) {
   return (
     <span

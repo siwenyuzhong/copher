@@ -1,12 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Download, KeyRound, RefreshCw, RotateCcw, RotateCw } from "lucide-react";
-import { btn, btnGhost, btnPrimary, cn, panelCls, Pill } from "./ui";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, Download, EyeOff, ImagePlus, KeyRound, RefreshCw, RotateCcw, RotateCw, Server, Trash2 } from "lucide-react";
+import { btn, btnGhost, btnPrimary, cn, panelCls, Pill, Switch } from "./ui";
 import { api, getToken } from "@/lib/api";
-import { isDesktop, relaunch } from "@/lib/desktop";
+import {
+  ambientCollapse,
+  ambientGetMode,
+  ambientRestore,
+  ambientSetMode,
+  chooseWallpaper,
+  isDesktopNative,
+  relaunch,
+} from "@/lib/desktop";
 import { useFetch } from "@/lib/useFetch";
 import { fmtTokens } from "@/lib/format";
+import { api as adminApi } from "./freetokens/api";
 import { fontStack, useStore, type Theme } from "@/store/useStore";
 
 // 设置面板集中放「这个界面怎么显示」与「这个界面连的是谁」两类信息，
@@ -23,6 +32,11 @@ export function SettingsPanel() {
   const setSplashEnabled = useStore((s) => s.setSplashEnabled);
   const flowAuto = useStore((s) => s.flowAuto);
   const setFlowAuto = useStore((s) => s.setFlowAuto);
+  const wallpaper = useStore((s) => s.wallpaper);
+  const setWallpaper = useStore((s) => s.setWallpaper);
+  const welcomePersistent = useStore((s) => s.welcomePersistent);
+  const setWelcomePersistent = useStore((s) => s.setWelcomePersistent);
+  const [wallpaperZone, setWallpaperZone] = useState<"a" | "b" | "c">("a");
   const fontUI = useStore((s) => s.fontUI);
   const setFontUI = useStore((s) => s.setFontUI);
   const fontCode = useStore((s) => s.fontCode);
@@ -31,13 +45,16 @@ export function SettingsPanel() {
   const workdir = useStore((s) => s.workdir);
   const project = useStore((s) => s.project);
   const serverUp = useStore((s) => s.serverUp);
+  const connectionBase = useStore((s) => s.connectionBase);
   const boot = useStore((s) => s.boot);
   const clearToken = useStore((s) => s.clearToken);
   const toast = useStore((s) => s.toast);
 
   const token = getToken();
 
-  // 今日 Tokens 统计：只取当天的用量，跨天之后自然归零（后端按本地午夜起算）。
+  // 今日 Tokens 统计：Copher 会话用量（sidecar 按本地午夜起算）加上 FreeTokens
+  // 网关按 sk 记录的当日用量。两者数据源独立：外部客户端用 sk 消耗的 token 不会
+  // 出现在 Copher 的 message.updated 事件里，所以设置页要把网关那部分也并进来。
   const { data: usage, loading: usageLoading, reload: reloadUsage } = useFetch<{
     input: number;
     output: number;
@@ -45,11 +62,41 @@ export function SettingsPanel() {
     cacheWrite: number;
     total: number;
   }>("/api/usage/today");
+  const [gatewayUsage, setGatewayUsage] = useState<number | null>(null);
+  const reloadGatewayUsage = useCallback(() => {
+    if (!isDesktopNative()) return;
+    void adminApi<{ keys: { secret: string; used_today: number }[] }>("GET", "/admin/usage")
+      .then((u) =>
+        setGatewayUsage(
+          (u?.keys ?? []).reduce((sum, k) => sum + (Number(k.used_today) || 0), 0),
+        ),
+      )
+      .catch(() => setGatewayUsage(null));
+  }, []);
+  useEffect(() => {
+    reloadGatewayUsage();
+  }, [reloadGatewayUsage]);
+  const reloadAllUsage = useCallback(() => {
+    void reloadUsage();
+    reloadGatewayUsage();
+  }, [reloadGatewayUsage, reloadUsage]);
+  const totalUsage = (usage?.total ?? 0) + (gatewayUsage ?? 0);
 
   // 本机字体清单：桌面壳的 WKWebView 拿不到 Local Font Access，列表由 sidecar
   // 读本机字体文件给出（读一次缓存住，字体没装就不在列表里）。
   const fontList = useFetch<{ fonts: string[] }>("/api/fonts");
   const fontOptions = fontList.data?.fonts ?? [];
+
+  const pickWallpaper = useCallback(async () => {
+    try {
+      const data = await chooseWallpaper();
+      if (data === null) return;
+      setWallpaper(wallpaperZone, { image: data });
+      toast(t("settings.wallpaperSet"), "success");
+    } catch {
+      toast(t("settings.wallpaperFailed"), "error");
+    }
+  }, [setWallpaper, t, toast, wallpaperZone]);
 
   return (
     <div className="space-y-3.5">
@@ -60,6 +107,7 @@ export function SettingsPanel() {
             { value: "light", label: t("settings.light") },
             { value: "monokai", label: t("settings.monokai") },
             { value: "beige", label: t("settings.beige") },
+            { value: "pink", label: t("settings.pink") },
           ]}
           value={theme}
           onChange={(v) => setTheme(v as Theme)}
@@ -99,7 +147,18 @@ export function SettingsPanel() {
         />
       </Group>
 
-      {isDesktop() ? (
+      <Group label={t("settings.welcomePersistent")}>
+        <div className="flex items-center justify-between rounded-[10px] border border-line bg-sunken px-2.5 py-2">
+          <span className="text-[12px] text-muted">{t("settings.welcomePersistentHint")}</span>
+          <Switch
+            checked={welcomePersistent}
+            onChange={setWelcomePersistent}
+            title={t("settings.welcomePersistent")}
+          />
+        </div>
+      </Group>
+
+      {isDesktopNative() ? (
         <Group label={t("settings.flowAuto")}>
           <Segmented
             options={[
@@ -111,6 +170,86 @@ export function SettingsPanel() {
           />
         </Group>
       ) : null}
+
+      {isDesktopNative() ? (
+        <Group label={t("settings.wallpaper")}>
+          <div className="rounded-[10px] border border-line bg-sunken p-2.5">
+            <Segmented
+              options={[
+                { value: "a", label: t("settings.wallpaperZoneA") },
+                { value: "b", label: t("settings.wallpaperZoneB") },
+                { value: "c", label: t("settings.wallpaperZoneC") },
+              ]}
+              value={wallpaperZone}
+              onChange={(v) => setWallpaperZone(v as "a" | "b" | "c")}
+            />
+            {(() => {
+              const cfg = wallpaper[wallpaperZone];
+              const [px, py] = cfg.position;
+              return (
+                <>
+                  <div
+                    className="relative mb-2 mt-2 h-28 w-full cursor-crosshair overflow-hidden rounded-md border border-line bg-cover"
+                    style={cfg.image ? { backgroundImage: `url("${cfg.image}")`, backgroundSize: "cover", backgroundPosition: `${px}% ${py}%` } : undefined}
+                    onPointerDown={(e) => {
+                      if (!cfg.image) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const x = Math.max(0, Math.min(100, Math.round(((e.clientX - rect.left) / rect.width) * 100)));
+                      const y = Math.max(0, Math.min(100, Math.round(((e.clientY - rect.top) / rect.height) * 100)));
+                      setWallpaper(wallpaperZone, { position: [x, y] });
+                    }}
+                    title={t("settings.wallpaperPositionHint")}
+                  >
+                    {cfg.image ? (
+                      <span
+                        className="pointer-events-none absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-accent shadow-pop"
+                        style={{ left: `${px}%`, top: `${py}%` }}
+                      />
+                    ) : null}
+                  </div>
+                  <p className="mb-2 text-[11px] leading-relaxed text-faint">{t("settings.wallpaperHint")}</p>
+                  <div className="mb-2.5">
+                    <div className="mb-1 flex items-center justify-between text-[11px] text-muted">
+                      <span>{t("settings.wallpaperClarity")}</span>
+                      <span className="font-mono text-fg">{cfg.clarity}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={cfg.clarity}
+                      onChange={(e) => setWallpaper(wallpaperZone, { clarity: Number(e.target.value) })}
+                      className="h-1.5 w-full cursor-pointer accent-accent"
+                      aria-label={t("settings.wallpaperClarity")}
+                    />
+                  </div>
+                  <div className="flex gap-1.5">
+                    <button onClick={() => void pickWallpaper()} className={cn(btn, "flex-1 justify-center gap-1.5")}>
+                      <ImagePlus size={13} />
+                      {cfg.image ? t("settings.wallpaperChange") : t("settings.wallpaperPick")}
+                    </button>
+                    {cfg.image ? (
+                      <button
+                        onClick={() => {
+                          setWallpaper(wallpaperZone, { image: null });
+                          toast(t("settings.wallpaperCleared"), "success");
+                        }}
+                        className={cn(btnGhost, "justify-center gap-1.5")}
+                        title={t("settings.wallpaperClear")}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </Group>
+      ) : null}
+
+      {isDesktopNative() ? <AmbientSection toast={toast} /> : null}
 
       <Group label={t("settings.fontUI")}>
         <FontField
@@ -147,7 +286,7 @@ export function SettingsPanel() {
         label={t("settings.usageToday")}
         action={
           <button
-            onClick={() => reloadUsage()}
+            onClick={() => reloadAllUsage()}
             className={cn(btnGhost, "px-1.5")}
             title={t("files.refresh")}
           >
@@ -155,23 +294,28 @@ export function SettingsPanel() {
           </button>
         }
       >
-        {usageLoading && !usage ? (
+        {usageLoading && !usage && gatewayUsage === null ? (
           <div className="flex items-center justify-center py-3 text-[11.5px] text-faint">
             {t("settings.usageLoading")}
           </div>
-        ) : usage ? (
+        ) : usage || gatewayUsage !== null ? (
           <div className="space-y-2">
             <div className="flex items-baseline gap-2">
               <span className="font-mono text-[22px] font-medium leading-none text-accent">
-                {fmtTokens(usage.total)}
+                {fmtTokens(totalUsage)}
               </span>
               <span className="text-[11px] text-faint">{t("settings.usageTotal")}</span>
             </div>
             <div className="grid grid-cols-3 gap-1.5">
-              <UsageCell label={t("settings.usageInput")} value={usage.input} />
-              <UsageCell label={t("settings.usageOutput")} value={usage.output} />
-              <UsageCell label={t("settings.usageCache")} value={usage.cacheRead + usage.cacheWrite} />
+              <UsageCell label={t("settings.usageInput")} value={usage?.input ?? 0} />
+              <UsageCell label={t("settings.usageOutput")} value={usage?.output ?? 0} />
+              <UsageCell label={t("settings.usageCache")} value={(usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0)} />
             </div>
+            {gatewayUsage !== null ? (
+              <div className="text-[10.5px] text-faint">
+                {t("settings.usageGateway")} {fmtTokens(gatewayUsage)}
+              </div>
+            ) : null}
           </div>
         ) : (
           <div className="py-3 text-center text-[11.5px] text-faint">—</div>
@@ -192,6 +336,15 @@ export function SettingsPanel() {
             <span className="truncate font-mono text-muted">{project}</span>
           </div>
         ) : null}
+        {connectionBase ? (
+          <div className="flex items-center gap-2 text-[12px]">
+            <span className="flex min-w-0 items-center gap-1.5 text-faint">
+              <Server size={11} />
+              server
+            </span>
+            <span className="truncate font-mono text-muted">{connectionBase}</span>
+          </div>
+        ) : null}
         <div className="flex items-center gap-2 text-[12px]">
           <span className="flex min-w-0 items-center gap-1.5 text-faint">
             <KeyRound size={11} />
@@ -208,6 +361,9 @@ export function SettingsPanel() {
             {t("auth.clear")}
           </button>
         </div>
+        {connectionBase ? (
+          <p className="text-[10.5px] leading-relaxed text-faint">{t("settings.connectionHint")}</p>
+        ) : null}
       </div>
 
       <UpdateSection />
@@ -218,6 +374,176 @@ export function SettingsPanel() {
         </p>
       ) : null}
     </div>
+  );
+}
+
+// 唤醒模式：桌面壳专属。开关同时写入壳的设置（窗口形态与快捷键）和 sidecar 的
+// /api/ambient（模式状态、任务目录）。也可以在对话里用「开启唤醒模式」让 Agent
+// 调用同名工具打开，这里是手动入口。
+function AmbientSection({ toast }: { toast: (msg: string) => void }) {
+  const t = useStore((s) => s.t);
+  const [wake, setWake] = useState(false);
+  const [wakeModel, setWakeModel] = useState("");
+  const [hotkey, setHotkey] = useState("CommandOrControl+Shift+W");
+  const [saving, setSaving] = useState(false);
+  const models = useStore((s) => s.models);
+  const pickable = useMemo(
+    () => models.filter((m) => m.ref && !m.hidden),
+    [models],
+  );
+  const label = (ref: string) => {
+    const m = models.find((x) => x.ref === ref);
+    return m?.name || ref;
+  };
+
+  useEffect(() => {
+    let alive = true;
+    void ambientGetMode().then((s) => {
+      if (!alive || !s) return;
+      setWake(!!s.wake);
+      if (s.wake_hotkey) setHotkey(s.wake_hotkey);
+    });
+    // 模型只存在 sidecar 的 ambient 状态里，壳的设置里没有。
+    void api<{
+      modes?: Record<string, { enabled?: boolean; model?: string; hotkey?: string }>;
+    }>("/api/ambient")
+      .then((s) => {
+        if (!alive) return;
+        if (s.modes?.wake?.model) setWakeModel(s.modes.wake.model);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const toggle = useCallback(
+    async (enabled: boolean) => {
+      setSaving(true);
+      try {
+        const shell = await ambientSetMode("wake", enabled, hotkey);
+        setWake(!!shell.wake);
+        if (shell.wake_hotkey) setHotkey(shell.wake_hotkey);
+        await api("/api/ambient", {
+          method: "PATCH",
+          body: { mode: "wake", enabled },
+        });
+        if (enabled) await ambientCollapse("wake");
+        else await ambientRestore();
+        toast(enabled ? t("settings.wakeOn") : t("settings.wakeOff"));
+      } catch (e) {
+        toast(`${t("settings.saveFailed")}: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [hotkey, toast, t]
+  );
+
+  const saveModel = useCallback(
+    async (model: string) => {
+      setWakeModel(model);
+      try {
+        await api("/api/ambient", {
+          method: "PATCH",
+          body: { mode: "wake", model },
+        });
+        toast(t("settings.wakeModelSaved"));
+      } catch (e) {
+        toast(`${t("settings.saveFailed")}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [toast, t]
+  );
+
+  const saveHotkey = useCallback(async () => {
+    setSaving(true);
+    try {
+      const shell = await ambientSetMode("wake", wake, hotkey);
+      if (shell.wake_hotkey) setHotkey(shell.wake_hotkey);
+      toast(t("settings.wakeHotkeySaved"));
+    } catch (e) {
+      toast(`${t("settings.saveFailed")}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSaving(false);
+    }
+  }, [wake, hotkey, toast, t]);
+
+  const rowCls = "flex items-center gap-2.5 text-[12px]";
+
+  return (
+    <Group label={t("settings.wakeMode")}>
+      <div className="space-y-2.5">
+        <div className={rowCls}>
+          <Segmented
+            options={[
+              { value: "on", label: t("settings.on") },
+              { value: "off", label: t("settings.off") },
+            ]}
+            value={wake ? "on" : "off"}
+            onChange={(v) => {
+              if (v !== (wake ? "on" : "off")) void toggle(v === "on");
+            }}
+          />
+          {wake ? (
+            <button
+              type="button"
+              title={t("settings.wakeHide")}
+              aria-label={t("settings.wakeHide")}
+              disabled={saving}
+              onClick={() => void ambientCollapse("wake")}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-sunken text-muted transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <EyeOff size={13} />
+            </button>
+          ) : null}
+        </div>
+
+        {/* 任务模型：标题一行、选择器另起一行并占满宽度。选项名（供应商 + 模型全名）
+            动辄二三十个字符，和标题挤在同一行时下拉会被压到只剩一两个字的宽度。 */}
+        <div className="space-y-1.5">
+          <label htmlFor="wake-model" className="block text-[11px] text-faint">
+            {t("settings.wakeModel")}
+          </label>
+          <span className="relative flex h-7 w-full items-center">
+            <select
+              id="wake-model"
+              value={wakeModel}
+              disabled={saving}
+              onChange={(e) => void saveModel(e.target.value)}
+              className="h-full w-full appearance-none truncate rounded-md border border-line bg-surface pr-7 pl-2 text-[11.5px] text-fg outline-none transition-colors hover:border-line-strong focus:border-accent disabled:opacity-50"
+            >
+              <option value="">{t("settings.wakeModelDefault")}</option>
+              {pickable.map((m) => (
+                <option key={m.ref} value={m.ref} title={label(m.ref)}>
+                  {label(m.ref)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={11} className="pointer-events-none absolute right-2 text-faint" />
+          </span>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="wake-hotkey" className="block text-[11px] text-faint">
+            {t("settings.wakeHotkey")}
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="wake-hotkey"
+              value={hotkey}
+              onChange={(e) => setHotkey(e.target.value)}
+              disabled={saving || !wake}
+              className="min-w-0 flex-1 rounded-[7px] border border-line bg-sunken px-2 py-1 font-mono text-[11.5px] text-fg"
+              placeholder="CommandOrControl+Shift+W"
+            />
+            <button onClick={() => void saveHotkey()} disabled={saving || !wake} className={cn(btn, "px-2")}>
+              {t("common.save")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Group>
   );
 }
 
@@ -369,7 +695,7 @@ function UpdateSection() {
       {done ? (
         <div className="flex items-center gap-2 text-[12px]">
           <Pill tone="ok">{t("settings.updateDone")}</Pill>
-          {isDesktop() ? (
+          {isDesktopNative() ? (
             <button
               onClick={() => void relaunch()}
               className={cn(btnPrimary, "ml-auto")}

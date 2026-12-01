@@ -76,7 +76,10 @@ mod tests {
             "a stray separator: {got}"
         );
         for entry in entries(&got) {
-            assert!(Path::new(entry).is_dir(), "listed a missing directory {entry}");
+            assert!(
+                Path::new(entry).is_dir(),
+                "listed a missing directory {entry}"
+            );
         }
     }
 

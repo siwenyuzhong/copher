@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"copher/internal/agent"
+	"copher/internal/ambient"
 	"copher/internal/blob"
 	"copher/internal/commands"
 	"copher/internal/config"
@@ -109,6 +110,9 @@ type App struct {
 	// It is always non-nil when the server is built: the phone keeps a long
 	// connection here and the session layer broadcasts permission requests to it.
 	Mobile *mobile.Hub
+	// Ambient owns the always-on wake mode and the background tasks it spawns.
+	// tasks they create. Nil only when construction failed, which is logged.
+	Ambient *ambient.Manager
 
 	closeOnce sync.Once
 	// retentionCancel is how Close reaches the pruning goroutine, and retentionWG is
@@ -409,6 +413,22 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 
 	a.VCS = vcs.Open(cfg.Root, cfg.VCS)
 
+	amb, err := ambient.New(ambient.Deps{
+		Sessions:   mgr,
+		Providers:  providers,
+		Model:      cfg.Model,
+		SmallModel: cfg.SmallModel,
+		Workdir:    cfg.Workdir,
+		StateDir:   StateDir(),
+		Mobile:     a.Mobile,
+		Log:        log,
+	})
+	if err != nil {
+		log.Warn("ambient modes unavailable", "err", err)
+	} else {
+		a.Ambient = amb
+	}
+
 	a.HTTP = httpapi.New(httpapi.Deps{
 		Cfg:       cfg,
 		Store:     st,
@@ -432,6 +452,7 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		Started:   time.Now(),
 		Push:      a.Push,
 		Mobile:    a.Mobile,
+		Ambient:   a.Ambient,
 	})
 	return a, nil
 }
@@ -467,6 +488,9 @@ func (a *App) Close() {
 		// and closing the sessions underneath it would leave the outcome unwritten.
 		if a.Jobs != nil {
 			a.Jobs.Stop()
+		}
+		if a.Ambient != nil {
+			_ = a.Ambient.Close()
 		}
 		// Retention is the other loop that outlives the call that started it, and it
 		// goes the same way: stop, then wait for the pass that was already deleting.

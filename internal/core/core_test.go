@@ -34,17 +34,17 @@ func TestClipBytesNeverSplitsACharacter(t *testing.T) {
 	}
 }
 
-// The mode cycle is what Shift+Tab walks and what a schema lists: a mode added to
-// the constants but not to Modes would be unreachable, and one in Modes that
+// The mode list is what schemas and selectors present: a mode added to the
+// constants but not to Modes would be unreachable, and one in Modes that
 // ModeValid rejects would be a validation hole.
 func TestModesAreListedAndValidatedTogether(t *testing.T) {
-	want := []string{ModeDefault, ModeAccept, ModePlan, ModeBypass}
+	want := []string{ModeDefault, ModeAccept, ModePlan, ModeBypass, ModeFull}
 	if len(Modes) != len(want) {
 		t.Fatalf("Modes = %v, want %v", Modes, want)
 	}
 	for i, m := range want {
 		if Modes[i] != m {
-			t.Fatalf("Modes[%d] = %q, want %q: the Shift+Tab cycle order is load-bearing", i, Modes[i], m)
+			t.Fatalf("Modes[%d] = %q, want %q", i, Modes[i], m)
 		}
 		if !ModeValid(m) {
 			t.Fatalf("ModeValid(%q) = false for a listed mode", m)

@@ -21,7 +21,9 @@ import (
 	"copher/internal/core"
 	"copher/internal/id"
 	"copher/internal/session"
+	"copher/internal/store"
 	"copher/internal/undo"
+	"copher/internal/vcs"
 )
 
 func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +153,9 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	if err := s.d.Sessions.Delete(r.Context(), r.PathValue("id")); err != nil {
 		s.fail(w, err)
 		return
+	}
+	if s.d.Ambient != nil {
+		s.d.Ambient.ReconcileSession(r.PathValue("id"))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -406,13 +411,49 @@ func (s *Server) revert(w http.ResponseWriter, r *http.Request, redo bool) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// messages reports the session's transcript. A long session holds thousands of
+// messages and megabytes of text, and a client that is opening it only draws the
+// tail to begin with — so the whole transcript is not the answer the first request
+// needs. `limit` asks for the newest N, and `before` walks backwards from a message
+// id the client already holds when it reaches the top of what it has. Without a
+// limit the whole transcript is returned, which is what the CLI and older clients
+// still read.
 func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 	a, err := s.actor(r)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": a.Messages()})
+	all := a.Messages()
+	limit := queryInt(r, "limit", 0)
+	if limit <= 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"messages": all, "hasMore": false})
+		return
+	}
+	end := len(all)
+	if before := strings.TrimSpace(r.URL.Query().Get("before")); before != "" {
+		idx := -1
+		for i, m := range all {
+			if m != nil && m.ID == before {
+				idx = i
+				break
+			}
+		}
+		if idx >= 0 {
+			end = idx
+		}
+	}
+	start := end - limit
+	if start < 0 {
+		start = 0
+	}
+	if start > end {
+		start = end
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"messages": all[start:end],
+		"hasMore":  start > 0,
+	})
 }
 
 func (s *Server) permissions(w http.ResponseWriter, r *http.Request) {
@@ -577,12 +618,58 @@ func (s *Server) deleteApproval(w http.ResponseWriter, r *http.Request) {
 
 // vcs
 
+// vcsRepo resolves the repository a VCS request should use. When the request
+// names a session, that session's working directory wins: the Git page follows
+// the conversation the person is looking at, which may sit in a repository
+// other than the one the daemon was started in. Without a session the call
+// keeps the server's startup repo, so old clients and API callers behave as
+// before. A session held by another tenant is reported as not found, never as
+// "not a git repository" — the two answers leak different things.
+//
+// The lookup is deliberately cheap: vcs.Open runs one `git rev-parse` with a
+// short timeout, the same work the git tool already does on every call.
+func (s *Server) vcsRepo(w http.ResponseWriter, r *http.Request) *vcs.Repo {
+	sid := r.URL.Query().Get("session")
+	if sid == "" {
+		if !s.d.VCS.Available() {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "not a git repository"})
+			return nil
+		}
+		return s.d.VCS
+	}
+	a, err := s.d.Sessions.Get(r.Context(), sid)
+	if err != nil {
+		s.fail(w, err)
+		return nil
+	}
+	if !s.sameTenant(r, a.Meta().ProjectID) {
+		s.fail(w, store.ErrNotFound)
+		return nil
+	}
+	loc := a.Workdir()
+	if loc == "" {
+		return s.d.VCS
+	}
+	repo := vcs.Open(loc, s.d.Cfg.VCS)
+	if repo.Available() {
+		return repo
+	}
+	// An unavailable config is a different answer from a directory that is not
+	// a repository; both are already what the git tool reports to the model.
+	if !s.d.Cfg.VCS.Enabled {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "version control is disabled in configuration"})
+		return nil
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{"error": loc + " is not a git repository"})
+	return nil
+}
+
 func (s *Server) vcsStatus(w http.ResponseWriter, r *http.Request) {
-	if !s.d.VCS.Available() {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "not a git repository"})
+	repo := s.vcsRepo(w, r)
+	if repo == nil {
 		return
 	}
-	st, err := s.d.VCS.Status(r.Context())
+	st, err := repo.Status(r.Context())
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -591,11 +678,11 @@ func (s *Server) vcsStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) vcsDiff(w http.ResponseWriter, r *http.Request) {
-	if !s.d.VCS.Available() {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "not a git repository"})
+	repo := s.vcsRepo(w, r)
+	if repo == nil {
 		return
 	}
-	diff, err := s.d.VCS.Diff(r.Context(), r.URL.Query().Get("path"), queryBool(r, "staged"))
+	diff, err := repo.Diff(r.Context(), r.URL.Query().Get("path"), queryBool(r, "staged"))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -604,11 +691,11 @@ func (s *Server) vcsDiff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) vcsLog(w http.ResponseWriter, r *http.Request) {
-	if !s.d.VCS.Available() {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "not a git repository"})
+	repo := s.vcsRepo(w, r)
+	if repo == nil {
 		return
 	}
-	commits, err := s.d.VCS.Log(r.Context(), queryInt(r, "n", 20))
+	commits, err := repo.Log(r.Context(), queryInt(r, "n", 20))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -617,8 +704,8 @@ func (s *Server) vcsLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) vcsSnapshot(w http.ResponseWriter, r *http.Request) {
-	if !s.d.VCS.Available() {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "not a git repository"})
+	repo := s.vcsRepo(w, r)
+	if repo == nil {
 		return
 	}
 	if !s.d.Cfg.VCS.Snapshots {
@@ -636,7 +723,7 @@ func (s *Server) vcsSnapshot(w http.ResponseWriter, r *http.Request) {
 	if body.Label == "" {
 		body.Label = "manual"
 	}
-	hash, err := s.d.VCS.Snapshot(r.Context(), body.Label)
+	hash, err := repo.Snapshot(r.Context(), body.Label)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -647,8 +734,8 @@ func (s *Server) vcsSnapshot(w http.ResponseWriter, r *http.Request) {
 // vcsPush is the Git page's one button: stage, commit when there is something to
 // commit, and push to the branch's upstream.
 func (s *Server) vcsPush(w http.ResponseWriter, r *http.Request) {
-	if !s.d.VCS.Available() {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "not a git repository"})
+	repo := s.vcsRepo(w, r)
+	if repo == nil {
 		return
 	}
 	var body struct {
@@ -659,7 +746,7 @@ func (s *Server) vcsPush(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res, err := s.d.VCS.Push(r.Context(), body.Message)
+	res, err := repo.Push(r.Context(), body.Message)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -671,11 +758,11 @@ func (s *Server) vcsPush(w http.ResponseWriter, r *http.Request) {
 // the per-commit push buttons on the log tab, used to retry a push that failed
 // after the commit had already succeeded.
 func (s *Server) vcsPushOnly(w http.ResponseWriter, r *http.Request) {
-	if !s.d.VCS.Available() {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "not a git repository"})
+	repo := s.vcsRepo(w, r)
+	if repo == nil {
 		return
 	}
-	res, err := s.d.VCS.PushOnly(r.Context())
+	res, err := repo.PushOnly(r.Context())
 	if err != nil {
 		s.fail(w, err)
 		return

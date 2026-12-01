@@ -38,6 +38,51 @@
   --shadow-pop: 0 2px 6px rgb(0 0 0 / 0.18), 0 24px 48px -20px rgb(0 0 0 / 0.45);
 }
 
+/* 桌面壁纸：A/B/C 三区各自独立，区域 class 决定用哪一套 --wallpaper-* 变量。
+   每区都是一张完整图片按自己的百分比位置展示；色纱在上、图片在下。 */
+html[data-wallpaper-a] [data-wallpaper-zone="a"].wallpapered,
+html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered,
+html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered {
+  background-image:
+    linear-gradient(rgb(var(--wallpaper-veil-rgb) / var(--wallpaper-veil)), rgb(var(--wallpaper-veil-rgb) / var(--wallpaper-veil))),
+    var(--wallpaper);
+  background-size: auto, cover;
+  background-position: center, var(--wallpaper-position);
+  background-repeat: repeat, no-repeat;
+  /* 覆盖 tailwind 的 bg-surface / bg-surface/60 实色，让壁纸透出来 */
+  background-color: transparent;
+}
+html[data-wallpaper-a] [data-wallpaper-zone="a"].wallpapered { --wallpaper: var(--wallpaper-a); --wallpaper-veil: var(--wallpaper-a-veil); --wallpaper-position: var(--wallpaper-a-position); }
+html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered { --wallpaper: var(--wallpaper-b); --wallpaper-veil: var(--wallpaper-b-veil); --wallpaper-position: var(--wallpaper-b-position); }
+html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered { --wallpaper: var(--wallpaper-c); --wallpaper-veil: var(--wallpaper-c-veil); --wallpaper-position: var(--wallpaper-c-position); }
+
+/* dock/顶栏这条只取 A 区壁纸最顶部的一段做背景延伸，不按用户设置的展示位置截。
+   顶栏是「极宽极矮」的容器，cover 时缩放由宽度决定、x 定位本就无效果，
+   所以把 y 锁到 top 即可：显示壁纸顶边的背景，而不是居中的人像。 */
+html[data-wallpaper-a] header[data-wallpaper-zone="a"].wallpapered {
+  background-position: center, center top;
+}
+
+/* macOS 用 Overlay 标题栏后 webview 铺到窗口顶部，交通灯按钮浮在前 ~78px 上。
+   不能用 env(safe-area-inset-left)：普通 Mac 屏这个值是 0，fallback 不会生效，
+   结果只留 12px、被三个按钮盖住。这里直接留固定宽度把收起按钮和图标让开；
+   Overlay 模式下顶栏是拖拽区，壁纸/主题色本身仍铺满整条。 */
+html[data-desktop-native] .topbar-safe {
+  padding-left: 78px;
+}
+
+:root {
+  /* 色纱的 RGB 通道按主题给（深色压深灰，浅色压浅色），透明度由设置页滑块控制 */
+  --wallpaper-veil-rgb: 18 21 26;
+  --wallpaper-veil: 0.65;
+  --wallpaper-a-veil: 0.65;
+  --wallpaper-b-veil: 0.65;
+  --wallpaper-c-veil: 0.65;
+  --wallpaper-a-position: 50% 50%;
+  --wallpaper-b-position: 50% 50%;
+  --wallpaper-c-position: 50% 50%;
+}
+
 :root,
 [data-theme="dark"] {
   --c-canvas: #0b0d11;
@@ -71,6 +116,7 @@
 }
 
 [data-theme="light"] {
+  --wallpaper-veil-rgb: 255 255 255;
   --c-canvas: #f7f8fa;
   --c-surface: #ffffff;
   --c-raised: #ffffff;
@@ -102,6 +148,7 @@
    纸面上的墨是带棕的暖黑，线是纸纤维的深浅，强调色是吸进纸里的蓝黑墨水（#2f54a3），
    报错的红与墨蓝因此一眼分得开。用户气泡比纸面深半档，像纸上压出来的一块便签。 */
 [data-theme="beige"] {
+  --wallpaper-veil-rgb: 241 238 228;
   --c-canvas: #e8e4d9;
   --c-surface: #f1eee4;
   --c-raised: #f7f4ec;
@@ -168,6 +215,37 @@
   --c-code-type: #66d9ef;
 }
 
+/* 粉色（Pink）：以 #fdf2f7 樱花粉纸为底的一套浅色。强调色是玫瑰粉 #d64078，
+   配深玫红字才压得住粉底；墨色是带紫的暖黑，和强调色同色系但深浅分得开。
+   报错用更沉的砖红而不是粉，避免和强调粉糊在一起。 */
+[data-theme="pink"] {
+  --wallpaper-veil-rgb: 255 247 251;
+  --c-canvas: #fdf2f7;
+  --c-surface: #fff7fb;
+  --c-raised: #ffffff;
+  --c-sunken: #f7e6ef;
+  --c-selected: #f9dce9;
+  --c-line: #f0d3e1;
+  --c-line-strong: #d9aec3;
+  --c-fg: #3a202c;
+  --c-muted: #7a5568;
+  --c-faint: #a88194;
+  --c-group: #a87791;
+  --c-group-bg: rgb(122 85 104 / 0.08);
+  --c-accent: #d64078;
+  --c-accent-hover: #b92f64;
+  --c-accent-fg: #ffffff;
+  --c-accent-soft: rgb(214 64 120 / 0.10);
+  --c-ok: #2f8a63;
+  --c-ok-soft: rgb(47 138 99 / 0.10);
+  --c-sheen-text: #d64078;
+  --c-warn: #a56a1a;
+  --c-err: #c03551;
+  --c-err-soft: rgb(192 53 81 / 0.10);
+  --c-user: #f9dce9;
+  color-scheme: light;
+}
+
 /* 必须留在 @layer base 里：未分层的声明在层叠里优先级高于任何一层，写在层外时
    `button{color:inherit}` 会静默压过 .text-white、`*{border-color}` 会压过 .border-accent，
    于是所有按钮上的文字/描边工具类全部失效（浅色主题下"发送"发黑就是这么来的）。 */
@@ -183,6 +261,15 @@
 
   html {
     background: var(--color-canvas);
+  }
+  /* 唤醒窗 / 刘海通知窗是透明 webview：首帧起就不要铺不透明的画布底色。 */
+  html[data-ambient='1'],
+  html[data-ambient='1'] body {
+    background: transparent !important;
+  }
+  /* 浮窗固定浅色文字：主题可能是浅色，深色玻璃卡上的 text-fg 会变成深字看不清。 */
+  html[data-ambient='1'] body {
+    color: #eaf0ff;
   }
 
   /* 换肤时只保留位移动画，颜色直接落定，避免整页在中间色上闪。 */
@@ -314,6 +401,213 @@
   100% {
     opacity: 0.15;
   }
+}
+/* 唤醒灵感球的呼吸动画。名字独立，避免与 Tailwind 内置动画合并。 */
+@keyframes amb-breathe {
+  0%,
+  100% {
+    transform: scale(0.9);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+}
+
+/* ---- 唤醒 收起动画：整页坍缩成一枚冷蓝能量核 ----
+   视觉语言与唤醒弹窗同源：深空玻璃底 + 冷蓝极光 + 透视网格 + 扫描光带，
+   三层同心光环比旋着收束到中心的能量球，最后一线白光闪过、幕布淡出再 hide()。
+   时长由 --amb-ms 驱动（默认 1400ms），比原来慢，看得清每一层收束。 */
+@keyframes amb-veil {
+  0%   { opacity: 0; }
+  16%  { opacity: 1; }
+  80%  { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes amb-collapse-orb {
+  0%   { transform: scale(1); opacity: 1; }
+  55%  { transform: scale(0.82); opacity: 1; }
+  100% { transform: scale(0.06); opacity: 0; }
+}
+@keyframes amb-ring-spin {
+  0%   { transform: rotate(0deg) scale(1.25); opacity: 0; }
+  22%  { opacity: 0.9; }
+  100% { transform: rotate(220deg) scale(0.08); opacity: 0; }
+}
+@keyframes amb-halo-pulse {
+  0%   { transform: scale(0.6); opacity: 0; }
+  45%  { transform: scale(1.3); opacity: 0.95; }
+  100% { transform: scale(0.1); opacity: 0; }
+}
+@keyframes amb-grid-in {
+  0%   { transform: perspective(420px) rotateX(58deg) scale(1.6); opacity: 0; }
+  28%  { opacity: 0.55; }
+  100% { transform: perspective(420px) rotateX(58deg) scale(0.35); opacity: 0; }
+}
+@keyframes amb-aurora-drift {
+  0%   { transform: translateX(-6%) scale(1); opacity: 0; }
+  30%  { opacity: 0.9; }
+  100% { transform: translateX(6%) scale(1.15); opacity: 0; }
+}
+@keyframes amb-scan {
+  0%   { transform: translateY(-42vh); opacity: 0; }
+  18%  { opacity: 0.9; }
+  82%  { opacity: 0.75; }
+  100% { transform: translateY(42vh); opacity: 0; }
+}
+@keyframes amb-flash {
+  0%, 84% { opacity: 0; transform: scaleX(0.2); }
+  91%     { opacity: 1; transform: scaleX(1); }
+  100%    { opacity: 0; transform: scaleX(1.25); }
+}
+
+.amb-veil {
+  /* 与唤醒弹窗 .wake-shell 相同的深空玻璃令牌与底色。 */
+  --glass-a: rgb(21 30 52 / 0.97);
+  --glass-b: rgb(9 13 25 / 0.99);
+  --glass-glow: rgb(91 140 255 / 0.3);
+  background:
+    radial-gradient(120% 90% at 50% 48%, rgb(21 30 52 / 0.92), transparent 62%),
+    radial-gradient(90% 70% at 50% 100%, rgb(64 196 131 / 0.08), transparent 60%),
+    linear-gradient(135deg, var(--glass-a), var(--glass-b));
+  animation: amb-veil var(--amb-ms, 1400ms) cubic-bezier(0.4, 0, 0.5, 1) both;
+}
+.amb-aurora {
+  position: absolute;
+  inset: -60% -20%;
+  background:
+    radial-gradient(ellipse at 30% 50%, rgb(91 140 255 / 0.34), transparent 58%),
+    radial-gradient(ellipse at 72% 45%, rgb(122 162 255 / 0.2), transparent 60%);
+  animation: amb-aurora-drift var(--amb-ms, 1400ms) ease-in-out both;
+}
+.amb-grid {
+  position: absolute;
+  left: -30%;
+  right: -30%;
+  top: 34%;
+  bottom: -30%;
+  background-image:
+    linear-gradient(rgb(122 162 255 / 0.22) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(122 162 255 / 0.22) 1px, transparent 1px);
+  background-size: 48px 48px;
+  transform-origin: 50% 0;
+  animation: amb-grid-in var(--amb-ms, 1400ms) cubic-bezier(0.35, 0, 0.25, 1) both;
+}
+.amb-scan {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, rgb(180 210 255 / 0.95), #fff, rgb(122 162 255 / 0.95), transparent);
+  box-shadow: 0 0 28px 6px rgb(91 140 255 / 0.5);
+  animation: amb-scan var(--amb-ms, 1400ms) cubic-bezier(0.45, 0, 0.55, 1) both;
+}
+.amb-collapse {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 132px;
+  height: 132px;
+}
+.amb-collapse[data-form='orb'] {
+  animation: amb-collapse-orb var(--amb-ms, 1400ms) cubic-bezier(0.45, 0, 0.3, 1) both;
+}
+/* 三层光环：最内层亮描边、外两层递减，旋转 + 收束，呼应弹窗的旋转细环。 */
+.amb-ring {
+  position: absolute;
+  border: 1px solid rgb(122 162 255 / 0.55);
+  border-top-color: rgb(196 220 255 / 0.95);
+  border-radius: 50%;
+  box-shadow: 0 0 22px rgb(91 140 255 / 0.22), inset 0 0 22px rgb(91 140 255 / 0.12);
+  animation: amb-ring-spin var(--amb-ms, 1400ms) cubic-bezier(0.4, 0, 0.3, 1) both;
+}
+.amb-ring-1 { inset: 6px; }
+.amb-ring-2 { inset: -14px; border-color: rgb(91 140 255 / 0.38); border-top-color: rgb(158 193 255 / 0.8); animation-delay: 90ms; }
+.amb-ring-3 { inset: -36px; border-color: rgb(91 140 255 / 0.2); border-top-color: rgb(122 162 255 / 0.6); animation-delay: 180ms; }
+.amb-halo {
+  position: absolute;
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(91 140 255 / 0.5), transparent 68%);
+  animation: amb-halo-pulse var(--amb-ms, 1400ms) ease-out both;
+}
+.amb-flash {
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  top: 50%;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, #dce8ff, #fff, #dce8ff, transparent);
+  box-shadow: 0 0 26px 8px rgb(122 162 255 / 0.85);
+  transform: translateY(-50%);
+  animation: amb-flash var(--amb-ms, 1400ms) ease-out both;
+}
+
+/* 收起遮罩上的一行说明：动画铺满整窗，没有文字的话用户不知道这一屏在做什么。
+   位置压在能量核下方偏下，和呼吸的光环错开，不遮住收束的瞬间。 */
+.amb-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 15%;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  pointer-events: none;
+  text-align: center;
+}
+.amb-caption-title {
+  color: #eaf0ff;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.4px;
+  text-shadow: 0 1px 12px rgb(9 13 25 / 0.7);
+  animation: amb-caption-in 420ms ease-out both;
+}
+.amb-caption-hint {
+  color: rgb(196 212 250 / 0.55);
+  font-size: 10.5px;
+  letter-spacing: 0.2px;
+  animation: amb-caption-in 420ms ease-out 320ms both;
+}
+@keyframes amb-caption-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* 能量球：与 .wake-mark-core 同款冷蓝径向渐变，呼吸后就地收束。 */
+.amb-orb {
+  position: relative;
+  z-index: 1;
+  will-change: transform, opacity;
+}
+.amb-orb-core {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #dce8ff, #5b8cff 58%, #2f5ad6);
+  box-shadow: 0 0 14px 3px rgb(91 140 255 / 0.8), 0 0 30px 6px rgb(91 140 255 / 0.34);
+  animation: wake-breathe 1.8s ease-in-out infinite;
+}
+
+/* 唤醒浮层的输入框：单行高，更长的指令在框内滚动，而不是把浮层撑成一块大面板。 */
+.amb-wake-input {
+  caret-color: var(--accent);
+  min-height: 20px;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+/* 唤醒条左侧那颗呼吸的光点，提醒“我在听”。 */
+.amb-dot {
+  animation: amb-breathe 1.6s ease-in-out infinite;
 }
 /* 名字必须避开 Tailwind 自带的 spin/pulse：同名 @keyframes 会被构建器合并，
    留下 Tailwind 那份只有 to 的隐式起点版本。显式 0%/100% + 独立名字。
@@ -885,3 +1179,620 @@ html[data-splash-off="1"] .splash {
 .sheets th:empty {
   min-width: 24px;
 }
+
+/* ------------------------------------------------ 唤醒小窗 / 刘海通知
+   设计原则：窗口 = 卡片。整块深空玻璃铺满透明 webview，外层不再有第二张面板，
+   也就不会出现「黑色输入框 + 白色外框」的两层皮。无论应用当前是什么主题，
+   这两个小窗都固定用同一套冷色玻璃（不读 --c-* 主题令牌）。 */
+
+/* 浮窗页面所有层级强制透明：html / body / 路由最外层容器都不许铺主题画布底色。 */
+html[data-ambient='1'],
+html[data-ambient='1'] body,
+html[data-ambient='1'] body > div {
+  background: transparent !important;
+}
+
+.wake-shell,
+.notch-shell,
+.tasks-shell {
+  --glass-a: rgb(21 30 52 / 0.96);
+  --glass-b: rgb(9 13 25 / 0.98);
+  --glass-line: rgb(158 193 255 / 0.5);
+  --glass-glow: rgb(91 140 255 / 0.3);
+  position: relative;
+  box-sizing: border-box;
+  isolation: isolate;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  color: #eaf0ff;
+  font-family: var(--font-sans);
+  transform-origin: 50% 50%;
+  will-change: transform, opacity, filter;
+  background:
+    radial-gradient(115% 150% at 8% -12%, rgb(91 140 255 / 0.26), transparent 58%),
+    radial-gradient(95% 120% at 105% 115%, rgb(64 196 131 / 0.1), transparent 60%),
+    linear-gradient(135deg, var(--glass-a), var(--glass-b));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.1),
+    inset 0 -1px 0 rgb(0 0 0 / 0.38),
+    0 18px 48px -18px rgb(0 0 0 / 0.78),
+    0 0 34px -8px var(--glass-glow);
+  backdrop-filter: blur(22px) saturate(140%);
+}
+
+/* 渐变描边：mask 把渐变裁成 1px 边框，避免渐变换掉整张卡片底色。 */
+.wake-shell::before,
+.notch-card::before,
+.tasks-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgb(180 208 255 / 0.88),
+    rgb(122 162 255 / 0.2) 44%,
+    rgb(255 255 255 / 0.14)
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.wake-shell::before,
+.notch-card::before {
+  background: linear-gradient(
+    135deg,
+    rgb(142 177 240 / 0.28),
+    rgb(100 140 220 / 0.1) 48%,
+    rgb(142 177 240 / 0.08)
+  );
+}
+
+.wake-aurora,
+.notch-aurora {
+  position: absolute;
+  z-index: 0;
+  inset: -70% -12%;
+  background: radial-gradient(ellipse at 16% 50%, rgb(91 140 255 / 0.32), transparent 62%);
+  pointer-events: none;
+}
+.wake-grain {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  opacity: 0.2;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/></filter><rect width='120' height='120' filter='url(%23n)' opacity='0.5'/></svg>");
+}
+
+/* ---- 唤醒命令条 ---- */
+.wake-compose {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.wake-shell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 17px 0 16px;
+  /* 与壳侧 clip_window_corners 的半高半径（72/2=36）一致，卡片与原生圆角重合，
+     四角不再透出 webview 的不透明白底。 */
+  border-radius: 36px;
+  /* 外投影会在浅色桌面上勾出一圈灰底，只保留输入面自身的内高光。 */
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.1),
+    inset 0 -1px 0 rgb(0 0 0 / 0.38);
+  cursor: text;
+}
+.wake-mark {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+}
+.wake-mark-core {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #dce8ff, #5b8cff 58%, #2f5ad6);
+  box-shadow: 0 0 10px 2px rgb(91 140 255 / 0.75), 0 0 24px 4px rgb(91 140 255 / 0.32);
+  animation: wake-breathe 2.8s ease-in-out infinite;
+}
+.wake-mark-ring {
+  position: absolute;
+  inset: 2px;
+  border: 1px solid rgb(150 185 255 / 0.34);
+  border-top-color: rgb(196 220 255 / 0.9);
+  border-radius: 50%;
+  animation: wake-spin 6s linear infinite;
+}
+@keyframes wake-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.88; }
+  50%      { transform: scale(1.18); opacity: 1; }
+}
+@keyframes wake-spin {
+  to { transform: rotate(360deg); }
+}
+.wake-rule {
+  z-index: 1;
+  width: 1px;
+  height: 22px;
+  flex: 0 0 1px;
+  background: linear-gradient(transparent, rgb(158 193 255 / 0.38), transparent);
+}
+.wake-input {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #eaf0ff;
+  font: inherit;
+  font-size: 14px;
+  letter-spacing: 0.1px;
+  caret-color: #9dbbff;
+}
+.wake-input::placeholder {
+  color: rgb(196 212 250 / 0.52);
+}
+.wake-input:disabled {
+  opacity: 0.72;
+}
+.wake-shell-report {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  border-radius: 24px;
+  cursor: default;
+}
+.wake-report {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+.wake-report-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.wake-report-title {
+  color: #f2f6ff;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.wake-report-summary {
+  margin-top: 3px;
+  color: rgb(196 212 250 / 0.58);
+  font-size: 10.5px;
+}
+.wake-report-list {
+  padding-top: 2px;
+  gap: 8px;
+}
+.wake-hint,
+.wake-error {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  max-width: 46%;
+  white-space: nowrap;
+}
+.wake-hint {
+  padding: 5px 8px;
+  border: 1px solid rgb(160 195 255 / 0.22);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.05);
+  color: rgb(214 228 255 / 0.8);
+  font-size: 10.5px;
+  line-height: 1;
+}
+.wake-hint-busy {
+  color: rgb(200 216 255 / 0.92);
+}
+.wake-spinner {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid rgb(160 195 255 / 0.28);
+  border-top-color: #9dbbff;
+  border-radius: 50%;
+  animation: wake-spin 0.8s linear infinite;
+}
+.wake-error {
+  color: #ffb4b4;
+  font-size: 11px;
+  overflow: hidden;
+}
+.wake-scan {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 34%, rgb(180 210 255 / 0.11) 50%, transparent 66%);
+  transform: translateX(-100%);
+  animation: wake-idle-scan 6s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes wake-idle-scan {
+  0%, 52% { transform: translateX(-100%); }
+  100%    { transform: translateX(100%); }
+}
+.wake-flash {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 1px;
+  border-radius: 1px;
+  background: #d6e5ff;
+  box-shadow: 0 0 20px 6px rgb(122 162 255 / 0.85);
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+/* 退场不再让内容缩小/压扁：那样会先把卡片缩没、露出 webview 的白底。
+   现在卡片全程保持原尺寸，只轻微提亮收敛；整窗的原生 alpha 同时淡到 0，
+   内容和白底一起消失，用户看不到任何白框。时长与壳侧 DISMISS_SEC 一致。 */
+.wake-shell-exit {
+  animation: wake-fade 260ms cubic-bezier(0.4, 0, 0.6, 1) both;
+}
+.wake-shell-exit .wake-flash {
+  animation: wake-flash 260ms ease-out both;
+}
+@keyframes wake-fade {
+  0%   { transform: scale(1); filter: brightness(1); }
+  60%  { transform: scale(0.99); filter: brightness(1.35) saturate(1.1); }
+  100% { transform: scale(0.98); filter: brightness(1.55); }
+}
+@keyframes wake-flash {
+  0%, 45% { opacity: 0; width: 0; }
+  70%     { opacity: 0.85; width: 105%; }
+  100%    { opacity: 0; width: 115%; }
+}
+
+/* ---- 刘海通知：四角椭圆的玻璃卡片，铺满透明窗口，整窗像一枚胶囊垂下 ---- */
+.notch-shell {
+  display: flex;
+  align-items: stretch;
+  padding: 0;
+  cursor: grab;
+  animation: notch-drop 440ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+.notch-shell:active { cursor: grabbing; }
+/* 退场不上移、不缩小：那样卡片先离开、白底后消失。卡片保持原尺寸只做亮度
+   收敛，整窗原生 alpha 同时淡到 0，两者一起消失。时长与壳侧 DISMISS_SEC 一致。 */
+.notch-shell-leave {
+  animation: notch-fade 260ms cubic-bezier(0.4, 0, 0.6, 1) both;
+}
+.notch-card {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  /* 窗口高度收到 78pt，内边距跟着收紧，给两行概览留够空间又不溢出。 */
+  padding: 9px 15px 13px;
+  border: 0;
+  /* 与壳侧 clip_window_corners 的 28px 半径一致，两层圆角对齐。 */
+  border-radius: 28px;
+  color: #eaf0ff;
+  text-align: left;
+  background: linear-gradient(150deg, rgb(20 29 50 / 0.97), rgb(9 14 26 / 0.98));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.09),
+    0 16px 40px -16px rgb(0 0 0 / 0.82);
+}
+/* 卡片正文是可点的「查看全部」入口，右上角关闭按钮独立，互不抢点击。 */
+.notch-open {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.notch-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.notch-count {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid rgb(122 162 255 / 0.32);
+  border-radius: 999px;
+  background: rgb(91 140 255 / 0.16);
+  color: #cfe0ff;
+  font-size: 9.5px;
+  line-height: 1.3;
+}
+.notch-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  color: rgb(196 212 250 / 0.62);
+  font-size: 10px;
+}
+.notch-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  border: 1px solid rgb(64 196 131 / 0.36);
+  border-radius: 50%;
+  background: rgb(64 196 131 / 0.16);
+  color: #7ee0a8;
+}
+.notch-card-failed .notch-icon {
+  border-color: rgb(239 96 96 / 0.4);
+  background: rgb(239 96 96 / 0.15);
+  color: #ff9a9a;
+}
+.notch-copy {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+.notch-title {
+  color: #f2f6ff;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.1px;
+}
+.notch-body {
+  display: -webkit-box;
+  overflow: hidden;
+  color: rgb(202 216 252 / 0.88);
+  font-size: 11px;
+  line-height: 1.4;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.notch-close {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgb(196 212 250 / 0.5);
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+.notch-card:hover .notch-close {
+  background: rgb(255 255 255 / 0.08);
+  color: #eaf0ff;
+}
+.notch-timer {
+  position: absolute;
+  left: 13px;
+  right: 13px;
+  bottom: 8px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.09);
+}
+.notch-timer::after {
+  content: "";
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #5b8cff, #9dbbff);
+  box-shadow: 0 0 8px rgb(91 140 255 / 0.8);
+  transform-origin: left;
+  animation: notch-timer var(--hold, 5200ms) linear forwards;
+}
+.notch-card-failed .notch-timer::after {
+  background: linear-gradient(90deg, #ef6060, #ff9a9a);
+  box-shadow: 0 0 8px rgb(239 96 96 / 0.7);
+}
+/* 悬停暂停：进度条与页面里的停留计时器同一个开关，指针离开后从原处继续走。 */
+.notch-shell-paused .notch-timer::after {
+  animation-play-state: paused;
+}
+@keyframes notch-timer {
+  from { transform: scaleX(1); }
+  to   { transform: scaleX(0); }
+}
+@keyframes notch-drop {
+  0%   { transform: translateY(-130%) scale(0.94); opacity: 0; }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+@keyframes notch-fade {
+  0%   { transform: scale(1); filter: brightness(1); }
+  100% { transform: scale(0.99); filter: brightness(1.4); }
+}
+
+/* ---- 任务中心：刘海通知点进来的独立小窗 ---- */
+.tasks-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  /* 与壳侧 ambient-tasks 的 clip_window_corners 半径一致。 */
+  border-radius: 24px;
+}
+.tasks-header {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: grab;
+  user-select: none;
+}
+.tasks-header:active { cursor: grabbing; }
+.tasks-title {
+  color: #f2f6ff;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.tasks-subtitle {
+  margin-top: 2px;
+  color: rgb(196 212 250 / 0.62);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+.tasks-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgb(196 212 250 / 0.56);
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+.tasks-close:hover {
+  background: rgb(255 255 255 / 0.08);
+  color: #eaf0ff;
+}
+.tasks-list {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.tasks-list::-webkit-scrollbar { width: 4px; }
+.tasks-list::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: rgb(158 193 255 / 0.28);
+}
+.tasks-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tasks-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 3px;
+  color: rgb(196 212 250 / 0.62);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.tasks-row {
+  border: 1px solid rgb(158 193 255 / 0.16);
+  border-radius: 12px;
+  background: rgb(6 10 20 / 0.46);
+}
+.tasks-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  list-style: none;
+  cursor: pointer;
+}
+.tasks-row-head::-webkit-details-marker { display: none; }
+.tasks-status {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+}
+.tasks-spin { color: #9dbbff; animation: wake-spin 0.9s linear infinite; }
+.tasks-row-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+.tasks-input {
+  overflow: hidden;
+  color: #f2f6ff;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tasks-meta {
+  overflow: hidden;
+  color: rgb(196 212 250 / 0.58);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tasks-result,
+.tasks-no-result {
+  max-height: 130px;
+  margin: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  border-top: 1px solid rgb(158 193 255 / 0.12);
+  color: rgb(210 224 255 / 0.84);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.tasks-no-result { color: rgb(196 212 250 / 0.46); }
+.tasks-empty,
+.tasks-error {
+  padding: 18px 6px;
+  color: rgb(196 212 250 / 0.6);
+  font-size: 11.5px;
+  text-align: center;
+}
+.tasks-error { color: #ff9a9a; }

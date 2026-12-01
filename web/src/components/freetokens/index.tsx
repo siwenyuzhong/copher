@@ -2,7 +2,7 @@
 
 // FreeTokens 面板：把 free_tokens 项目的网关/密钥/模型/签到/登录授权/设置
 // 颜色全部引用 copher 的主题令牌（--c-*，在 globals.css 按 data-theme 切换），
-// 四种主题（dark/light/beige/monokai）下自动跟随，不再用固定色。
+// 五套主题（dark/light/beige/monokai/pink）下自动跟随，不再用固定色。
 import { useEffect, useState } from "react";
 import Gateway from "./Gateway";
 import Keys from "./Keys";
@@ -80,6 +80,9 @@ const CSS = `
 .ft-root td.ft-secret-cell .ft-mono{display:inline-block;max-width:100%;overflow-wrap:anywhere;vertical-align:top}
 /* 显示/复制只留图标：正方形按钮，居中放图标。 */
 .ft-root .ft-icon-btn{padding:2px 5px;line-height:1;display:inline-flex;align-items:center;justify-content:center;vertical-align:middle}
+/* 使用量不换行；吊销列右对齐并留出间距，避免图标盖住像 9692.1w 这样的长数字。 */
+.ft-root td.ft-usage-cell{white-space:nowrap}
+.ft-root td.ft-revoke-cell{text-align:right;padding-left:18px}
 .ft-bal-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
 .ft-bal{border:1px solid var(--ft-line);border-radius:8px;padding:10px 14px;min-width:0}
 .ft-bal-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}

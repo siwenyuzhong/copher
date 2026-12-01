@@ -11,6 +11,7 @@ import (
 
 	"copher/internal/config"
 	"copher/internal/core"
+	"copher/internal/policy"
 	"copher/internal/session"
 	"copher/internal/store"
 )
@@ -123,6 +124,82 @@ func TestBypassAnswersDangerousCommandsWithoutAClient(t *testing.T) {
 		case <-deadline:
 			return
 		}
+	}
+}
+
+func TestFullAccessAnswersEveryGateWithoutAClient(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	a := e.create(t, core.ModeFull)
+	sub, _, ok := a.Subscribe(a.BusLast())
+	if !ok {
+		t.Fatal("subscribe")
+	}
+	defer a.Unsubscribe(sub)
+
+	if got := a.Meta().Mode; got != core.ModeFull {
+		t.Fatalf("created mode = %q, want fullAccess", got)
+	}
+	stored, err := e.st.GetSession(ctx, a.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Mode != core.ModeFull {
+		t.Fatalf("stored mode = %q, want fullAccess", stored.Mode)
+	}
+	for _, tc := range []struct{ action, resource string }{
+		{"shell", "rm -rf build"},
+		{"git", "git:commit"},
+		{"read", "app/.env"},
+		{"external_directory", "/tmp/elsewhere"},
+		{"job", "job:create"},
+		{"workflow", "workflow:run"},
+	} {
+		d, err := a.Ask(ctx, core.PermissionCheck{Action: tc.action, Resources: []string{tc.resource}, Title: tc.action})
+		if err != nil || d != core.DecisionOnce {
+			t.Fatalf("fullAccess %s %s = %v/%v, want allow without asking", tc.action, tc.resource, d, err)
+		}
+	}
+	if d, err := a.ContinueTurn(ctx, "keep going"); err != nil || d != core.DecisionAlways {
+		t.Fatalf("fullAccess turn gate = %v/%v, want always", d, err)
+	}
+	if got := a.CheckAcceptance("go test ./..."); got != policy.Allow {
+		t.Fatalf("fullAccess acceptance = %v, want allow", got)
+	}
+	if n := len(a.PendingPermissions()); n != 0 {
+		t.Fatalf("fullAccess left %d pending permissions", n)
+	}
+
+	deadline := time.After(300 * time.Millisecond)
+	for {
+		select {
+		case ev := <-sub.C:
+			if ev.Type == core.EvPermissionRequested {
+				t.Fatalf("fullAccess asked about %v", ev.Data)
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
+func TestFullAccessStillObeysHardPolicies(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	const cmd = "rm -rf build"
+	e.cfg.Policies = []policy.Rule{
+		{Action: "shell", Resource: cmd, Effect: policy.Deny},
+		{Action: "acceptance", Resource: cmd, Effect: policy.Deny},
+	}
+	a := e.create(t, core.ModeFull)
+	if d, err := a.Ask(ctx, core.PermissionCheck{Action: "shell", Resources: []string{cmd}, Title: "blocked"}); err == nil || d != core.DecisionReject {
+		t.Fatalf("hard policy under fullAccess = %v/%v, want reject", d, err)
+	}
+	if got := a.CheckAcceptance(cmd); got != policy.Deny {
+		t.Fatalf("hard acceptance policy under fullAccess = %v, want deny", got)
+	}
+	if d, err := a.ContinueTurn(ctx, "keep going"); err != nil || d != core.DecisionAlways {
+		t.Fatalf("fullAccess turn gate = %v/%v, want always", d, err)
 	}
 }
 
