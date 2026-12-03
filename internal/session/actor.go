@@ -1202,9 +1202,15 @@ func (a *Actor) SetAgent(ctx context.Context, agentName string) error {
 	return nil
 }
 
-// SetMode changes the permission mode and rebuilds the permission engine. A mode
-// is not an agent swap: the plan agent under plan mode is still the plan agent,
-// so both travel together instead of overwriting each other.
+// SetMode changes the permission mode and rebuilds the permission engine.
+//
+// Plan is the one mode that is also a persona: the mode alone would still offer the
+// model its write tools only to refuse them, so entering it moves the session onto
+// the read-only plan agent and leaving it hands the session back to the agent it ran
+// before. That decision belongs here rather than in the client, because every way in
+// — the TUI's /plan and Shift+Tab, `--plan`, and a PATCH from the desktop window —
+// has to mean the same thing. A caller that wants build's tools while the write gate
+// still refuses them names the agent explicitly after entering.
 func (a *Actor) SetMode(ctx context.Context, mode string) error {
 	if !core.ModeValid(mode) {
 		return fmt.Errorf("unknown mode %q (want one of %s)", mode, strings.Join(core.Modes, ", "))
@@ -1212,6 +1218,47 @@ func (a *Actor) SetMode(ctx context.Context, mode string) error {
 	if mode == "" {
 		mode = core.ModeDefault
 	}
+	was := modeOr(a.Meta().Mode)
+	if was == mode {
+		return nil
+	}
+	if mode == core.ModePlan {
+		// Remembered before the switch, so leaving plan returns to a custom agent
+		// rather than to the built-in default.
+		prev := a.Meta().Agent
+		if err := a.setModeOnly(ctx, mode); err != nil {
+			return err
+		}
+		if _, ok := a.mgr.cfg.Agent(config.AgentPlan); ok && prev != config.AgentPlan {
+			a.setPlanReturn(prev)
+			if err := a.SetAgent(ctx, config.AgentPlan); err != nil {
+				a.mgr.log.Warn("plan agent switch failed", "session", a.id, "err", err)
+			}
+		}
+		return nil
+	}
+	if err := a.setModeOnly(ctx, mode); err != nil {
+		return err
+	}
+	if was == core.ModePlan {
+		back := a.Meta().PlanReturn
+		if back == "" || back == config.AgentPlan {
+			back = a.mgr.cfg.PlanExitAgent()
+		}
+		if a.Meta().Agent != back {
+			if err := a.SetAgent(ctx, back); err != nil {
+				return err
+			}
+		}
+		a.setPlanReturn("")
+	}
+	return nil
+}
+
+// setModeOnly writes the mode and its policy without touching the agent. Entering or
+// leaving plan goes through here first, because SetAgent rebuilds the policy from the
+// mode already stored.
+func (a *Actor) setModeOnly(ctx context.Context, mode string) error {
 	approvals, _ := a.mgr.store.ListApprovals(ctx, a.Meta().ProjectID)
 	pol := buildPolicy(a.mgr.cfg, a.Meta().Agent, mode, approvals)
 
@@ -1275,43 +1322,25 @@ func (a *Actor) ContinueTurn(ctx context.Context, reason string) (core.Decision,
 	return d, err
 }
 
-// Plan turns planning on or off. The mode alone would still offer the model its
-// write tools only to refuse them, so entering plan also moves the session onto
-// the read-only plan persona when one exists. The agent the session ran before is
-// remembered: a session started on a custom agent must come back to it, not to
-// the built-in default.
+// Plan turns planning on or off. It is SetMode with the target chosen, because
+// switching into plan now carries the persona switch with it; keeping a second
+// implementation of that here is how the two ways in drifted apart in the first
+// place.
 func (a *Actor) Plan(ctx context.Context, on bool) error {
+	target := core.ModeDefault
 	if on {
-		if a.Meta().Mode == core.ModePlan {
-			return nil
-		}
-		prev := a.Meta().Agent
-		a.setPlanReturn(prev)
-		if err := a.SetMode(ctx, core.ModePlan); err != nil {
-			a.setPlanReturn("")
-			return err
-		}
-		if _, ok := a.mgr.cfg.Agent(config.AgentPlan); ok && prev != config.AgentPlan {
-			if err := a.SetAgent(ctx, config.AgentPlan); err != nil {
-				a.mgr.log.Warn("plan agent switch failed", "session", a.id, "err", err)
-			}
-		}
-		return nil
+		target = core.ModePlan
 	}
-	if err := a.SetMode(ctx, core.ModeDefault); err != nil {
-		return err
+	return a.SetMode(ctx, target)
+}
+
+// modeOr normalizes a stored mode: sessions written before modes existed carry an
+// empty string, which means the default.
+func modeOr(s string) string {
+	if s == "" {
+		return core.ModeDefault
 	}
-	back := a.Meta().PlanReturn
-	if back == "" || back == config.AgentPlan {
-		back = a.mgr.cfg.PlanExitAgent()
-	}
-	if a.Meta().Agent != back {
-		if err := a.SetAgent(ctx, back); err != nil {
-			return err
-		}
-	}
-	a.setPlanReturn("")
-	return nil
+	return s
 }
 
 func (a *Actor) setPlanReturn(agent string) {

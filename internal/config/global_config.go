@@ -87,6 +87,42 @@ func updateGlobalJSON(path string, mutate func(data map[string]any) (keep bool, 
 	return written, err
 }
 
+// SaveFeedbackConsent persists the user-facing consent switch together with the
+// enabled gate in the global JSON config. One toggle in settings must be enough:
+// leaving enabled as a separate compile-time default made the UI switch look
+// broken on a fresh install (consent on, but the send button stayed disabled).
+// The endpoint and redact policy stay out of this writer — they are operator
+// policy, not something a settings toggle should silently overwrite. The in-memory
+// config is updated too, so the current process sees the new value without restart.
+func SaveFeedbackConsent(cfg *Config, consent bool) (string, error) {
+	if cfg == nil {
+		return "", fmt.Errorf("feedback: nil config")
+	}
+	path, err := GlobalProviderConfigPath()
+	if err != nil {
+		return "", err
+	}
+	_, err = updateGlobalJSON(path, func(data map[string]any) (bool, error) {
+		feedback, ok := data["feedback"].(map[string]any)
+		if !ok {
+			if _, present := data["feedback"]; present {
+				return false, fmt.Errorf("feedback config must be an object")
+			}
+			feedback = map[string]any{}
+		}
+		feedback["consent"] = consent
+		feedback["enabled"] = consent
+		data["feedback"] = feedback
+		return true, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	cfg.Feedback.Consent = consent
+	cfg.Feedback.Enabled = consent
+	return path, nil
+}
+
 // providersOf reads the top-level providers object out of a document, refusing a shape this
 // writer cannot merge into: a providers key that is not an object came from somewhere that
 // disagrees about the format, and replacing it wholesale would be a quiet way to lose

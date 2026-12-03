@@ -227,6 +227,30 @@ func TerminalOf(data map[string]any) (*core.TerminalRef, bool) {
 	return nil, false
 }
 
+// SubagentArtifact is the key a subagent call uses in Data to name the child
+// sessions it opened. A session id is not useful to the model — the child's text is
+// already in the output — but it is what a person needs to open the child's own
+// transcript, so the engine copies it onto the durable tool part rather than
+// leaving it in the live-only feed that a restart throws away.
+const SubagentArtifact = "copher:subagents"
+
+// SubagentOf reads the child-session pointers from a tool result. A value may be
+// one core.SubagentRef or a slice; unknown shapes are ignored, so a caller that
+// puts something else under the key cannot smuggle a bad pointer onto a card.
+func SubagentOf(data map[string]any) []core.SubagentRef {
+	switch v := data[SubagentArtifact].(type) {
+	case core.SubagentRef:
+		return []core.SubagentRef{v}
+	case *core.SubagentRef:
+		if v != nil {
+			return []core.SubagentRef{*v}
+		}
+	case []core.SubagentRef:
+		return v
+	}
+	return nil
+}
+
 // ImageArtifact is the key a tool uses in Data to name picture files the model is
 // meant to look at. Tool output is a string and a tool answer is sent to a provider as
 // text, so this is the only way a screenshot or a returned image can reach the model

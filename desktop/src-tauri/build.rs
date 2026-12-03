@@ -16,6 +16,21 @@ fn main() {
             "ambient_close",
             "ambient_wake_view",
             "ambient_open_tasks",
+            // 下面这些只在壳自己那边调用（托盘、设置、跳转），页面并不直接 invoke，
+            // 但 tauri-build 只给它名单里出现过的命令生成 allow-* 权限名，
+            // capabilities 里写了不在名单的项就会在 build.rs 里 panic。
+            "pick_folder",
+            "show_workspace_picker",
+            "restart_app",
+            "choose_wallpaper",
+            "set_window_theme_color",
+            "freetokens_admin_token",
+            "freetokens_admin_addr",
+            "freetokens_restart",
+            "freetokens_import_config",
+            "freetokens_status",
+            "freetokens_start",
+            "freetokens_stop",
         ]),
     ))
     .unwrap();

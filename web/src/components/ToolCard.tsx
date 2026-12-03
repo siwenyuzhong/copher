@@ -69,6 +69,7 @@ function TerminalJump({ term, compact }: { term: TerminalRef; compact?: boolean 
 export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: boolean; feeds?: SubagentFeed[] }) {
   const t = useStore((s) => s.t);
   const openPreview = useStore((s) => s.openPreview);
+  const openSession = useStore((s) => s.openSession);
   const killTool = useStore((s) => s.killTool);
   const workdir = useStore((s) => s.current?.location || "");
   // queued 属于 active：参数已经写完了，卡片该展开给人看它接下来要做什么。它
@@ -134,6 +135,11 @@ export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: bo
       >
         <Icon size={13} className={cn("shrink-0", active ? "text-accent" : tool.state === "error" ? "text-err" : "text-faint")} />
         <span className="shrink-0 font-mono text-[12px] font-medium text-fg">{tool.name}</span>
+        {tool.name === "subagent" && tool.subagents && tool.subagents.length ? (
+          <span className="shrink-0 rounded border border-accent/40 bg-accent-soft px-1 text-[10px] text-accent">
+            {t("subagent.spawned")} {tool.subagents.length}
+          </span>
+        ) : null}
         {/* 这一条命令是往哪台机器上打的：徽标放在名字边上，因为它是这句话的主语，
             不是展开之后才该看见的细节 */}
         {host ? (
@@ -254,6 +260,27 @@ export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: bo
                 </Section>
               ))}
             </div>
+          ) : null}
+          {tool.subagents && tool.subagents.length ? (
+            <Section label={t("subagent.section")}>
+              <div className="flex flex-wrap gap-1.5 px-3 pb-2">
+                {tool.subagents.map((ref) =>
+                  ref.sessionID ? (
+                    <button
+                      key={ref.sessionID}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void openSession(ref.sessionID);
+                      }}
+                      title={t("agents.gotoAnswer")}
+                      className={cn(btnGhost, "border border-line px-1.5 py-0.5 text-[11px]")}
+                    >
+                      {ref.agent || t("subagent.title", { agent: "?" })} · {t("subagent.open")}
+                    </button>
+                  ) : null,
+                )}
+              </div>
+            </Section>
           ) : null}
           {args ? (
             <Section label={t("tool.input")}>

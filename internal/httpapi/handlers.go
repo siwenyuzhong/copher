@@ -783,7 +783,9 @@ type fsEntry struct {
 
 func (s *Server) fsList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p, root, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"))
+	// ?root= is the directory the browser is browsing, for a workspace that has no
+	// session yet (a draft): it is the only description of that directory the server has.
+	p, root, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"), q.Get("root"))
 	if err != nil {
 		s.fsRefused(w, p, err)
 		return
@@ -856,7 +858,7 @@ func (s *Server) fsList(w http.ResponseWriter, r *http.Request) {
 // other fs route (fsTarget) rather than trusting the path the browser hands back.
 func (s *Server) fsResolve(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"))
+	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"), q.Get("root"))
 	if err != nil {
 		s.fsRefused(w, p, err)
 		return
@@ -883,7 +885,7 @@ func (s *Server) fsResolve(w http.ResponseWriter, r *http.Request) {
 // path the conversation named — never a program or argument the browser chose.
 func (s *Server) fsReveal(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"))
+	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"), q.Get("root"))
 	if err != nil {
 		s.fsRefused(w, p, err)
 		return
@@ -918,7 +920,7 @@ func (s *Server) fsReveal(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) fsFile(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"))
+	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"), q.Get("root"))
 	if err != nil {
 		s.fsRefused(w, p, err)
 		return
@@ -981,9 +983,27 @@ func (s *Server) fsFile(w http.ResponseWriter, r *http.Request) {
 // under <state>/blobs, by design outside the workspace — needs a route that can carry the
 // bytes themselves. Same resolution and the same boundary as every other fs route, and
 // still behind the token.
+// fsPickResult exposes the folder chosen by the native workspace picker. The picker dialog
+// runs in the Tauri shell (outside the web origin), so the result is both emitted as an event
+// and written to a small file in the system temp dir. This route reads that file only; it does
+// not accept an arbitrary path from the browser and does not open anything inside the workspace.
+func (s *Server) fsPickResult(w http.ResponseWriter, r *http.Request) {
+	path := filepath.Join(os.TempDir(), "copher-workspace-picker.txt")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeJSON(w, http.StatusOK, map[string]any{"content": ""})
+			return
+		}
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"content": strings.TrimSpace(string(data))})
+}
+
 func (s *Server) fsRaw(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"))
+	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"), q.Get("root"))
 	if err != nil {
 		s.fsRefused(w, p, err)
 		return
@@ -1030,6 +1050,16 @@ func (s *Server) projectRoot() string {
 // and the blob store, which holds the pictures a transcript names by design outside the
 // workspace.
 func (s *Server) fsRoots(ctx context.Context, sid string) []string {
+	return s.fsRootsWith(ctx, sid, "")
+}
+
+// fsRootsWith is fsRoots plus a directory the browser names as the one it is browsing. A
+// workspace picked in the sidebar is a draft: it has no session yet, so the store has no
+// location to look up and the only evidence of what the person is looking at travels with
+// the request. It is tried first and held to the same safePath as every other root, so it
+// widens what is served to one directory the caller named — and the panel is asking for
+// that directory's own listing, not a file.
+func (s *Server) fsRootsWith(ctx context.Context, sid, loc string) []string {
 	out := make([]string, 0, 3)
 	add := func(p string) {
 		if p == "" {
@@ -1047,6 +1077,7 @@ func (s *Server) fsRoots(ctx context.Context, sid string) []string {
 	// `.copher/uploads/x.png` — that only mean something in that directory. Joining
 	// them to the serving project first names a file in a workspace this conversation
 	// never touched.
+	add(loc)
 	if sid != "" && s.d.Store != nil {
 		if sess, err := s.d.Store.GetSession(ctx, sid); err == nil {
 			add(sess.Location)
@@ -1091,7 +1122,7 @@ var (
 //
 // A `~/` is expanded first, the way the file tools expand one, so the viewer and the tool
 // that produced the path agree on what it names.
-func (s *Server) fsTarget(ctx context.Context, raw, sid string) (string, string, error) {
+func (s *Server) fsTarget(ctx context.Context, raw, sid, loc string) (string, string, error) {
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		// No path at all is the root itself, which is what the file panel asks for when
@@ -1104,7 +1135,7 @@ func (s *Server) fsTarget(ctx context.Context, raw, sid string) (string, string,
 	// the transcript meant; the first lexical match is only the name to report when
 	// none of them has it.
 	var fallback, fallbackRoot string
-	for _, base := range s.fsRoots(ctx, sid) {
+	for _, base := range s.fsRootsWith(ctx, sid, loc) {
 		got, err := safePath(base, p)
 		if err != nil {
 			continue

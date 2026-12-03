@@ -27,7 +27,10 @@ export function FilesPanel() {
   // 任务的项目目录：当前会话的工作目录，草稿阶段退回服务端工作区。在某个分类下
   // 新建的任务，location 就是那个分类的目录 —— 这一列跟着它打开，而不是跟着 sidecar
   // 启动时的那个工作区。
-  const location = useStore((s) => s.current?.location || "");
+  // 草稿（刚「添加工作区」带起来、还没发出第一条消息）时 current 是 null，目录只记在
+  // draft.location 上。漏掉这一项就会退到服务端的 serve 目录，面板开在错的根上，
+  // 甚至报一个与这条任务毫无关系的「no such file」。
+  const location = useStore((s) => s.current?.location || s.draft.location || "");
   const workdir = useStore((s) => s.workdir);
   const root = location || workdir || "";
   const [dir, setDir] = useState(root);
@@ -42,9 +45,12 @@ export function FilesPanel() {
     setFilter("");
   }, [root]);
 
+  // 草稿（刚「添加工作区」带起来、还没发出第一条消息）没有 sid，服务端就无从知道这个人
+  // 正在看哪个目录，工作区外的目录一律判越界。所以草稿态把浏览根一并交出去。
+  const draftRoot = sid ? "" : root;
   const list = useFetch<{ path: string; entries: FsEntry[] }>(
-    `/api/fs?path=${encodeURIComponent(dir)}${sidParam(sid)}`,
-    [dir, sid],
+    `/api/fs?path=${encodeURIComponent(dir)}${sidParam(sid, draftRoot)}`,
+    [dir, sid, draftRoot],
   );
   // 媒体与 office 文档由 FileRender 自己按 rawURL 取字节，其余先取文本预览
   const kind = file ? kindOf(file.path) : null;
@@ -53,9 +59,9 @@ export function FilesPanel() {
   const limit = kind === "html" ? "" : `&limit=${PREVIEW_LINES}`;
   const preview = useFetch<FsFile>(
     file && needsText
-      ? `/api/fs/file?path=${encodeURIComponent(file.path)}${sidParam(sid)}&offset=1${limit}`
+      ? `/api/fs/file?path=${encodeURIComponent(file.path)}${sidParam(sid, draftRoot)}&offset=1${limit}`
       : null,
-    [file?.path, sid],
+    [file?.path, sid, draftRoot],
   );
 
   // 这里始终按绝对路径浏览：一个任务可能落在别的项目目录（分类）里，服务端回的是

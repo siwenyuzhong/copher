@@ -81,6 +81,71 @@ export function chooseWorkspace(): Promise<void> {
   return call("choose_workspace");
 }
 
+// 弹原生目录选择器，选中的目录只当侧栏里的一个分类，不动 sidecar 的工作区。
+//
+// 走的是「命令 + 事件」而不是一个直接返回路径的 invoke：页面加载在
+// http://127.0.0.1:<port> 这个远端 origin 上，壳只放行 capabilities 里点名的命令，
+// 而给远端页面开一条读本机路径的通道不划算。Rust 那边自己弹框，结果从
+// workspace_picker_event 发回来；取消视为 null，调用方安静收场。
+export function pickFolder(): Promise<string | null> {
+  const tauri = (window as any).__TAURI__;
+  const call = invoke();
+  const listen = tauri?.event?.listen;
+  if (!call || typeof listen !== "function") return Promise.resolve(null);
+  return new Promise<string | null>((resolve, reject) => {
+    let unlisten: (() => void) | null = null;
+    let done = false;
+    const finish = (value: string | null, err?: unknown) => {
+      if (done) return;
+      done = true;
+      unlisten?.();
+      if (err !== undefined) reject(err);
+      else resolve(value);
+    };
+    // 有些桌面壳版本 emit 到不了远端 origin（页面停在 127.0.0.1:<port>），事件 listener
+    // 会一直沉默。Rust 侧同时把选中目录写到临时文件，后端只暴露那个固定文件给这个页面
+    // 轮询；两边只要有一个通道到得了，添加工作区就不会「点了没反应」。
+    let poll: ReturnType<typeof setInterval> | null = null;
+    const stopPoll = () => {
+      if (poll) clearInterval(poll);
+      poll = null;
+    };
+    void listen("workspace_picker_event", (e: { payload: string }) => {
+      const payload = e?.payload;
+      if (payload === "cancelled") {
+        stopPoll();
+        finish(null);
+      } else {
+        stopPoll();
+        finish(payload);
+      }
+    }).then((off: () => void) => {
+      unlisten = off;
+      // 监听器就绪之前的取消事件会丢，所以先等 listen 返回再发命令。
+      const started = Date.now();
+      void call("show_workspace_picker");
+      poll = setInterval(async () => {
+        try {
+          const { api } = await import("@/lib/api");
+          const body = await api<{ content?: string }>("/api/fs/pick-result");
+          const dir = body.content?.trim();
+          if (dir && Date.now() - started < 60000) {
+            stopPoll();
+            finish(dir);
+          }
+        } catch {
+          // 读不到就继续等事件或下一轮；原生对话框本身是阻塞的，多等一两秒不影响体验。
+        }
+      }, 500);
+    }).catch((e: unknown) => {
+      stopPoll();
+      const msg = typeof e === "string" ? e : ((e as Error)?.message ?? "");
+      if (msg === "cancelled") finish(null);
+      else finish(null, e);
+    });
+  });
+}
+
 // 更新装好后重启整个应用：sidecar 的二进制已被替换，但跑着的进程还是旧 inode，
 // 只有壳重启才会拉起新版本。浏览器里没有壳，调用方应改为提示手动重启服务。
 export function relaunch(): Promise<void> {
@@ -113,6 +178,26 @@ export function onWorkspaceChanged(cb: (dir: string) => void): (() => void) | nu
   void listen("copher://workspace-changed", (e: any) => cb(String(e?.payload ?? "")))
     .then((dispose: () => void) => {
       // 注册完成前页面已经卸载的话，把手里这份监听立刻退掉：它会一直攥着 cb 的闭包。
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+// 壳在主窗口进出全屏时发的事件。macOS 全屏会把交通灯收进隐藏的标题栏，
+// 顶栏左侧那条为它们让出的 78px 留白就变成一片空白，得跟着收回。
+// 同样只在状态真的翻转时由壳发一次，不是每帧尺寸变化都发。
+export function onWindowFullscreen(cb: (full: boolean) => void): (() => void) | null {
+  const listen = (window as any).__TAURI__?.event?.listen;
+  if (typeof listen !== "function") return null;
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen("copher://window-fullscreen", (e: any) => cb(Boolean(e?.payload)))
+    .then((dispose: () => void) => {
       if (disposed) dispose();
       else unlisten = dispose;
     })

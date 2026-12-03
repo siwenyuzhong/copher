@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Ambient } from "@/components/Ambient";
 import { AmbientTasks } from "@/components/AmbientTasks";
@@ -22,7 +22,7 @@ import { TopBar } from "@/components/TopBar";
 import { cn } from "@/components/ui";
 import { scrubToken } from "@/lib/api";
 import { detectLang } from "@/lib/i18n";
-import { isDesktopNative, onAmbientResume, onTasksRefresh, onWorkspaceChanged, syncSystemBars } from "@/lib/desktop";
+import { isDesktopNative, onAmbientResume, onTasksRefresh, onWindowFullscreen, onWorkspaceChanged, syncSystemBars } from "@/lib/desktop";
 import { startSpinDriver } from "@/lib/spin";
 import { useStore } from "@/store/useStore";
 
@@ -115,6 +115,16 @@ function MainApp() {
     return () => off?.();
   }, [reloadWorkspace]);
 
+  // macOS 全屏时交通灯收进隐藏标题栏，顶栏左侧为它们让出的留白就空着了。
+  // 壳在进出全屏时发一次事件，这里把状态挂在 <html> 上，由 globals.css 决定留白大小。
+  useEffect(() => {
+    const off = onWindowFullscreen((full) => {
+      if (full) document.documentElement.dataset.windowFullscreen = "1";
+      else delete document.documentElement.dataset.windowFullscreen;
+    });
+    return () => off?.();
+  }, []);
+
   // 唤醒模式收起主窗口时 WKWebView 不触发 visibilitychange，SSE 静默死掉、恢复后
   // 骨架屏卡住。壳在 show_main / restore 恢复主窗口时发 ambient://resume，这里接住
   // 并对当前会话做一次完整自愈（重拉消息 + 重连流 + 撤骨架），比只靠前台自愈兜底可靠。
@@ -179,6 +189,56 @@ function MainApp() {
     };
   }, [wallpaper]);
 
+  // 顶栏里的 B、C 两个槽位要知道下面两列各多宽，标题才能与自己的左缘对齐。
+  // 用 ResizeObserver 把实测宽度写进根节点的 CSS 变量，而不是在 React 里算
+  // 「侧栏 260 + 面板 440」——窗口窄、面板全屏、手机布局都会让这个加法失效。
+  // 观察的是 B 列自己（section[data-wallpaper-zone="b"]），不是外面那层 flex-1:
+  // 面板一出现，那一层宽度没变（1240），是里面的对话列被挤到 800。看外层的宽度
+  // 得到的永远是「面板没开时」的数。
+  const chatColRef = useRef<HTMLElement | null>(null);
+  const panelColRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    // colRef 在空态 div 与会话 section 之间换节点（ready/currentID/drafting 切换时），
+    // 旧节点被 ResizeObserver 观察着却已脱离文档流，--chat-col-w 就不再更新。
+    // 这几个值变化时重新 bind 到当前那颗节点。
+    const root = document.documentElement;
+    // 侧栏当前占宽：顶栏 B 槽位的内距/宽度公式据此把任务标题推到侧栏右缘；
+    // 收起侧栏时置 0，标题随对话内容一起贴到最左。
+    root.style.setProperty("--sidebar-w", sidebarOpen ? "260px" : "0px");
+    if (sidebarOpen) root.removeAttribute("data-sidebar-closed");
+    else root.setAttribute("data-sidebar-closed", "");
+    const bind = (el: HTMLElement | null, name: string) => {
+      if (!el) {
+        return () => {};
+      }
+      let last = -1;
+      const write = () => {
+        const w = Math.round(el.getBoundingClientRect().width);
+        if (w === last) return;
+        last = w;
+        root.style.setProperty(name, `${w}px`);
+        // 顶栏要在这个值到位之后才把槽位切成定宽，否则首帧会先按「剩余宽度」画一次。
+        if (name === "--chat-col-w") useStore.getState().bumpChatColTick();
+        // C 区真正占宽时才有 B|C 分割线；面板关闭时宽度归零，去掉顶栏那条孤立边线。
+        if (name === "--panel-col-w") {
+          if (w > 1) root.setAttribute("data-panel-open", "");
+          else root.removeAttribute("data-panel-open");
+        }
+      };
+
+      write();
+      const ro = new ResizeObserver(write);
+      ro.observe(el);
+      return () => ro.disconnect();
+    };
+    const a = bind(chatColRef.current, "--chat-col-w");
+    const b = bind(panelColRef.current, "--panel-col-w");
+    return () => {
+      a();
+      b();
+    };
+  }, [ready, sidebarOpen, currentID, drafting]);
+
   // 手机端是否在看某条会话的对话（或新建任务的草稿输入框）：只有 tasks 页且有会话
   // 打开、或在草稿态时，ChatPanel 才在移动布局里露出来；其余情况（待办首页、
   // 任务列表）由移动组件占主区。
@@ -204,7 +264,9 @@ function MainApp() {
           <div
             data-wallpaper-zone="a"
             className={cn(
-              "wallpapered hidden h-full w-[260px] shrink-0 border-r border-line bg-surface/60 md:relative md:block md:overflow-hidden md:transition-[width]",
+              // A 区面板本身半透明（DeepSeek 首页那条侧栏的做法），底色由 .zone-a-glass 给；
+              // 玻璃层必须挂在这个容器上，Backdrop 才能滤到它背后的页面根
+              "zone-a-glass hidden h-full w-[260px] shrink-0 md:relative md:block md:overflow-hidden md:transition-[width]",
               sidebarOpen && "md:block",
               !sidebarOpen && "md:invisible md:w-0 md:border-r-0",
             )}
@@ -215,7 +277,7 @@ function MainApp() {
           <div
             data-wallpaper-zone="a"
             className={cn(
-              "wallpapered hidden h-full w-[260px] shrink-0 border-r border-line bg-surface/60 md:block md:overflow-hidden",
+              "zone-a-glass hidden h-full w-[260px] shrink-0 md:block md:overflow-hidden",
               !sidebarOpen && "md:w-0 md:border-r-0",
             )}
           >
@@ -264,8 +326,8 @@ function MainApp() {
               {/* 点返回只关会话、回到列表，不切到待办——用户刚在看的那条任务还在手边 */}
             </button>
           ) : null}
-          <ChatPanel ready={ready} />
-          <div className="hidden h-full min-h-0 md:block">
+          <ChatPanel ready={ready} colRef={chatColRef} />
+          <div ref={panelColRef} className="hidden h-full min-h-0 md:block">
             <PanelHost />
           </div>
         </div>

@@ -228,6 +228,7 @@ func subagentSpawn(ctx context.Context, env *Env, a subagentInput) (Result, erro
 			return Result{}, err
 		}
 		var b strings.Builder
+		refs := make([]core.SubagentRef, 0, len(out))
 		for i, o := range out {
 			fmt.Fprintf(&b, "## %d. %s\n", i+1, o.Task.Agent)
 			if o.Err != "" {
@@ -236,8 +237,12 @@ func subagentSpawn(ctx context.Context, env *Env, a subagentInput) (Result, erro
 			}
 			b.WriteString(strings.TrimSpace(o.Result.Text) + "\n")
 			writeHandback(&b, o.Result)
+			refs = append(refs, core.SubagentRef{SessionID: o.Result.SessionID, Agent: o.Task.Agent})
 		}
-		return Result{Output: clamp(env, b.String(), env.Config.Limits.ToolOutputBytes)}, nil
+		return Result{
+			Output: clamp(env, b.String(), env.Config.Limits.ToolOutputBytes),
+			Data:   subagentData(refs),
+		}, nil
 	}
 
 	if a.Background {
@@ -276,8 +281,11 @@ func subagentSpawn(ctx context.Context, env *Env, a subagentInput) (Result, erro
 			}
 		}()
 		if run != nil {
-			return Result{Output: fmt.Sprintf("Subagent %q started in the background as %s. Consume its result with subagent op=wait id=%s (blocks up to waitMs, default 60s); op=list shows background subagents, op=kill stops one. The result also arrives as a notice.",
-				agent, run.ID, run.ID)}, nil
+			return Result{
+				Output: fmt.Sprintf("Subagent %q started in the background as %s. Consume its result with subagent op=wait id=%s (blocks up to waitMs, default 60s); op=list shows background subagents, op=kill stops one. The result also arrives as a notice.",
+					agent, run.ID, run.ID),
+				Data: subagentData([]core.SubagentRef{{Agent: agent, ID: run.ID}}),
+			}, nil
 		}
 		return Result{Output: fmt.Sprintf("Subagent %q started in the background; its result arrives as a notice.", a.Agent)}, nil
 	}
@@ -299,7 +307,25 @@ func subagentSpawn(ctx context.Context, env *Env, a subagentInput) (Result, erro
 	if err != nil {
 		fmt.Fprintf(&b, "\n\n(note: %s)", err.Error())
 	}
-	return Result{Output: clamp(env, b.String(), env.Config.Limits.ToolOutputBytes)}, nil
+	return Result{
+		Output: clamp(env, b.String(), env.Config.Limits.ToolOutputBytes),
+		Data:   subagentData([]core.SubagentRef{{SessionID: res.SessionID, Agent: a.Agent}}),
+	}, nil
+}
+
+// subagentData keeps a child pointer off the durable tool part when there is no
+// child to open — a failed spawn before any session existed, for instance.
+func subagentData(refs []core.SubagentRef) map[string]any {
+	kept := refs[:0]
+	for _, r := range refs {
+		if r.SessionID != "" || r.ID != "" {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return map[string]any{SubagentArtifact: kept}
 }
 
 // subagentManage is the door back onto background children: list them, wait for

@@ -368,9 +368,24 @@ type ToolPart struct {
 	// something on a server carries the pointer to the page that shows it. The output
 	// string says which machine and which command; this says which tab and which bytes,
 	// which is what a reader needs to stop guessing when more than one is open.
-	Terminal  *TerminalRef `json:"terminal,omitempty"`
-	StartedAt time.Time    `json:"startedAt"`
-	EndedAt   time.Time    `json:"endedAt,omitempty"`
+	Terminal *TerminalRef `json:"terminal,omitempty"`
+	// Subagents are the child sessions this call spawned. They live on the durable
+	// message, not on the live feed, so a person can still open a child to read its
+	// result after the app restarts — the feed itself is rebuilt only from stream
+	// events and is empty on a cold load.
+	Subagents []SubagentRef `json:"subagents,omitempty"`
+	StartedAt time.Time     `json:"startedAt"`
+	EndedAt   time.Time     `json:"endedAt,omitempty"`
+}
+
+// SubagentRef points at one child session a subagent call opened.
+type SubagentRef struct {
+	SessionID string `json:"sessionID"`
+	Agent     string `json:"agent"`
+	// ID is the background registry id (sa...); empty for a child that was
+	// awaited in the same turn. It is the address for subagent op=wait, not a
+	// session id, so it is kept separate from SessionID.
+	ID string `json:"id,omitempty"`
 }
 
 // TerminalRef is a seek into a running program's own byte stream.

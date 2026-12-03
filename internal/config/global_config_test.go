@@ -168,6 +168,36 @@ func TestAWritingToAMalformedProvidersKeyRefuses(t *testing.T) {
 	}
 }
 
+// One settings toggle must open both gates: consent alone left the send button
+// disabled on a fresh install, which reads as "the switch does not work".
+func TestSaveFeedbackConsentOpensEnabledToo(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path := plantGlobalConfig(t, map[string]any{})
+	cfg := &Config{}
+
+	if _, err := SaveFeedbackConsent(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Feedback.Consent || !cfg.Feedback.Enabled {
+		t.Fatalf("in-memory gates after on: consent=%v enabled=%v", cfg.Feedback.Consent, cfg.Feedback.Enabled)
+	}
+	fb, _ := readConfigFile(t, path)["feedback"].(map[string]any)
+	if fb["consent"] != true || fb["enabled"] != true {
+		t.Fatalf("on-disk gates after on: %v", fb)
+	}
+
+	if _, err := SaveFeedbackConsent(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Feedback.Consent || cfg.Feedback.Enabled {
+		t.Fatalf("in-memory gates after off: consent=%v enabled=%v", cfg.Feedback.Consent, cfg.Feedback.Enabled)
+	}
+	fb, _ = readConfigFile(t, path)["feedback"].(map[string]any)
+	if fb["consent"] != false || fb["enabled"] != false {
+		t.Fatalf("on-disk gates after off: %v", fb)
+	}
+}
+
 func readConfigFile(t *testing.T, path string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(path)

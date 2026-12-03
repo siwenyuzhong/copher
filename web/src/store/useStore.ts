@@ -5,7 +5,7 @@ import { detectLang, translate, LANG_KEY, type Key } from "@/lib/i18n";
 import { autoPreviewable } from "@/lib/filekind";
 import { fmtDur } from "@/lib/format";
 import { shortError } from "@/lib/errtext";
-import { notify, getFcmToken, isDesktop } from "@/lib/desktop";
+import { notify, getFcmToken, isDesktop, pickFolder } from "@/lib/desktop";
 import { fetchRemoteHosts, type RemoteHostsPayload } from "@/lib/remote";
 import type {
   AgentInfo,
@@ -165,6 +165,8 @@ interface AppState {
   lang: string;
   sound: boolean;
   splashEnabled: boolean;
+  // 金标徽章：A 区「新任务」按钮上方的自定义徽章内容，空串=不显示徽章（也不显示版本号）。
+  goldBadge: string;
   // 3D 流水线是否随任务清单的出现自动弹出。关掉只是不弹这一列，动画本身还在：
   // 顶栏和任务条上的「执行流水线」按钮随时能手动打开。
   flowAuto: boolean;
@@ -210,6 +212,20 @@ interface AppState {
   // blockquote 前缀发出。跟着会话走，换会话/开草稿即作废。
   quote: { name: string; text: string } | null;
   sidebarOpen: boolean;
+  // 顶栏右半边那两个坑位：B 区（对话）与 C 区（功能面板）把自己的标题行 portal 到
+  // 这里，于是窗口顶部只剩一行——收起按钮、会话标题、功能标题、交通灯同处一水平。
+  // 两个不同的 DOM 节点各自装：元素引用不能进 React state 比较，会每次都「变」一次。
+  topbarSlots: { chat: HTMLElement | null; panel: HTMLElement | null };
+  // B 列实测宽度的版本号：page.tsx 的 ResizeObserver 每量到一次新的宽度就 +1，顶栏
+  // 据此决定槽位是「吃掉剩余宽度」还是「跟着下面那列定宽」。宽度值本身走 CSS 变量，
+  // 这里只负责让 React 知道该重算了。
+  chatColTick: number;
+  // A 区「工作区」分类里由用户自己加进来的目录（点「+」选的那几个）。传唤只存目录
+  // 本身，不存派生的项目、会话分组：删一条会话、换一次工作目录都不应该把这些目录弄丢。
+  workspaces: string[];
+  // 这里存的只是「刚在对话框里选过」的目录。选中后的提示语放在 Sidebar 自己的 useState 里，
+  // 不跟 "选到时本组件早就卸载了" 的卸载时序和全局提示档期打架。
+  pickWorkspaceDir: () => Promise<string | null>;
   // 手机端视图：当前停在哪个屏——"待办"（跨会话的审批与表单汇总，一屏全览）或
   // "任务"（会话列表与单会话对话）。桌面宽度不读这个字段，桌面布局原样不动。
   mobileTab: "home" | "tasks" | "settings";
@@ -300,12 +316,18 @@ interface AppState {
   setLang: (v: string) => void;
   setSound: (v: boolean) => void;
   setSplashEnabled: (v: boolean) => void;
+  setGoldBadge: (v: string) => void;
   setFlowAuto: (v: boolean) => void;
   setWallpaper: (zone: "a" | "b" | "c", patch: Partial<{ image: string | null; clarity: number; position: [number, number] }>) => void;
   setWelcomePersistent: (v: boolean) => void;
   setFontUI: (v: string) => void;
   setFontCode: (v: string) => void;
   setSidebarOpen: (open: boolean) => void;
+  setTopbarSlot: (which: "chat" | "panel", el: HTMLElement | null) => void;
+  bumpChatColTick: () => void;
+  // A 区「工作区」分类：加的目录落 localStorage，不加不删就一直在；点一下即在该目录开草稿。
+  addWorkspace: (dir: string) => void;
+  removeWorkspace: (dir: string) => void;
   toast: (text: string, kind?: Toast["kind"]) => void;
   dismissToast: (id: number) => void;
 }
@@ -491,6 +513,7 @@ let remoteFetching = false;
 const THEMED = "copher_theme";
 let themeFrame = 0;
 const SOUND_KEY = "copher_sound";
+const BADGE_KEY = "copher_gold_badge";
 const SPLASH_KEY = "copher_splash";
 const SIDEBAR_KEY = "copher_sidebar";
 const FLOW_AUTO_KEY = "copher_flow_auto";
@@ -557,6 +580,10 @@ function applyFonts(uiRaw: string, codeRaw: string) {
 // 侧栏折叠了哪几个项目组。存在 localStorage 而不是会话数据里：这是这台机器的浏览习惯,
 // 不是这个会话的事实。键名放在这里，读它的是 Sidebar 自己的 useState（不能在初值里读）。
 export const COLLAPSED_KEY = "copher_collapsed_projects";
+
+// A 区「工作区」里用户自己加的目录。同样只存本地：它是一份快捷入口，不是服务端认得
+// 的东西（后端没有“目录清单”这个概念，每一组都靠目录本身推出来）。
+export const WORKSPACES_KEY = "copher_workspaces";
 
 export function readJSON<T>(key: string, fallback: T): T {
   if (typeof localStorage === "undefined") return fallback;
@@ -1204,6 +1231,7 @@ export const useStore = create<AppState>((set, get) => {
     serverUp: true,
     version: "",
     workdir: "",
+    workspaces: [],
     project: "",
     bootError: "",
     // 远程连接地址初值取 localStorage，与 token 同理：App 启动即生效，不等到 boot。
@@ -1240,6 +1268,7 @@ export const useStore = create<AppState>((set, get) => {
     lang: "zh",
     sound: true,
     splashEnabled: true,
+    goldBadge: "",
     flowAuto: true,
     wallpaper: DEFAULT_WALLPAPER,
     welcomePersistent: false,
@@ -1259,6 +1288,10 @@ export const useStore = create<AppState>((set, get) => {
     auditHost: null,
     quote: null,
     sidebarOpen: true,
+    topbarSlots: { chat: null, panel: null },
+    chatColTick: 0,
+    // 初值恒为空：本地存储里的目录由 Sidebar 挂载后读进来，避免服务端预渲染与客户端
+    // 首帧不一致（hydrate 会把整棵树重画）。
     // 手机端初值：默认停在待办首页，待审批清单为空，由 refreshMobilePermissions 拉取。
     mobileTab: "home",
     mobilePermissions: [],
@@ -1459,9 +1492,16 @@ export const useStore = create<AppState>((set, get) => {
       if (get().drafting) set({ drafting: false, draft: blankDraft });
       const listed = get().sessions.find((x) => x.id === id) || null;
       // 链路那一列认的是这一轮的消息，预览那一列认的是这个会话刚写的文件，换了会话都不
-      // 在手上了，跟着关掉；欢迎页是"还没有会话"时才有的东西，有了会话同样让位。
+      // 在手上了，跟着关掉。欢迎页若设了常驻就留着：设成 null 会被 PanelHost 的常驻
+      // effect 同一帧设回 welcome，C 区整块卸载重挂、anim-slide 重播，壁纸闪一下。
       if (get().panel === "chain" || get().panel === "preview" || get().panel === "welcome") {
-        set({ panel: null, chainTurn: null, previewFile: null, previewMime: null });
+        const keepWelcome = get().welcomePersistent && get().panel === "welcome";
+        set({
+          panel: keepWelcome ? "welcome" : null,
+          chainTurn: null,
+          previewFile: null,
+          previewMime: null,
+        });
       }
       // 指着哪一台终端也是跟着会话走的：那台终端是上一段对话开的，换会话就不该还接着它。
       previewedCalls.clear();
@@ -2081,9 +2121,18 @@ export const useStore = create<AppState>((set, get) => {
         })(),
         lang: detectLang(),
         sound: readJSON<boolean>(SOUND_KEY, true),
+        goldBadge: readJSON<string>(BADGE_KEY, ""),
         sidebarOpen: readJSON<boolean>(SIDEBAR_KEY, true),
         splashEnabled: splashOn,
         flowAuto: readJSON<boolean>(FLOW_AUTO_KEY, true),
+        // 工作区清单重启后要回来：加了不删就一直在，不受重启与换 serve 目录影响。
+        // 去重与清空脏值在这里做一次，老存储里可能留着空串或重复目录。
+        workspaces: (() => {
+          const saved = readJSON<unknown>(WORKSPACES_KEY, []);
+          if (!Array.isArray(saved)) return [];
+          const dirs = saved.filter((d): d is string => typeof d === "string" && d.trim() !== "");
+          return dirs.filter((d, i) => dirs.indexOf(d) === i);
+        })(),
         wallpaper: readWallpaper(),
         welcomePersistent: readJSON<boolean>(WELCOME_PERSISTENT_KEY, false),
         fontUI,
@@ -2119,6 +2168,12 @@ export const useStore = create<AppState>((set, get) => {
     setSound(v) {
       set({ sound: v });
       localStorage.setItem(SOUND_KEY, JSON.stringify(v));
+    },
+
+    setGoldBadge(v) {
+      const trimmed = v.trim();
+      set({ goldBadge: trimmed });
+      localStorage.setItem(BADGE_KEY, JSON.stringify(trimmed));
     },
 
     // 只影响下次启动：这一屏已经放过了就不再补放，关掉也不把正在放的掐断
@@ -2167,10 +2222,45 @@ export const useStore = create<AppState>((set, get) => {
       applyFonts(get().fontUI, v);
     },
 
+    // 只负责把目录选回来：桌面壳走原生选择器，浏览器里没有原生目录框，返回 null 由
+    // 调用方叫用户手填。这里不读也不写 workspaces —— 那是 Sidebar 的本地列表。
+    async pickWorkspaceDir() {
+      if (!isDesktop()) return null;
+      return pickFolder();
+    },
+
+    // 加的目录存 localStorage：不加不删就一直在，不受重启与换 serve 目录影响。
+    addWorkspace(dir) {
+      const path = dir.trim();
+      if (!path) return;
+      const next = [...new Set([...get().workspaces, path])];
+      set({ workspaces: next });
+      localStorage.setItem(WORKSPACES_KEY, JSON.stringify(next));
+    },
+
+    // 只从快捷入口里拿掉：目录本身和里面的会话都不动。
+    removeWorkspace(dir) {
+      const next = get().workspaces.filter((d) => d !== dir);
+      set({ workspaces: next });
+      localStorage.setItem(WORKSPACES_KEY, JSON.stringify(next));
+    },
+
     // 收起与否是布局偏好，不是这一页的选择：存起来，下次开窗口还在原位
     setSidebarOpen(open) {
       set({ sidebarOpen: open });
       localStorage.setItem(SIDEBAR_KEY, JSON.stringify(open));
+    },
+
+    // 同值短路：稳定的 ref 回调在重渲染时不会再 detach/attach，但别处仍可能重复
+    // 传同一个元素。每次都 set 会让订阅 topbarSlots 的 portal 多做一轮 null→元素
+    // 的抖动，标题在那一瞬消失。相同就跳过，宿主元素没变就不惊动 React。
+    setTopbarSlot(which, el) {
+      if (get().topbarSlots[which] === el) return;
+      set((s) => ({ topbarSlots: { ...s.topbarSlots, [which]: el } }));
+    },
+
+    bumpChatColTick() {
+      set((s) => ({ chatColTick: s.chatColTick + 1 }));
     },
 
     toast(text, kind = "info") {

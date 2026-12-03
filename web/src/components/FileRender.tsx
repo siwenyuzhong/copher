@@ -46,6 +46,10 @@ export function FileRender({
 }) {
   const t = useStore((s) => s.t);
   const openLightbox = useStore((s) => s.openLightbox);
+  // 草稿态（还没发出第一条消息）没有会话可引，浏览根只能由调用方交代给服务端
+  const root = useStore((s) => (s.current?.location ? "" : s.draft.location || ""));
+  const raw = (target: string, mime?: string) =>
+    root ? rawURL(target, mime, undefined, root) : rawURL(target, mime);
   const name = path.split("/").pop() || path;
   const kind = kindOf(path, mime);
   const needsText = !usesRawBytes(kind);
@@ -77,7 +81,7 @@ export function FileRender({
           className={cn("block w-full cursor-zoom-in", fill && "min-h-0 flex-1")}
         >
           <img
-            src={rawURL(path, mime)}
+            src={raw(path, mime)}
             alt={name}
             onError={() => setImgErr(true)}
             className={cn(
@@ -91,7 +95,7 @@ export function FileRender({
       // 交给 WKWebView / WebView2 自带的 PDF 查看器：自己渲染 PDF 要拖进几 MB 的 wasm。
       return (
         <iframe
-          src={rawURL(path, mime)}
+          src={raw(path, mime)}
           title={name}
           className={cn(
             "w-full rounded-[8px] border border-line bg-sunken",
@@ -101,11 +105,11 @@ export function FileRender({
       );
     case "audio":
       // 音频没有画面可放大，全屏时把这条控制条摆正就行，别孤零零卡在顶上
-      return <audio src={rawURL(path, mime)} controls className={cn("w-full", fill && "self-center")} />;
+      return <audio src={raw(path, mime)} controls className={cn("w-full", fill && "self-center")} />;
     case "video":
       return (
         <video
-          src={rawURL(path, mime)}
+          src={raw(path, mime)}
           controls
           className={cn(
             "w-full rounded-[8px] border border-line bg-black object-contain",
@@ -130,13 +134,13 @@ export function FileRender({
         <span>{t("files.binary")}</span>
         <span className="ml-auto flex items-center gap-1">
           <button
-            onClick={() => void openExternal(rawURL(path))}
+            onClick={() => void openExternal(raw(path))}
             className={cn(btnGhost, "shrink-0 px-1.5")}
             title={t("preview.openExternal")}
           >
             <ExternalLink size={12} />
           </button>
-          <a href={rawURL(path)} download={name} className={cn(btnGhost, "shrink-0 px-1.5")} title={path}>
+          <a href={raw(path)} download={name} className={cn(btnGhost, "shrink-0 px-1.5")} title={path}>
             <Download size={12} />
           </a>
         </span>

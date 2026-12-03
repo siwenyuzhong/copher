@@ -79,6 +79,8 @@ export function MobileSessionList() {
         pinnedLabel: t("session.pinned"),
         archivedLabel: t("session.archived"),
         ambientLabel: t("settings.wakeMode"),
+        // 与 Sidebar 同因：不传就用那份中文兜底，英文界面下组头会单独变中文。
+        currentLabel: t("session.currentTasks"),
       }),
     [sessions, views, workdir, query, t],
   );

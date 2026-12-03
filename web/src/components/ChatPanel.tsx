@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, CheckCircle2, ChevronDown, Circle, Factory, Loader, ListTodo, MessageSquarePlus, MessagesSquare, Minimize2, SkipForward } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ArrowDown, CheckCircle2, ChevronDown, Circle, Factory, Loader, ListTodo, MessageSquarePlus, MessagesSquare, Minimize2, PanelLeftClose, PanelLeftOpen, SkipForward } from "lucide-react";
 import { TurnBlock, UserRow } from "./MessageItem";
 import { PermissionStack } from "./Approvals";
 import { Composer } from "./Composer";
@@ -28,10 +29,14 @@ const TASK_ICON: Record<string, React.ReactNode> = {
   skipped: <SkipForward size={12} className="text-faint" />,
 };
 
-export function ChatPanel({ ready }: { ready: boolean }) {
+// colRef 让 page.tsx 量到这一列的真实宽度，顶栏里 B 区那颗槽位据此定宽，标题才与
+// 对话列的左缘对齐。传的是 section / 空态外层那个 div —— 宽度变化发生在这两层身上。
+export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Ref<HTMLElement> }) {
   const t = useStore((s) => s.t);
   const current = useStore((s) => s.current);
   const currentID = useStore((s) => s.currentID);
+  const sessions = useStore((s) => s.sessions);
+  const openSession = useStore((s) => s.openSession);
   const messages = useStore((s) => s.messages);
   const sessionLoading = useStore((s) => s.sessionLoading);
   const tasks = useStore((s) => s.tasks);
@@ -41,6 +46,10 @@ export function ChatPanel({ ready }: { ready: boolean }) {
   const setHold = useStore((s) => s.setScrollHold);
 
   const [pinned, setPinned] = useState(true);
+  // 桌面壳判定放在 state 里：服务端预渲染时读不到 __TAURI__，两边首帧不一样会让
+  // hydration 对不上。挂载后再定，标题带的去留随之决定。
+  const [desktop, setDesktop] = useState(false);
+  useEffect(() => setDesktop(isDesktopNative()), []);
   const [historyVersion, setHistoryVersion] = useState(0);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const lastScrollTopRef = useRef(0);
@@ -170,48 +179,88 @@ export function ChatPanel({ ready }: { ready: boolean }) {
     // "还没有会话"，可在会话到之前谁也不知道是不是真的没有，画出来就是一句假话闪一下。
     if (!ready) return <div className="min-w-0 flex-1" />;
     return (
-      <div data-wallpaper-zone="b" className="wallpapered flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-line bg-surface">
-          <MessagesSquare size={24} className="text-accent" />
+      <div ref={colRef as React.Ref<HTMLDivElement>} data-wallpaper-zone="b" className="zone-b-light wallpapered flex flex-1 flex-col">
+        {desktop ? <ChatTitleBar /> : null}
+        {/* 桌面壳里连这条条带也不画：顶栏那一行已经带着收起按钮，再留一条 40px 的
+            空带只会在会话列顶上压出一道分隔线。浏览器与手机壳仍要有这一条，否则
+            收起/展开任务栏在空态里没有落点。 */}
+        {desktop ? null : (
+          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-white px-3.5">
+            <SidebarToggle />
+          </div>
+        )}
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-line bg-surface">
+            <MessagesSquare size={24} className="text-accent" />
+          </div>
+          <div>
+            <div className="text-[15px] font-medium">{t("session.empty")}</div>
+            <p className="mt-1 max-w-[420px] text-[12.5px] leading-relaxed text-muted">
+              {t("common.workdir")}: <span className="font-mono">{useStore.getState().workdir}</span>
+            </p>
+          </div>
+          <button
+            onClick={() => beginDraft()}
+            className="flex h-8 items-center gap-1.5 rounded-lg bg-raised px-3.5 text-[12.5px] font-medium text-fg transition-all hover:bg-sunken active:scale-[0.99]"
+          >
+            <MessageSquarePlus size={14} />
+            {t("session.new")}
+          </button>
         </div>
-        <div>
-          <div className="text-[15px] font-medium">{t("session.empty")}</div>
-          <p className="mt-1 max-w-[420px] text-[12.5px] leading-relaxed text-muted">
-            {t("common.workdir")}: <span className="font-mono">{useStore.getState().workdir}</span>
-          </p>
-        </div>
-        <button
-          onClick={() => beginDraft()}
-          className="flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-3.5 text-[12.5px] font-medium text-fg transition-all hover:border-line-strong hover:bg-sunken active:scale-[0.99]"
-        >
-          <MessageSquarePlus size={14} className="text-accent" />
-          {t("session.new")}
-        </button>
       </div>
     );
   }
 
   return (
-    <section data-wallpaper-zone="b" className="wallpapered flex min-w-0 flex-1 flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line px-3.5">
-        <span className="truncate text-[13px] font-medium">{current?.title || t("session.untitled")}</span>
-        {/* 草稿还没落成会话，报一个"空闲"状态是假信息 */}
-        {drafting ? null : (
-          <span
-            className={cn(
-              "flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px]",
-              running ? "border-accent/40 bg-accent-soft text-accent" : "border-line text-faint",
+    <section ref={colRef} data-wallpaper-zone="b" className="zone-b-light wallpapered flex min-w-0 flex-1 flex-col">
+      {/* 桌面壳：这条会话列的标题、状态和谱系按钮都送上顶栏，落到 B 区那颗槽位里，
+          与 C 区的功能标题站在同一水平。portal 在下面描述，这里只负责挂载。 */}
+      {desktop ? <ChatTitleBar /> : null}
+      {/* 桌面原生壳：标题带整条不画了。会话标题、状态与谱系按钮都进了顶栏里属于
+          B 区的那颗槽位（见下面的 ChatTitleBar），B 区于是从顶栏下面直接开始，
+          C 区的标题也与它落在同一水平。浏览器与手机壳没有顶栏槽位，仍是原来的标题带。 */}
+      <div
+        className={cn(
+          "shrink-0 items-center gap-2 border-b border-line bg-zone-b px-3.5",
+          desktop ? "hidden" : "flex h-10",
+        )}
+      >
+        {desktop ? null : (
+          <>
+            <span className="truncate min-w-0 text-[13px] font-medium" title={current?.title || undefined}>
+              {current?.title || t("session.untitled")}
+            </span>
+            {/* 草稿还没落成会话，报一个"空闲"状态是假信息 */}
+            {drafting ? null : (
+              <span
+                className={cn(
+                  "flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px]",
+                  running ? "border-accent/40 bg-accent-soft text-accent" : "border-line text-faint",
+                )}
+              >
+                {/* 进行中的回合给一个转起来的方向盘，静态文字看不出"还活着" */}
+                {current?.status === "running" ? <Spin><Loader size={10} /></Spin> : null}
+                {t(("status." + (current?.status || "idle")) as Key)}
+              </span>
             )}
-          >
-            {/* 进行中的回合给一个转起来的方向盘，静态文字看不出"还活着" */}
-            {current?.status === "running" ? <Spin><Loader size={10} /></Spin> : null}
-            {t(("status." + (current?.status || "idle")) as Key)}
-          </span>
+          </>
         )}
         {current?.parentID ? (
-          <span className="shrink-0 font-mono text-[10px] text-faint" title={current.parentID}>
-            ⑂ fork
-          </span>
+          <button
+            onClick={() => void openSession(current.parentID!)}
+            title={t(
+              (current.title || "").startsWith("subagent:") ? "subagent.fromParent" : "session.forkFrom",
+              { title: sessions.find((x) => x.id === current.parentID)?.title || current.parentID },
+            )}
+            className="shrink-0 truncate rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-faint transition-colors hover:border-accent/50 hover:text-accent"
+          >
+            ⑂{" "}
+            {(current.title || "").startsWith("subagent:") && current.parentID
+              ? t("subagent.fromParent", {
+                  title: sessions.find((x) => x.id === current.parentID)?.title || t("subagent.unknownParent"),
+                })
+              : t("session.forkFrom")}
+          </button>
         ) : null}
       </div>
 
@@ -585,8 +634,88 @@ function RunningHint() {
   );
 }
 
-function TaskStrip({ tasks, running, sessionID }: { tasks: TaskItem[]; running: boolean; sessionID: string | null }) {
+// 顶栏里属于 B 区的那一段：会话标题 + 状态 + 谱系按钮。内容与浏览器壳标题带里
+// 那几件东西一样，只是落点从对话列顶部换到了窗口顶栏——B、C 两区的标题于是同在
+// 一条水平线上，中间那列也不再白白让出一条 40px 的标题带。
+function ChatTitleBar() {
   const t = useStore((s) => s.t);
+  const current = useStore((s) => s.current);
+  const sessions = useStore((s) => s.sessions);
+  const openSession = useStore((s) => s.openSession);
+  const drafting = useStore((s) => s.drafting);
+  const slot = useStore((s) => s.topbarSlots.chat);
+  const running = current?.status === "running" || current?.status === "waiting";
+
+  // 槽位由顶栏在首帧之后才挂到 store 上，所以先返回 null，等它到位再 portal。
+  if (!slot) return null;
+  return createPortal(
+    // 桌面壳顶栏整条是拖动区（data-tauri-drag-region），但 portal 进来的这颗子树
+    // 若自己不标记，标题文字就成了拖动区的"洞"：点标题拖不动窗口、双击也不能最大化，
+    // 只有标题为空（只剩状态标签）时才碰得到底下的拖动区。给这一层打上标记，
+    // 让标题与状态这一片也能拖动；里面的按钮未标记，点击照常、不会被拖走。
+    <div data-tauri-drag-region className="flex h-8 min-w-0 flex-1 items-center gap-2 pl-2">
+      {/* 标题按剩余宽度截断：状态标签与谱系按钮都是 shrink-0，长标题不截断就会把它们
+          顶到 B、C 两区的分界线外。min-w-0 让"可收缩"传到标题这一层。 */}
+      <span className="truncate min-w-0 text-[13px] font-medium text-fg" title={current?.title || undefined}>
+        {current?.title || (drafting ? t("session.new") : t("session.untitled"))}
+      </span>
+      {/* 草稿还没落成会话，报一个"空闲"状态是假信息 */}
+      {drafting ? null : (
+        <span
+          className={cn(
+            "flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px]",
+            running ? "border-accent/40 bg-accent-soft text-accent" : "border-line text-faint",
+          )}
+        >
+          {/* 进行中的回合给一个转起来的方向盘，静态文字看不出"还活着" */}
+          {current?.status === "running" ? <Spin><Loader size={10} /></Spin> : null}
+          {t(("status." + (current?.status || "idle")) as Key)}
+        </span>
+      )}
+      {current?.parentID ? (
+        <button
+          onClick={() => void openSession(current.parentID!)}
+          title={t(
+            (current.title || "").startsWith("subagent:") ? "subagent.fromParent" : "session.forkFrom",
+            { title: sessions.find((x) => x.id === current.parentID)?.title || current.parentID },
+          )}
+          className="shrink-0 truncate rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-faint transition-colors hover:border-accent/50 hover:text-accent"
+        >
+          ⑂{" "}
+          {(current.title || "").startsWith("subagent:") && current.parentID
+            ? t("subagent.fromParent", {
+                title: sessions.find((x) => x.id === current.parentID)?.title || t("subagent.unknownParent"),
+              })
+            : t("session.forkFrom")}
+        </button>
+      ) : null}
+    </div>,
+    slot,
+  );
+}
+
+// 桌面原生壳里「收起/展开任务栏」的落点：会话标题前面那颗。顶栏里同名按钮由
+// globals.css 的 .topbar-sidebar-toggle 在桌面壳中隐藏，浏览器与手机壳不受影响。
+function SidebarToggle() {
+  const t = useStore((s) => s.t);
+  const sidebarOpen = useStore((s) => s.sidebarOpen);
+  const setSidebarOpen = useStore((s) => s.setSidebarOpen);
+  const [desktop, setDesktop] = useState(false);
+  useEffect(() => setDesktop(isDesktopNative()), []);
+  if (!desktop) return null;
+  return (
+    <button
+      onClick={() => setSidebarOpen(!sidebarOpen)}
+      className="-ml-1 hidden shrink-0 rounded-lg p-1.5 text-faint transition-colors hover:bg-raised hover:text-fg md:block"
+      aria-label={t("nav.toggleSidebar")}
+      title={t("nav.toggleSidebar")}
+    >
+      {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
+    </button>
+  );
+}
+
+function TaskStrip({ tasks, running, sessionID }: { tasks: TaskItem[]; running: boolean; sessionID: string | null }) {  const t = useStore((s) => s.t);
   const panel = useStore((s) => s.panel);
   const setPanel = useStore((s) => s.setPanel);
   const done = tasks.filter((x) => x.status === "done").length;
@@ -612,7 +741,7 @@ function TaskStrip({ tasks, running, sessionID }: { tasks: TaskItem[]; running: 
   // in-progress, just not actively running right now.
   const icon = (s: string) => (s === "in_progress" && !running ? TASK_ICON.paused : TASK_ICON[s] || TASK_ICON.pending);
   return (
-    <div className="border-b border-line bg-surface/50 px-3.5 py-1.5">
+    <div className="border-b border-line bg-zone-b px-3.5 py-1.5">
       <div className="flex w-full items-center gap-1.5 text-[11.5px] text-muted">
         <button onClick={toggleOpen} className="flex min-w-0 flex-1 items-center gap-1.5 text-left" aria-expanded={open}>
           <ChevronDown size={11} className={cn("shrink-0 text-faint transition-transform", open ? "" : "-rotate-90")} />

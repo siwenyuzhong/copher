@@ -24,6 +24,20 @@ import (
 	"copher/internal/tool"
 )
 
+// withinDir reports whether p is root itself or sits beneath it. Empty inputs
+// never match, so a session without a workdir cannot be claimed to live inside
+// the daemon's project root.
+func withinDir(root, p string) bool {
+	if root == "" || p == "" {
+		return false
+	}
+	r, err := filepath.Rel(root, p)
+	if err != nil {
+		return false
+	}
+	return r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
+}
+
 // toolsFor returns the tools enabled for an agent/session.
 func (e *Engine) toolsFor(ag config.Agent, h core.Host) []tool.Tool {
 	if ag.Mode == "internal" {
@@ -711,9 +725,19 @@ func (e *Engine) systemPrompt(h core.Host, ag config.Agent, summary string) stri
 	b.WriteString("\n\n")
 
 	meta := h.Meta()
+	workdir := h.Workdir()
 	fmt.Fprintf(&b, "<environment>\n")
-	fmt.Fprintf(&b, "working directory: %s\n", h.Workdir())
-	fmt.Fprintf(&b, "project root: %s\n", e.cfg.Root)
+	fmt.Fprintf(&b, "working directory: %s\n", workdir)
+	// The daemon's project root belongs to the directory it was started in, not to
+	// every session it serves. A session opened in a different directory must not
+	// be told about that tree: earlier it read "project root" as a second place to
+	// work and wandered into a project the person never selected. When the session
+	// is the project, say so once and leave the other root out entirely.
+	if withinDir(e.cfg.Root, workdir) {
+		fmt.Fprintf(&b, "project root: %s\n", e.cfg.Root)
+	} else {
+		b.WriteString("这个会话的工作目录就是项目根目录。只在这个目录内工作，不要去其它项目目录。\n")
+	}
 	fmt.Fprintf(&b, "platform: %s/%s\n", runtime.GOOS, runtime.GOARCH)
 	fmt.Fprintf(&b, "date: %s\n", time.Now().UTC().Format("2006-01-02"))
 	fmt.Fprintf(&b, "session: %s\n", meta.ID)
@@ -792,7 +816,8 @@ func (e *Engine) systemPrompt(h core.Host, ag config.Agent, summary string) stri
 				"When nothing here matches, load find-skills instead of improvising a search. Follow the instructions a skill returns. " +
 				"A skill the user named with @id is already loaded for this turn; do not load it again.\n")
 			b.WriteString("</available_skills>\n\n")
-			skillNote = "- A skill is a procedure somebody already wrote for a kind of task. Before improvising one, read <available_skills> for that kind; when nothing there matches, load find-skills and search the way it says to.\n"
+			skillNote = "- A skill is a procedure somebody already wrote for a kind of task. Before improvising one, read <available_skills> for that kind; when nothing there matches, load find-skills and search the way it says to.\n" +
+				"- When the answer explains how parts connect — 架构 / 架构图 / 拓扑 / 组织架构 / 调用关系 / 部署 / 数据流 / 模块依赖 — never paste an ASCII tree with ├─/└─ as the diagram. Load the topology skill and deliver one self-contained HTML topology file instead, then name its path and summarise it in two or three sentences in chat.\n"
 		}
 	}
 

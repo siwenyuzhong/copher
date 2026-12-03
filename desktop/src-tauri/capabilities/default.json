@@ -38,6 +38,7 @@
     "notification:default",
     "shell:default",
     "allow-choose-workspace",
+    "allow-show-workspace-picker",
     "allow-set-window-fullscreen",
     "allow-ambient-collapse",
     "allow-ambient-restore",
@@ -54,6 +55,9 @@
     "allow-freetokens-admin-token",
     "allow-freetokens-admin-addr",
     "allow-freetokens-restart",
-    "allow-freetokens-import-config"
+    "allow-freetokens-import-config",
+    "allow-freetokens-status",
+    "allow-freetokens-start",
+    "allow-freetokens-stop"
   ]
 }

@@ -17,6 +17,10 @@ const MODES = ["default", "acceptEdits", "plan", "bypassPermissions", "fullAcces
 // server would stop reading a mention.
 const SKILL_ID_CHAR = /[A-Za-z0-9._-]/;
 
+// 输入框长高的上限（8 行左右）。写法与下面 textarea 的 max-h-[188px] 是一对：
+// 这里给 JS 量出来的 height，那里是 CSS 的兜底，两处别再各说各的。
+const MAX_INPUT_H = 188;
+
 // mentionAt finds the @token the caret is inside. The character before @ must not
 // be an identifier, or an email address would open the popup and a skill nobody
 // asked for would load.
@@ -252,11 +256,18 @@ export function Composer() {
   const steerCount = inbox.reduce((n, i) => (i.delivery === "steer" ? n + 1 : n), 0);
   const queueCount = inbox.length - steerCount;
 
+  // 输入框随内容长高，长到 8 行封顶。以前这里是把 height 清空、只给 36px 一行，
+  // 换行打出来的第二行就滚出框外看不见了；而框一长高并不会"压"掉对话区 ——
+  // 输入卡浮在底部，上面那块内容区自己吸收变化（贴着底部时被遮住的内容本来就要滚上来）。
+  // 封顶是为了让用户写超长提示词时，对话记录还剩得下一块看得见的地方。
   useEffect(() => {
     const el = areaRef.current;
     if (!el) return;
+    // 先归零再量：不清零时 scrollHeight 会停在"清空之前的"那个值，删掉换行后不会缩回去
     el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 224) + "px";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_H)}px`;
+    // 光标永远在最后一行：不跟着滚，加满之后再敲字人就看不见自己在敲什么了
+    el.scrollTop = el.scrollHeight > MAX_INPUT_H ? el.scrollHeight : 0;
   }, [text]);
 
   function insertFollowup() {
@@ -572,7 +583,9 @@ export function Composer() {
           wrap，路径只会截断 */}
       <div
         className={cn(
-          "relative rounded-panel border bg-canvas px-2 py-1.5 transition-colors focus-within:border-line-strong",
+          // 输入卡用 surface 而不是 canvas：纸面（#ffffff）上它和四周同色、靠边框分开；
+          // 深色主题下它是一块白卡，和上面那片白底对话区连成一体
+          "relative rounded-panel border bg-surface px-2 py-1.5 transition-colors focus-within:border-line-strong",
           dragging ? "border-accent" : "border-line",
         )}
         onDragEnter={(e) => {
@@ -770,7 +783,7 @@ export function Composer() {
               }
             }}
             placeholder={running ? t("composer.placeholderRunning") : t("composer.placeholder")}
-            className="max-h-[224px] min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
+            className="max-h-[188px] min-h-[36px] flex-1 resize-none overflow-y-auto bg-transparent py-1.5 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
           />
 
         </div>

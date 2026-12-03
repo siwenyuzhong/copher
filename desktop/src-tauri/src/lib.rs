@@ -24,7 +24,9 @@ use std::path::PathBuf;
 #[cfg(not(target_os = "android"))]
 use settings::Settings;
 #[cfg(not(target_os = "android"))]
-use tauri::{AppHandle, Manager, RunEvent, TitleBarStyle, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, Manager, RunEvent, TitleBarStyle, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 #[cfg(not(target_os = "android"))]
 use tauri_plugin_autostart::MacosLauncher;
 #[cfg(not(target_os = "android"))]
@@ -34,6 +36,23 @@ use tauri_plugin_notification::NotificationExt;
 
 #[cfg(not(target_os = "android"))]
 use crate::server::Server;
+
+/// 上一次通知给页面的全屏状态。Resized 在拖动缩放时每帧都来，只有这个值真的
+/// 翻转了才值得跨进程发一次事件——页面只关心"进/出全屏"，不关心尺寸。
+#[cfg(not(target_os = "android"))]
+static LAST_FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+fn throttled_traffic_relayout(window: tauri::WebviewWindow) {
+    // 拖动缩放时 AppKit 每帧都会把标题栏层摆回默认位置。这里必须每帧都排一次主线程
+    // 重摆；250ms 节流会让按钮在拖动过程中停在默认位、停下后又跳回目标位，用户看到
+    // 的就是红绿灯一直跳。lower_traffic_lights 自身幂等，重复投递不会叠加位移。
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || lower_traffic_lights(&w));
+}
+
+#[cfg(not(target_os = "macos"))]
+fn throttled_traffic_relayout(_window: tauri::WebviewWindow) {}
 
 /// Runs the desktop shell.
 ///
@@ -75,6 +94,8 @@ pub fn run() {
             restart_app,
             save_text_file,
             choose_wallpaper,
+            pick_folder,
+            show_workspace_picker,
             set_window_theme_color,
             ambient::ambient_collapse,
             ambient::ambient_restore,
@@ -87,7 +108,10 @@ pub fn run() {
             freetokens::freetokens_admin_token,
             freetokens::freetokens_admin_addr,
             freetokens::freetokens_restart,
-            freetokens::freetokens_import_config
+            freetokens::freetokens_import_config,
+            freetokens::freetokens_status,
+            freetokens::freetokens_start,
+            freetokens::freetokens_stop
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -143,6 +167,36 @@ pub fn run() {
                     let _ = window.hide();
                 }
             }
+            // 全屏进出都会改窗口尺寸，也是 AppKit 重新摆标题栏的时候。全屏期间
+            // lower_traffic_lights 自己会跳过，退出全屏后要等 AppKit 把标题栏重新
+            // 布局完再摆——这一段动画有几百毫秒，立刻摆会被随后的布局覆盖掉，
+            // 所以走 retry（主线程上的短延迟重试），而不是在这里同步调一次。
+            if let WindowEvent::Resized(_) = event {
+                let full = window.is_fullscreen().unwrap_or(false);
+                // 普通缩放时 AppKit 会把标题栏层摆回默认位置，交通灯跑回顶上、与网页
+                // 顶栏的收起按钮错位。节流地重摆一次（幂等，已经对位就跳过）。
+                // 全屏翻转那次交给下面 exit-fullscreen 的 retry，避免重复排队。
+                if !full {
+                    if let Some(main) = window.app_handle().get_webview_window("main") {
+                        throttled_traffic_relayout(main);
+                    }
+                }
+                if LAST_FULLSCREEN.swap(full, std::sync::atomic::Ordering::Relaxed) != full {
+                    if !full {
+                        if let Some(main) = window.app_handle().get_webview_window("main") {
+                            retry_lower_traffic_lights(main);
+                        }
+                    }
+                    // 同一事件也用来通知页面窗口进了全屏：macOS 全屏会收起交通灯，
+                    // 顶栏左侧那条为它们让出的留白得收回去。只有状态真的翻转才发，
+                    // 拖动缩放时 Resized 每帧都来，逐帧跨进程发事件纯属浪费。
+                    let _ = tauri::Emitter::emit(
+                        window.app_handle(),
+                        "copher://window-fullscreen",
+                        full,
+                    );
+                }
+            }
         })
         .build(tauri::generate_context!())
         .expect("构建 Copher 桌面应用失败")
@@ -153,7 +207,8 @@ pub fn run() {
                 ambient::save_open_positions(app);
                 app.state::<mobile_proxy::MobileProxy>().shutdown();
                 app.state::<Server>().shutdown();
-                freetokens::shutdown(app);
+                // freetokens 是常驻后台服务，不随 Copher 退出而关闭；下次启动时
+                // spawn() 会先探活，存活就复用，避免反复拉起去请求上游。
             }
             _ => {}
         });
@@ -166,6 +221,30 @@ async fn boot(app: &AppHandle) -> Result<(), String> {
     // Nothing is on screen yet, so there is nothing to keep: this one always builds the
     // window and loads the page.
     serve(app, workspace, &current, true).await
+}
+
+#[cfg(not(target_os = "android"))]
+/// 在主线程上执行一个闭包并等待其结果。
+///
+/// 窗口与 WebView 的创建、导航、显隐都必须在主线程进行：从 tokio worker 线程
+/// 操作 AppKit 会抛 Objective-C 异常，被 `catch_unwind` 捕获后转成 foreign-exception
+/// panic 并 `abort()`，表现为首次启动闪退。`AppHandle::run_on_main_thread` 只负责
+/// 把任务投递到主线程，不等待执行，所以用 channel 回传结果。
+async fn on_main<F, T>(app: &AppHandle, f: F) -> Result<T, String>
+where
+    F: FnOnce(AppHandle) -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel::<Result<T, String>>();
+    let app_for_task = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f(app_for_task));
+    })
+    .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || rx.recv())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("主线程任务结果未收到: {e}"))?
 }
 
 #[cfg(not(target_os = "android"))]
@@ -207,15 +286,21 @@ pub(crate) async fn serve(
         .serves_same_address(started.port, &started.token);
     if same && !hard {
         if app.get_webview_window("main").is_some() {
-            tauri::Emitter::emit(app, "copher://workspace-changed", dir)
-                .map_err(|e| format!("{e}（日志：{}）", started.log_path.display()))?;
-            // 唤醒模式下别把主窗口叫回来：它此刻正放完收起动画躲在托盘里，
-            // 一次 workspace 事件就 show() 会让界面突然出现又消失（用户抱怨的重复）。
-            if !current.wake {
-                ambient::show_main(app);
-            }
-            // sidecar 地址没变，预热窗还有效；只在还没建过时补建。
-            ambient::prewarm(app);
+            let log = started.log_path.clone();
+            let wake = current.wake;
+            on_main(app, move |app: AppHandle| {
+                tauri::Emitter::emit(&app, "copher://workspace-changed", dir)
+                    .map_err(|e| format!("{e}（日志：{}）", log.display()))?;
+                // 唤醒模式下别把主窗口叫回来：它此刻正放完收起动画躲在托盘里，
+                // 一次 workspace 事件就 show() 会让界面突然出现又消失（用户抱怨的重复）。
+                if !wake {
+                    ambient::show_main(&app);
+                }
+                // sidecar 地址没变，预热窗还有效；只在还没建过时补建。
+                ambient::prewarm(&app);
+                Ok(())
+            })
+            .await?;
             return Ok(());
         }
     }
@@ -234,13 +319,18 @@ pub(crate) async fn serve(
         env!("CARGO_PKG_VERSION"),
         started.token
     );
-    show_url(app, &url).map_err(|e| format!("{e}（日志：{}）", started.log_path.display()))?;
-    // 走到这里说明 sidecar 地址是新的（首次启动或换过端口）。旧的预热窗带着失效 token，
-    // 先销毁再重建，否则按快捷键会 show 出一个连不上后端的死页面。
-    if let Some(stale) = app.get_webview_window("wake") {
-        let _ = stale.close();
-    }
-    ambient::prewarm(app);
+    let log = started.log_path.clone();
+    on_main(app, move |app: AppHandle| {
+        show_url(&app, &url).map_err(|e| format!("{e}（日志：{}）", log.display()))?;
+        // 走到这里说明 sidecar 地址是新的（首次启动或换过端口）。旧的预热窗带着失效 token，
+        // 先销毁再重建，否则按快捷键会 show 出一个连不上后端的死页面。
+        if let Some(stale) = app.get_webview_window("wake") {
+            let _ = stale.close();
+        }
+        ambient::prewarm(&app);
+        Ok(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -361,6 +451,158 @@ fn set_window_theme_color(app: AppHandle, theme: String) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSPoint, NSRect};
+
+#[cfg(target_os = "macos")]
+/// 把 macOS 的三个交通灯按钮垂直下移，让它们的中心和网页顶栏内容对齐。
+///
+/// 顶栏是 webview 自己画的：高 min-h-11（44px）、内容 items-center 垂直居中，
+/// 图标（24px）的中心距窗口顶 22px。Overlay 标题栏默认把交通灯中心放在距顶 16pt。
+///
+/// ## 为什么不用 setFrameOrigin
+///
+/// 踩过两次坑，都记在这里：
+///
+/// 1. **坐标系**：`standardWindowButton` 拿到的 frame 在父视图（NSTitlebarView）
+///    坐标系里，不是窗口坐标系。实测 1240x820 的窗口里三个按钮都是 `(9,9,14,14)`。
+///    直接拿窗口高度去减，算出的"距顶"是 766 而不是 16，delta 变成 -744，
+///    `setFrameOrigin` 把按钮推到窗口外——三个按钮就此消失。
+/// 2. **AutoLayout**：即便换算对了，改 frame 也不生效。标题栏给每个按钮挂的是
+///    `NSAutoresizingMaskLayoutConstraint`（`attr33 == 9`，标题栏翻转坐标系下的
+///    竖直定位），每轮布局都按常量重新求值，frame 写在布局时被打回原值。
+///    改那条 constraint 的 constant 也没用——它同样是按模型求值的。
+///
+/// 3. **layer transform 也不落地**：`wantsLayer = YES` 之后 AppKit 会把 frame 写
+///    进 layer 的 position/bounds，`setTransform:` 当场就丢。探针里写完
+///    `transform.m42 = -6` 再读 layer.frame，还是原值。
+///
+/// ## 为什么只挪标题栏层，不动内容层
+///
+/// 按钮的唯一父视图是 `NSTitlebarContainerView`（高 32pt，按钮在其中居中，
+/// 默认中心距窗口顶 16pt）。直接给这一层 `setFrameOrigin` 下移 6pt，按钮中心
+/// 就到 22pt，正好和 webview 顶栏里 24px 图标的中心（44px 顶栏垂直居中）重合。
+///
+/// 不能连内容层一起挪：webview 顶栏是内容层的子视图，内容层下移 6pt 会把顶栏
+/// 也带到 28pt，按钮和顶栏的相对差值保持不变，看起来还是顶在上面。曾经就是
+/// 这么写的（插空括号把内容层和标题栏层一起平移），实测按钮 16→22pt 但顶栏
+/// 22→28pt，等于白挪。
+///
+/// 按钮自身的 frame 一次都没碰，回不回原值都无关；标题栏层没有约束它的兄弟
+/// 视图，`setFrameOrigin` 稳定落地（探针里 0.6s / 1.5s 后都不回弹）。
+#[cfg(target_os = "macos")]
+pub(crate) fn lower_traffic_lights(window: &tauri::WebviewWindow) {
+    use objc2_app_kit::NSWindow;
+
+    unsafe {
+        let Ok(handle) = window.ns_window() else {
+            return;
+        };
+        let ns_window: &NSWindow =
+            &*(handle as *const objc2::runtime::AnyObject as *const NSWindow);
+        // 窗口还没上屏时 AppKit 尚未布局标题栏。等它可见再动手。
+        if !window.is_visible().unwrap_or(false) {
+            return;
+        }
+        // 全屏时系统隐藏交通灯并自己接管标题栏位置，挪它没有意义；退出全屏后
+        // AppKit 会重新布局，再由调用方补一次即可。
+        if window.is_fullscreen().unwrap_or(false) {
+            return;
+        }
+
+        let content: *mut objc2::runtime::AnyObject = objc2::msg_send![ns_window, contentView];
+        if content.is_null() {
+            return;
+        }
+        let superview: *mut objc2::runtime::AnyObject = objc2::msg_send![content, superview];
+        if superview.is_null() {
+            return;
+        }
+        // 先认标题栏层：AppKit 的私有视图名变了就整体放弃，宁可红绿灯停在原地，
+        // 也别把 webview 或按钮推到窗口外面去。
+        let Some(titlebar) = titlebar_layer(superview) else {
+            return;
+        };
+
+        let titlebar_rect: NSRect = objc2::msg_send![titlebar, frame];
+        const TARGET_FROM_TOP: f64 = 22.0;
+        const BASELINE_FROM_TOP: f64 = 16.0;
+        // 窗口坐标系 y 轴向上：要离顶部更远，就要把标题栏层往下推，即负数。
+        let dy = BASELINE_FROM_TOP - TARGET_FROM_TOP; // = -6.0
+        let titlebar_shifted = NSPoint::new(titlebar_rect.origin.x, titlebar_rect.origin.y + dy);
+
+        // 幂等：标题栏层默认贴着容器顶部（y = 容器高 - 标题栏高）。已经被挪下去过
+        // 就不再重复。窗口缩放时 AppKit 会把它摆回顶部，那时判断自然失效，下一次
+        // 调用会重新挪——正好是我们想要的。
+        let parent: NSRect = objc2::msg_send![superview, frame];
+        let baseline_y = parent.size.height - titlebar_rect.size.height;
+        if titlebar_rect.origin.y < baseline_y - 0.5 {
+            return;
+        }
+
+        // 只挪标题栏层，内容层（连同 webview 顶栏）保持在原位。
+        let _: () = objc2::msg_send![titlebar, setFrameOrigin: titlebar_shifted];
+    }
+}
+
+/// 在层里找标题栏层（`NSTitlebarView`）。
+///
+/// 只认类名里带 `Titlebar` 的那个私有视图：它是按钮的唯一父视图，AppKit 重排
+/// 标题栏时也只动它和内容层这两个兄弟。
+#[cfg(target_os = "macos")]
+unsafe fn titlebar_layer(
+    superview: *mut objc2::runtime::AnyObject,
+) -> Option<*mut objc2::runtime::AnyObject> {
+    for view in subviews(superview) {
+        if class_name(view).contains("Titlebar") {
+            return Some(view);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn subviews(
+    superview: *mut objc2::runtime::AnyObject,
+) -> Vec<*mut objc2::runtime::AnyObject> {
+    let array: *mut objc2::runtime::AnyObject = objc2::msg_send![superview, subviews];
+    if array.is_null() {
+        return Vec::new();
+    }
+    let count: usize = objc2::msg_send![array, count];
+    (0..count)
+        .map(|index| objc2::msg_send![array, objectAtIndex: index])
+        .filter(|view: &*mut objc2::runtime::AnyObject| !view.is_null())
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn class_name(view: *mut objc2::runtime::AnyObject) -> String {
+    let object: &objc2::runtime::AnyObject = &*view;
+    object.class().name().to_string_lossy().into_owned()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn lower_traffic_lights(_window: &tauri::WebviewWindow) {}
+
+/// 在窗口首次上屏之后再补一次位移。窗口刚 build 出来时标题栏子视图还没摆好，
+/// `standardWindowButton` 取不到按钮；AppKit 要等这一轮布局跑完才有。用主线程
+/// 排一个短延迟而不是固定 sleep 一个后台线程：改原生视图必须在主线程上做。
+#[cfg(target_os = "macos")]
+fn retry_lower_traffic_lights(window: tauri::WebviewWindow) {
+    let handle = window.clone();
+    std::thread::spawn(move || {
+        for delay in [120u64, 400] {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            let w = handle.clone();
+            let _ = handle.run_on_main_thread(move || lower_traffic_lights(&w));
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn retry_lower_traffic_lights(_window: tauri::WebviewWindow) {}
+
 #[cfg(not(target_os = "android"))]
 /// `hide_title` only affects what macOS draws in the titlebar: the window keeps its
 /// accessibility title either way, so the packaged-app check still finds "Copher".
@@ -399,11 +641,20 @@ fn open(app: &AppHandle, url: WebviewUrl, title: &str, hide_title: bool) -> Resu
     // 脱节。把窗口背景设成深色画布色，让这一条至少跟随应用主题而不是始终白。
     // 桌面壳默认主题就是深色，所以这里取深色画布色 #0b0d11。
     let _ = window.set_background_color(Some(window_theme_color("dark")));
+    // 交通灯默认贴着窗口顶端，比网页顶栏里的图标与文字高出半个按钮；下移到同一条
+    // 水平线上。窗口此刻 visible(false)，标题栏往往还没布局好，先试一次。
+    // 幂等由 lower_traffic_lights 内部的记账保证。
+    lower_traffic_lights(&window);
+    // AppKit 在窗口真正上屏后才把标题栏子视图摆好，同步那次可能扑空。排一个短延迟
+    // 重试兜住这种情况；已经平移过的话它什么都不做。
+    retry_lower_traffic_lights(window.clone());
     // 唤醒模式启动时窗口要直接藏进托盘：先 show() 再让页面收起会有一次闪烁，
     // 而且收起动画结束前窗口是可见的（用户看到的"显示两遍"）。
     if !settings::load(app).wake {
         let _ = window.show();
         let _ = window.set_focus();
+        // 可见之后标题栏才布局完，此时才能拿到三个按钮。
+        lower_traffic_lights(&window);
     }
     Ok(())
 }
@@ -448,6 +699,89 @@ pub(crate) fn failed(app: &AppHandle, reason: &str, log_path: &std::path::Path) 
 #[tauri::command]
 async fn choose_workspace(app: AppHandle) -> Result<(), String> {
     tray::change_workspace(&app).await
+}
+
+#[cfg(not(target_os = "android"))]
+/// 只挑一个目录并把路径交回去，不切工作区：侧栏「工作区」里新建分类走这条路。
+///
+/// 和 `choose_workspace` 的区别要紧：那条命令会把 `-dir` 改掉并重启 sidecar，整个应用
+/// 换到新目录上；这里选中的目录只是页面里的一个分类，服务端仍停在原来的工作区。
+/// 取消（`Err("cancelled")`）不算错，调用方安静收场。
+#[tauri::command]
+async fn pick_folder(app: AppHandle, title: Option<String>) -> Result<String, String> {
+    let start_dir = {
+        let current = settings::load(&app);
+        saved_workspace(&app, &current)
+    };
+    let picked = {
+        let app = app.clone();
+        let title = title.unwrap_or_else(|| "选择工作区目录".into());
+        tauri::async_runtime::spawn_blocking(move || {
+            tauri_plugin_dialog::DialogExt::dialog(&app)
+                .file()
+                .set_directory(&start_dir)
+                .set_title(&title)
+                .blocking_pick_folder()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
+    let Some(tauri_plugin_dialog::FilePath::Path(dir)) = picked else {
+        return Err("cancelled".into());
+    };
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// 「工作区」里添加分类走的那条路。
+///
+/// 它一开始挂在 `tauri::command` 上，但网页端调不到：这台窗口加载的是
+/// http://127.0.0.1:<port> 这样的远端 origin，壳只放行 capabilities 里点名的命令，
+/// 而 tauri-build 只认它自己见过的命令（上面 generate_handler! 里那批）生出的
+/// allow-* 权限名，一个「没见过」的 allow-pick-folder 会让整个构建在 build.rs 里 panic。
+/// 与其给远端页面开一条读本机路径的通道，不如让 Rust 自己弹框：
+/// 侧栏那颗加号改调 `show_workspace_picker`，选完用 `workspace_picker_event` 发回来。
+/// 和命令一样，取消（`Err("cancelled")`）不算错，前端安静收场。
+/// 旧版 Tauri 在 WebView 里 `emit` 不到远端 origin（页面停在 127.0.0.1:<port>），
+/// 所以这里同时把路径写进临时文件，让前端在事件没到时也能读到选中的目录。
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn show_workspace_picker(app: AppHandle) -> Result<(), String> {
+    let start_dir = {
+        let current = settings::load(&app);
+        saved_workspace(&app, &current)
+    };
+    // 清掉上一次的选择：事件偶发到不了时前端会轮询兜底文件，旧文件会让这次对话框
+    // 还没选完就先把上次的目录当成结果，用户看到「加了个我没选的工作区」。
+    let _ = std::fs::remove_file(std::env::temp_dir().join("copher-workspace-picker.txt"));
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let picked = {
+            let app = handle.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                tauri_plugin_dialog::DialogExt::dialog(&app)
+                    .file()
+                    .set_directory(&start_dir)
+                    .set_title("添加工作区")
+                    .blocking_pick_folder()
+            })
+            .await
+        };
+        let result = match picked {
+            Ok(Some(tauri_plugin_dialog::FilePath::Path(dir))) => {
+                Ok(dir.to_string_lossy().into_owned())
+            }
+            Ok(Some(_)) => Err("cancelled".to_string()),
+            Ok(None) => Err("cancelled".to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        // 事件先发，文件兜底：只要有一个通道到得了前端，添加工作区就不会再「点了没反应」。
+        if let Ok(dir) = &result {
+            let path = std::env::temp_dir().join("copher-workspace-picker.txt");
+            let _ = std::fs::write(path, dir.as_bytes());
+        }
+        let _ = tauri::Emitter::emit(&handle, "workspace_picker_event", result);
+    });
+    Ok(())
 }
 
 #[cfg(not(target_os = "android"))]

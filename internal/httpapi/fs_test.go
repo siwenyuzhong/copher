@@ -120,6 +120,44 @@ func TestFSFileServesTheSessionsOwnLocation(t *testing.T) {
 	}
 }
 
+// A workspace picked in the sidebar is a draft: it has no session until the first message
+// is sent, so the server has no record naming that directory and every listing under it
+// used to answer "path escapes the project root". The browser names the directory it is
+// browsing instead, and the server holds it to the same check as any other root.
+func TestFSListServesTheDraftWorkspace(t *testing.T) {
+	a := newOutsideAPI(t)
+	elsewhere := filepath.Join(os.Getenv("HOME"), "draftws")
+	if err := os.MkdirAll(elsewhere, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(elsewhere, "note.txt"), []byte("hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Path    string `json:"path"`
+		Entries []struct {
+			Name string `json:"name"`
+		} `json:"entries"`
+	}
+	a.must(http.MethodGet, "/api/fs?path="+q(elsewhere)+"&root="+q(elsewhere), a.owner, nil, &got)
+	if len(got.Entries) != 1 || got.Entries[0].Name != "note.txt" {
+		t.Fatalf("the draft workspace should list its entries, got %+v", got)
+	}
+	// Without the named root — the same request a session-less client sends today — it is
+	// still outside every root, so the parameter is what opens the directory and nothing else.
+	if code, body := a.call(http.MethodGet, "/api/fs?path="+q(elsewhere), a.owner, nil); code != http.StatusBadRequest {
+		t.Fatalf("an unrooted listing outside the project should be refused, got %d: %s", code, body)
+	}
+	// And the named root is a boundary, not a key: a sibling directory stays refused.
+	sibling := filepath.Join(os.Getenv("HOME"), "draftws2")
+	if err := os.MkdirAll(sibling, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := a.call(http.MethodGet, "/api/fs?path="+q(sibling)+"&root="+q(elsewhere), a.owner, nil); code != http.StatusBadRequest {
+		t.Fatalf("a sibling of the named root should be refused, got %d: %s", code, body)
+	}
+}
+
 // A relative path in a transcript — `.copher/uploads/test.py` — belongs to the conversation
 // that wrote it, not to the directory this server was started in. A task created under
 // another category carries that path, and joining it to the serving project first names a

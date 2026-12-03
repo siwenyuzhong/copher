@@ -6,6 +6,16 @@ import type { Session, SessionView } from "@/lib/types";
 
 export const ARCHIVED = "archived";
 export const AMBIENT_WAKE_GROUP = "ambient:wake";
+export const CURRENT_TASKS = "current-tasks";
+// 侧栏里那个总根：「工作区」下面是用户自己加的目录分类（以及所有项目分组），
+// 同时也是不按目录走的那几摞（置顶/唤醒/归档）所在的范围。
+export const WORKSPACES = "workspaces";
+// 侧栏顶上那个「工作区」不是分类头，而是一段范围：下面平铺的就是各目录分类。
+export const WORKSPACES_START = "workspaces:start";
+// 「任务历史」同样是范围：它之下是当前任务、置顶、唤醒与归档这几摞不按目录走的会话。
+// 它与 WORKSPACES_START 一样是零宽区间标记，`workspaceGroups` 必须把它挡在外面，
+// 否则它会被当成一个没有会话的目录分类。
+export const HISTORY_START = "history:start";
 
 export interface ShownGroup {
   key: string;
@@ -15,6 +25,12 @@ export interface ShownGroup {
   dir: string;
   list: Session[];
 }
+
+// 「任务历史」范围里那一摞已经跑完的会话。与「当前任务」对称：它装的是 idle/error
+// 的、没置顶也没归档的，也就是「这条聊完了，我看过就算」的那一堆。
+// 以前它们落在各自的目录分类里，于是任务历史那一整段底下只有「当前任务」，
+// 一跑完就滑到上面去了——历史反倒不在「历史」里。
+export const HISTORY_TASKS = "history-tasks";
 
 export function byNewest(a: Session, b: Session): number {
   // 运行中的会话用 createdAt 固定排序：并发执行时 updatedAt 被事件流不断刷新，
@@ -36,9 +52,11 @@ export function buildSessionGroups(opts: {
   pinnedLabel: string;
   archivedLabel: string;
   ambientLabel?: string;
+  currentLabel?: string;
 }): ShownGroup[] {
   const { sessions, views, workdir, query, pinnedLabel, archivedLabel } = opts;
   const ambientLabel = opts.ambientLabel || "唤醒模式";
+  const currentLabel = opts.currentLabel || "当前任务";
   const q = query.trim().toLowerCase();
   const filtered = q
     ? sessions.filter(
@@ -49,12 +67,20 @@ export function buildSessionGroups(opts: {
       )
     : sessions;
 
+  const current: Session[] = [];
   const pinned: Session[] = [];
   const archived: Session[] = [];
   const ambient: Session[] = [];
-  // 归档优先于置顶：一条被收起来的会话同时出现在顶上那摞里，等于没归档。
+  // 正在执行的会话（running/waiting）统一抽到最顶部的「当前任务」：执行完回到
+  // idle/error 自然落回各自的置顶/目录分类，不需要额外记录归属。
+  // 运行中优先于置顶和归档——否则一条正在跑的置顶任务会同时出现在两处，反而分散。
   const byProject = new Map<string, Session[]>();
   for (const s of filtered) {
+    const isActive = s.status === "running" || s.status === "waiting";
+    if (isActive) {
+      current.push(s);
+      continue;
+    }
     const v = views[s.id];
     if (v?.archived) {
       archived.push(s);
@@ -93,6 +119,16 @@ export function buildSessionGroups(opts: {
   projects.sort((a, b) => byNewest(a.list[0], b.list[0]));
 
   const out: ShownGroup[] = [];
+  if (current.length) {
+    current.sort(byNewest);
+    out.push({
+      key: CURRENT_TASKS,
+      label: currentLabel,
+      title: "",
+      dir: workdir,
+      list: current,
+    });
+  }
   if (pinned.length) {
     pinned.sort(byNewest);
     out.push({ key: "pinned", label: pinnedLabel, title: "", dir: workdir, list: pinned });
@@ -115,4 +151,111 @@ export function buildSessionGroups(opts: {
     out.push({ key: ARCHIVED, label: archivedLabel, title: "", dir: workdir, list: archived });
   }
   return out;
+}
+
+// 「工作区」两段之间的切法：按目录走的那几组（项目组）归工作区，其余（当前任务、
+// 置顶、唤醒、归档）不按目录走。只看 key 就够了，不用再看会话本身。
+// 「当前任务」不归工作区：它不是目录分类，而是与「任务历史」同级的范围标题，
+// 单独渲染成 11.5px 加粗。若留在这里，它会被 workspaceGroups 按 workdir 并进
+// 目录分类，最后以 10px 小字的身份混进历史任务那一摞里。
+export function isWorkspaceGroup(g: ShownGroup): boolean {
+  return (
+    g.key !== CURRENT_TASKS &&
+    g.key !== "pinned" &&
+    g.key !== AMBIENT_WAKE_GROUP &&
+    g.key !== ARCHIVED &&
+    g.key !== HISTORY_START &&
+    g.key !== HISTORY_TASKS
+  );
+}
+
+// 用户在「工作区」里自己加的目录。目录里可能还没有任何会话，所以它不能只靠会话推出来：
+// 这份清单单独存（store 的 workspaces，一串目录路径），空目录也要有一个头可以点进去新建任务。
+export interface WorkspaceRef {
+  dir: string;
+  label: string;
+}
+
+export function workspaceGroups(refs: WorkspaceRef[], groups: ShownGroup[]): ShownGroup[] {
+  const byKey = new Map<string, ShownGroup>();
+  for (const g of groups) {
+    if (!isWorkspaceGroup(g)) continue;
+    const key = g.dir || g.key;
+    const existing = byKey.get(key);
+    if (!existing) byKey.set(key, g);
+  }
+  const out: ShownGroup[] = refs.map((ref) => {
+    const hit = byKey.get(ref.dir);
+    if (hit) {
+      byKey.delete(ref.dir);
+      return { ...hit, label: ref.label || hit.label };
+    }
+    return { key: ref.dir, label: ref.label || baseName(ref.dir) || ref.dir, title: ref.dir, dir: ref.dir, list: [] };
+  });
+  out.push(...byKey.values());
+  return out;
+}
+
+// 侧栏摊开的顺序：搜索时摊平成一摞（搜的是那条会话，中间夹分类只会把结果藏起来）；
+// 平时就是「工作区」标题行 + 全部目录分类，历史那几摞（当前任务、置顶、唤醒、归档）
+// 直接跟在后面，不再套一级「任务历史」—— 侧栏里只留一层分类头。
+//
+// WORKSPACES_START 是一个零宽的区间标记：它之上是工作区标题行与「添加工作区」，
+// 之下直到列表末尾全是分类。找不到分界会让「不在工作区里」变得含糊，所以留一个。
+export function buildSidebarGroups(opts: Parameters<typeof buildSessionGroups>[0] & {
+  workspaces: string[];
+  workspacesLabel: string;
+  historyLabel: string;
+  historyTasksLabel: string;
+}): ShownGroup[] {
+  const groups = buildSessionGroups(opts);
+  // 存的是路径，名字就地由路径末段得来（同一份 baseName 兜底，不再另存一份 label）。
+  const refs: WorkspaceRef[] = opts.workspaces.map((dir) => ({ dir, label: baseName(dir) || dir }));
+  // 「工作区」只拿目录分类（按目录走的那几摞），会话本身随后由历史那一摞接手：
+  // 一条跑完的任务挂在「任务历史」下，不再同时出现在目录分类里。
+  const ws = workspaceGroups(refs, groups);
+  const history = groups.filter((g) => !isWorkspaceGroup(g));
+  // 「历史任务」底下再按工作区分一层：以前二十几条跑完的任务混在一摞里，看不出哪条
+  // 属于哪个目录。子分组的 key 用目录本身，label 复用目录末段，与工作区那边同一套名字。
+  // 目录下没有跑完的会话就不出这一层，免得空壳把列表撑长。
+  const historyTasks: ShownGroup[] = [];
+  for (const g of ws) {
+    if (!g.list.length) continue;
+    historyTasks.push({
+      key: g.dir || g.key,
+      label: g.label,
+      title: g.title || g.dir,
+      dir: g.dir,
+      list: [...g.list].sort(byNewest),
+    });
+  }
+  historyTasks.sort((a, b) => byNewest(a.list[0], b.list[0]));
+  if (opts.query.trim() !== "") {
+    const merged = [...ws, ...history];
+    const list = merged.flatMap((g) => g.list).sort(byNewest);
+    if (!list.length) return [];
+    return [
+      {
+        key: "search",
+        label: opts.historyLabel,
+        title: "",
+        dir: opts.workdir,
+        list,
+      },
+    ];
+  }
+  return [
+    { key: WORKSPACES_START, label: opts.workspacesLabel, title: "", dir: opts.workdir, list: [] },
+    // 「当前任务」挂在「工作区」下、与「任务历史」同级：它是在跑的任务，不是
+    // 某个目录的历史分类，因此放在 WORKSPACES_START 之后、HISTORY_START 之前。
+    ...history.filter((g) => g.key === CURRENT_TASKS),
+    // 「工作区」这一段只留标题行（见 Sidebar）：目录分类已经搬进「任务历史」，
+    // 否则同一批会话在上下两处各挂一遍，数字一样、名字一样，看着像两批任务。
+    { key: HISTORY_START, label: opts.historyLabel, title: "", dir: opts.workdir, list: [] },
+    // 历史任务按工作区拆开，组头自带「+」，目录能点进去新建，与原来的目录分类同款。
+    ...historyTasks,
+    // 「置顶」是用户的显式选择，排在当前任务与历史任务之下。
+    ...history.filter((g) => g.key === "pinned"),
+    ...history.filter((g) => g.key !== CURRENT_TASKS && g.key !== "pinned"),
+  ];
 }

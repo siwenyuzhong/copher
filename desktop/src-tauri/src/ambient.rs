@@ -837,6 +837,8 @@ pub fn restore(app: &AppHandle) {
     })));
     let _ = window.unminimize();
     let _ = window.show();
+    // 唤醒模式建窗口时它还隐着，交通灯取不到；这里已可见，补上那次平移。
+    crate::lower_traffic_lights(&window);
     let _ = window.set_focus();
     let _ = tauri::Emitter::emit(app, "ambient://form", "full");
     // 同 show_main：从唤醒模式恢复普通窗口时，页面侧同样需要一次显式数据自愈。
@@ -860,6 +862,8 @@ pub fn show_main(app: &AppHandle) {
     })));
     let _ = window.unminimize();
     let _ = window.show();
+    // 唤醒模式建窗口时它还是隐藏的，交通灯取不到；这里窗口已经可见，补上那次平移。
+    crate::lower_traffic_lights(&window);
     let _ = window.set_focus();
     // set_focus 在 macOS 上会先判断"窗口已经可见且没最小化"才去激活应用；刚 show 出来的
     // 这一帧两个条件都可能还不成立，于是应用停在"后台"状态——被系统当成后台应用节流，
@@ -923,6 +927,17 @@ pub fn ambient_set_mode(
     }
     settings::save(&app, &current)?;
     update_hotkey(&app, &current);
+    // 关掉模式时把已经弹出来的唤醒输入框一起收走。wake 窗是预热后长期存活的
+    // 隐藏窗，只靠快捷键 show、页面 Esc/关闭按钮 hide；设置开关拨到「关」若只
+    // 改配置和注销快捷键，那个「下达任务」输入框会继续挂在屏幕上关不掉。
+    if !enabled {
+        if let Some(wake) = app.get_webview_window("wake") {
+            WAKE_DISMISSING.store(false, Ordering::SeqCst);
+            let _ = wake.hide();
+            // 若正赶上退场淡出到一半，hide 后复位 alpha，免得下次唤醒是透明的。
+            set_window_alpha(&wake, 1.0);
+        }
+    }
     Ok(current)
 }
 

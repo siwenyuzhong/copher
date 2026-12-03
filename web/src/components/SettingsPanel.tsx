@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Download, EyeOff, ImagePlus, KeyRound, RefreshCw, RotateCcw, RotateCw, Server, Trash2 } from "lucide-react";
-import { btn, btnGhost, btnPrimary, cn, panelCls, Pill, Switch } from "./ui";
+import { btn, btnGhost, btnOutline, btnPrimary, cn, inputCls, panelCls, Pill, Switch } from "./ui";
 import { api, getToken } from "@/lib/api";
 import {
+  ambientClose,
   ambientCollapse,
   ambientGetMode,
   ambientRestore,
@@ -28,6 +29,8 @@ export function SettingsPanel() {
   const setLang = useStore((s) => s.setLang);
   const sound = useStore((s) => s.sound);
   const setSound = useStore((s) => s.setSound);
+  const goldBadge = useStore((s) => s.goldBadge);
+  const setGoldBadge = useStore((s) => s.setGoldBadge);
   const splashEnabled = useStore((s) => s.splashEnabled);
   const setSplashEnabled = useStore((s) => s.setSplashEnabled);
   const flowAuto = useStore((s) => s.flowAuto);
@@ -51,6 +54,40 @@ export function SettingsPanel() {
   const toast = useStore((s) => s.toast);
 
   const token = getToken();
+
+  const { data: feedbackState, reload: reloadFeedback } = useFetch<{
+    enabled: boolean;
+    consent: boolean;
+    redact: boolean;
+    canSend: boolean;
+    blockedBy: string;
+  }>("/api/feedback");
+  const [feedbackSaving, setFeedbackSaving] = useState(false);
+  const [feedbackSending, setFeedbackSending] = useState(false);
+  const saveFeedbackConsent = async (consent: boolean) => {
+    setFeedbackSaving(true);
+    try {
+      await api("/api/feedback/consent", { method: "PATCH", body: { consent } });
+      toast(consent ? t("settings.on") : t("settings.off"), "success");
+      await reloadFeedback();
+    } catch {
+      toast(t("settings.saveFailed"), "error");
+    } finally {
+      setFeedbackSaving(false);
+    }
+  };
+  const sendFeedbackReports = async () => {
+    setFeedbackSending(true);
+    try {
+      const res = await api<{ sent: number }>("/api/feedback/send", { method: "POST" });
+      toast(t("settings.feedbackSent").replace("{n}", String(res.sent)), "success");
+      await reloadFeedback();
+    } catch {
+      toast(t("settings.feedbackSendFailed"), "error");
+    } finally {
+      setFeedbackSending(false);
+    }
+  };
 
   // 今日 Tokens 统计：Copher 会话用量（sidecar 按本地午夜起算）加上 FreeTokens
   // 网关按 sk 记录的当日用量。两者数据源独立：外部客户端用 sk 消耗的 token 不会
@@ -147,29 +184,46 @@ export function SettingsPanel() {
         />
       </Group>
 
-      <Group label={t("settings.welcomePersistent")}>
-        <div className="flex items-center justify-between rounded-[10px] border border-line bg-sunken px-2.5 py-2">
-          <span className="text-[12px] text-muted">{t("settings.welcomePersistentHint")}</span>
-          <Switch
-            checked={welcomePersistent}
-            onChange={setWelcomePersistent}
-            title={t("settings.welcomePersistent")}
-          />
-        </div>
-      </Group>
-
       {isDesktopNative() ? (
-        <Group label={t("settings.flowAuto")}>
-          <Segmented
-            options={[
-              { value: "on", label: t("settings.on") },
-              { value: "off", label: t("settings.off") },
-            ]}
-            value={flowAuto ? "on" : "off"}
-            onChange={(v) => setFlowAuto(v === "on")}
-          />
-        </Group>
+        <>
+          <Group label={t("settings.flowAuto")}>
+            <Segmented
+              options={[
+                { value: "on", label: t("settings.on") },
+                { value: "off", label: t("settings.off") },
+              ]}
+              value={flowAuto ? "on" : "off"}
+              onChange={(v) => setFlowAuto(v === "on")}
+            />
+          </Group>
+
+          {/* 紧跟在「执行流水线自动弹出」下方：两者管的是同一件事——C 区在没点功能页时
+              到底留给谁（流水线还是欢迎页），隔着一堆外观设置会看不出它们是邻居。 */}
+          <Group label={t("settings.welcomePersistent")}>
+            <div className="flex items-center justify-between rounded-[10px] border border-line bg-sunken px-2.5 py-2">
+              <span className="text-[12px] text-muted">{t("settings.welcomePersistentHint")}</span>
+              <Switch
+                checked={welcomePersistent}
+                onChange={setWelcomePersistent}
+                title={t("settings.welcomePersistent")}
+              />
+            </div>
+          </Group>
+        </>
       ) : null}
+
+      {/* 金标徽章放在流水线那两项之后：它是 A 区品牌行上的装饰，桌面壳才有的位置，
+          跟外观设置里的语言/声音/开屏不是一类。浏览器里没有这几项，单独成组挂在外面。 */}
+      <Group label={t("settings.goldBadge")}>
+        <input
+          value={goldBadge}
+          onChange={(e) => setGoldBadge(e.target.value)}
+          placeholder={t("settings.goldBadgeHint")}
+          spellCheck={false}
+          maxLength={24}
+          className={inputCls}
+        />
+      </Group>
 
       {isDesktopNative() ? (
         <Group label={t("settings.wallpaper")}>
@@ -249,6 +303,34 @@ export function SettingsPanel() {
         </Group>
       ) : null}
 
+
+      <Group label={t("settings.feedback")}>
+        <div className="space-y-2 rounded-[10px] border border-line bg-sunken px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] text-muted">{t("settings.feedbackConsent")}</span>
+            <Switch
+              checked={feedbackState?.consent ?? false}
+              onChange={(v) => void saveFeedbackConsent(v)}
+              disabled={feedbackSaving}
+              title={t("settings.feedbackConsent")}
+            />
+          </div>
+          <div className="text-[10.5px] leading-relaxed text-faint">{t("settings.feedbackHint")}</div>
+          {feedbackState?.blockedBy ? (
+            <div className="text-[10.5px] leading-relaxed text-warn">{feedbackState.blockedBy}</div>
+          ) : null}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => void sendFeedbackReports()}
+              disabled={feedbackSending || !serverUp || !(feedbackState?.canSend ?? false)}
+              className={cn(btnOutline, "px-2 py-1 text-[11px]")}
+            >
+              {feedbackSending ? t("settings.feedbackSending") : t("settings.feedbackSend")}
+            </button>
+            <span className="text-[10.5px] text-faint">{t("settings.feedbackSendHint")}</span>
+          </div>
+        </div>
+      </Group>
       {isDesktopNative() ? <AmbientSection toast={toast} /> : null}
 
       <Group label={t("settings.fontUI")}>
@@ -429,7 +511,12 @@ function AmbientSection({ toast }: { toast: (msg: string) => void }) {
           body: { mode: "wake", enabled },
         });
         if (enabled) await ambientCollapse("wake");
-        else await ambientRestore();
+        else {
+          // 关掉唤醒模式时把已经弹出的输入框一起收掉：wake 窗平时是隐藏的，
+          // 但用户可能正开着它来设置里点「关」，只恢复主窗会让它一直挂在屏幕上。
+          await ambientClose("wake");
+          await ambientRestore();
+        }
         toast(enabled ? t("settings.wakeOn") : t("settings.wakeOff"));
       } catch (e) {
         toast(`${t("settings.saveFailed")}: ${e instanceof Error ? e.message : String(e)}`);

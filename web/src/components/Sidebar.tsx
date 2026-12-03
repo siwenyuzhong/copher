@@ -1,50 +1,75 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive,
-  Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  GitBranch,
+  Cpu,
+  Languages,
+  LayoutGrid,
   Loader,
   MessageSquarePlus,
-  Pencil,
-  Pin,
   Plus,
   RefreshCw,
   Search,
+  Settings,
+  Timer,
   Trash2,
+  Volume2,
   X,
   XCircle,
 } from "lucide-react";
 import { cn, Spin } from "./ui";
+import { SessionRow } from "./sidebarSessionRow";
+import { PANELS, type IconType } from "./sidebarEntries";
+import { useGatewayUp } from "./freetokens";
 import { api } from "@/lib/api";
-import { ambientOpenTasks, onTasksRefresh, onWakeWatchdog, signalTasksRefresh } from "@/lib/desktop";
-import { fmtWhen, shortRef } from "@/lib/format";
-import { AMBIENT_WAKE_GROUP, ARCHIVED, buildSessionGroups } from "@/lib/sessionGroups";
+import { ambientOpenTasks, isDesktopNative, onTasksRefresh, onWakeWatchdog, signalTasksRefresh } from "@/lib/desktop";
+import { fmtWhen } from "@/lib/format";
+import { AMBIENT_WAKE_GROUP, ARCHIVED, CURRENT_TASKS, HISTORY_START, WORKSPACES_START, buildSidebarGroups } from "@/lib/sessionGroups";
+import type { ShownGroup } from "@/lib/sessionGroups";
 import { COLLAPSED_KEY, readJSON, useStore } from "@/store/useStore";
 import type { Session } from "@/lib/types";
 import type { AmbientTask, WakeWatchdogReport } from "./AmbientTasks";
+import type { Key } from "@/lib/i18n";
+import type { Panel } from "@/store/useStore";
+
+// 侧栏顶部那一组入口：新任务下面各占一行的按钮，顺序就是屏幕上的顺序。
+const NAV_ROWS: { id: Panel; icon: IconType; label: Key }[] = [
+  { id: "models", icon: Cpu, label: "nav.models" },
+  { id: "jobs", icon: Timer, label: "nav.jobs" },
+];
 
 export function Sidebar() {
   const t = useStore((s) => s.t);
   const sessions = useStore((s) => s.sessions);
   const views = useStore((s) => s.views);
   const workdir = useStore((s) => s.workdir);
+  const goldBadge = useStore((s) => s.goldBadge);
   const currentID = useStore((s) => s.currentID);
   const awaiting = useStore((s) => s.awaiting);
   const openSession = useStore((s) => s.openSession);
   const beginDraft = useStore((s) => s.beginDraft);
   const patchSession = useStore((s) => s.patchSession);
   const deleteSession = useStore((s) => s.deleteSession);
+  const panel = useStore((s) => s.panel);
+  const setPanel = useStore((s) => s.setPanel);
+  const welcomePersistent = useStore((s) => s.welcomePersistent);
+  const sound = useStore((s) => s.sound);
+  const setSound = useStore((s) => s.setSound);
+  const lang = useStore((s) => s.lang);
+  const setLang = useStore((s) => s.setLang);
   const deleteSessions = useStore((s) => s.deleteSessions);
   const forkSession = useStore((s) => s.forkSession);
   const setView = useStore((s) => s.setView);
   const refreshSessionsAll = useStore((s) => s.refreshSessionsAll);
   const refreshAwaiting = useStore((s) => s.refreshAwaiting);
   const toast = useStore((s) => s.toast);
+  // 工作区清单与它的增删都在 store 里：目录存 localStorage，重启与换 serve 目录都不受影响。
+  const workspaces = useStore((s) => s.workspaces);
+  const addWorkspace = useStore((s) => s.addWorkspace);
+  const removeWorkspace = useStore((s) => s.removeWorkspace);
+  const pickWorkspaceDir = useStore((s) => s.pickWorkspaceDir);
 
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -53,6 +78,36 @@ export function Sidebar() {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [confirmingGroup, setConfirmingGroup] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  // 搜索框平时收在工作区行右侧那颗放大镜里：常驻一条输入框会占掉一整个分类的高度，
+  // 而搜索是偶尔才用的动作。点一下展开，点叉或 Esc 收回并清空。
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  // 「工作区」是范围不是分类，它的开合不进 COLLAPSED_KEY：那份清单里存的是目录路径，
+  // 混进去以后用户删了又加回同一个目录时，它会带着上一次的收起状态回来。
+  const [wsFolded, setWsFolded] = useState(false);
+  // 目录选择器只在 Tauri 壳里调得到（浏览器没有原生对话框），挂载后问一次。
+  const [canPickFolder, setCanPickFolder] = useState(false);
+  useEffect(() => setCanPickFolder(isDesktopNative()), []);
+  // 「任务历史」也是范围，不是目录：「它的开合同样不进 COLLAPSED_KEY（那份存的是目录路径）。
+  const [histFolded, setHistFolded] = useState(false);
+  // 「更多」弹窗的开合。这是浮层，不进 localStorage：重载后收起，不然每次打开侧栏都摊着。
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [moreOpen]);
+  // 桌面壳判定放在 state 里：服务端预渲染时读不到 __TAURI__，两边首帧不一样会让
+  // hydration 对不上。挂载后再定，弹窗里 desktop 专用的入口随之出现。
+  const [desktop, setDesktop] = useState(false);
+  useEffect(() => {
+    setDesktop(isDesktopNative());
+  }, []);
+  const gatewayUp = useGatewayUp(isDesktopNative());
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [failedTasks, setFailedTasks] = useState<AmbientTask[]>([]);
   const [confirmingFailedTask, setConfirmingFailedTask] = useState<string | null>(null);
@@ -91,6 +146,30 @@ export function Sidebar() {
     });
   }
 
+  // 「添加工作区」：弹原生的目录选择器，选中的目录登记成一个分类。要求目录已经存在
+  // —— 新建会话时后端会 os.Stat 校验 location，选中一个不存在的路径只会得到一个报错。
+  async function addWorkspaceDir() {
+    let dir: string | null = null;
+    try {
+      dir = await pickWorkspaceDir();
+    } catch (e: any) {
+      toast(e?.message || t("common.error"), "error");
+      return;
+    }
+    if (!dir) return;
+    // 选中目录就立刻开一条钉在这个工作区的新会话：只登记分类、界面什么都不变，
+    // 用户会以为点了个寂寞。draft.location 就是这条会话的工作目录。
+    addWorkspace(dir);
+    beginDraft(dir);
+    // 新加的分类默认是展开的：刚加完就藏起来，用户会以为没生效。同一个目录上一次
+    // 收起过也一样——这是「我刚把它加回来」，不是恢复旧浏览状态。
+    setCollapsed((prev) => {
+      const clean = prev.filter((k) => k !== dir);
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify(clean));
+      return clean;
+    });
+  }
+
   const searching = query.trim() !== "";
   const sessionIDs = useMemo(() => new Set(sessions.map((s) => s.id)), [sessions]);
   const q = query.trim().toLowerCase();
@@ -104,7 +183,7 @@ export function Sidebar() {
 
   const groups = useMemo(
     () =>
-      buildSessionGroups({
+      buildSidebarGroups({
         sessions,
         views,
         workdir,
@@ -112,8 +191,15 @@ export function Sidebar() {
         pinnedLabel: t("session.pinned"),
         archivedLabel: t("session.archived"),
         ambientLabel: t("settings.wakeMode"),
+        // 「当前任务」的组头名字由 i18n 给：漏传就用会话分组那份中文兜底，英文界面下
+        // 这一个分类会单独变成中文。
+        currentLabel: t("session.currentTasks"),
+        workspaces,
+        workspacesLabel: t("session.workspaces"),
+        historyLabel: t("session.history"),
+        historyTasksLabel: t("session.historyTasks"),
       }),
-    [sessions, query, views, workdir, t],
+    [sessions, query, views, workdir, t, workspaces],
   );
 
   useEffect(() => {
@@ -139,6 +225,14 @@ export function Sidebar() {
       setRefreshing(false);
     }
   }
+
+  // 搜索框一展开就聚焦：点放大镜本来就是为了打字，落进去再点一下是多余的一步。
+  // 放进下一帧：这一帧里输入框刚刚挂上，React 还没提交布局，直接 focus 会落在不可见的节点上。
+  useEffect(() => {
+    if (!searchOpen) return;
+    const id = requestAnimationFrame(() => searchRef.current?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [searchOpen]);
 
   async function deleteFailedTask(task: AmbientTask) {
     if (deletingFailedTask) return;
@@ -168,275 +262,484 @@ export function Sidebar() {
     else toggleCollapse(key);
   }
 
+  // 「历史任务」范围标题：它之下是当前任务、置顶、唤醒与归档，刷新按钮跟着它走
+  // ——它刷新的是这批历史会话。与「工作区」同级：加粗、正常大小写、可折叠。
+  const historyHead = (
+    <div className="group/hist mb-1 flex items-center justify-between rounded-md px-2 py-1 text-[11.5px] font-semibold tracking-wide text-muted">
+      <button
+        type="button"
+        onClick={() => setHistFolded((v) => !v)}
+        aria-expanded={!histFolded}
+        title={t("session.history")}
+        className="flex min-w-0 items-center gap-1 rounded transition-colors hover:text-accent"
+      >
+        {histFolded ? <ChevronRight size={12} className="shrink-0" /> : <ChevronDown size={12} className="shrink-0" />}
+        <span className="min-w-0 truncate">{t("session.history")}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => void refreshHistory()}
+        disabled={refreshing}
+        aria-busy={refreshing}
+        aria-label={t("session.refresh")}
+        title={t("session.refresh")}
+        className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-faint opacity-0 transition-all hover:bg-raised hover:text-accent focus-visible:opacity-100 group-hover/hist:opacity-100 disabled:cursor-wait disabled:opacity-50"
+      >
+        <RefreshCw size={10} className={cn(refreshing && "anim-spin")} />
+      </button>
+    </div>
+  );
+
+  // 单个分类（含「当前任务」）的完整渲染。抽成函数是因为它现在要在两个地方画：
+  // 「当前任务」挂在滚动区外的固定块里，其余分类留在滚动容器内。两边必须是同一份
+  // 结构——头部、折叠、删除确认、会话行——否则固定出来的那一组会先和别处长得不一样。
+  const renderGroup = (g: ShownGroup) => {
+    const folded = isFolded(g.key);
+    const isCurrent = g.key === CURRENT_TASKS;
+    return (
+      <Fragment key={g.key}>
+        <div data-group={g.key} className="group relative mb-2">
+          <div
+            onClick={() => toggleGroup(g.key)}
+            title={g.title || undefined}
+            className={cn(
+              "flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 transition-colors hover:bg-raised/60 hover:text-fg",
+              isCurrent
+                ? "text-[11.5px] font-semibold tracking-wide text-muted"
+                : "bg-group-bg text-[10px] font-medium uppercase tracking-wider text-group",
+            )}
+          >
+            {folded ? <ChevronRight size={12} className="shrink-0" /> : <ChevronDown size={12} className="shrink-0" />}
+            <span className="min-w-0 truncate">{g.label}</span>
+            <span className="ml-auto flex shrink-0 items-center gap-1.5">
+              {/* 数量不上那层 font-semibold：这是分类名与「当前任务」范围标题共用的头部，
+                  数字跟着加粗会比正文还重，像被强调过。 */}
+              <span className="font-sans font-normal text-fg/70">{g.list.length}</span>
+              {/* 分类头部的 + 按钮：在这组自己的工作目录下新建任务，而不是当前
+                  serve 的那个。stopPropagation 防止触发分类的折叠点击。 */}
+              {g.key !== AMBIENT_WAKE_GROUP ? (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    beginDraft(g.dir || undefined);
+                  }}
+                  title={t("session.new")}
+                  className="rounded p-0.5 text-faint opacity-0 transition-opacity hover:bg-raised hover:text-accent group-hover:opacity-100"
+                >
+                  <Plus size={12} />
+                </button>
+              ) : null}
+              {/* 分类的删除：清掉这一组全部任务，先问一句再动手。 */}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmingGroup(confirmingGroup === g.key ? null : g.key);
+                }}
+                title={t("session.deleteGroup")}
+                className={cn(
+                  "rounded p-0.5 text-faint opacity-0 transition-opacity hover:bg-err-soft hover:text-err group-hover:opacity-100",
+                  confirmingGroup === g.key && "opacity-100",
+                )}
+              >
+                <Trash2 size={12} />
+              </button>
+              {/* 自己加的目录多一个「移除分类」：只从清单里拿掉，目录和里面的
+                  会话都不动，所以不需要确认框。 */}
+              {workspaces.includes(g.key) ? (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeWorkspace(g.key);
+                  }}
+                  title={t("session.removeWorkspace")}
+                  className="rounded p-0.5 text-faint opacity-0 transition-opacity hover:bg-raised hover:text-fg group-hover:opacity-100"
+                >
+                  <X size={12} />
+                </button>
+              ) : null}
+            </span>
+          </div>
+          {confirmingGroup === g.key ? (
+            <div
+              className="anim-rise absolute right-1 top-8 z-30 w-56 rounded-lg border border-line bg-surface p-2 shadow-pop"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <p className="mb-2 text-[11.5px] leading-snug text-muted">
+                {t("session.confirmDeleteGroup", { label: g.label, n: g.list.length })}
+              </p>
+              <div className="flex justify-end gap-1.5">
+                <button
+                  onClick={() => setConfirmingGroup(null)}
+                  className="rounded-md px-2 py-1 text-[11.5px] text-muted hover:bg-raised"
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  onClick={() => {
+                    setConfirmingGroup(null);
+                    void deleteSessions(g.list.map((s) => s.id));
+                  }}
+                  className="rounded-md bg-err px-2 py-1 text-[11.5px] text-white hover:opacity-90"
+                >
+                  {t("common.delete")}
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {folded ? null : (
+            <div className="space-y-0.5">
+              {g.list.map((s) => (
+                <SessionRow
+                  key={s.id}
+                  s={s}
+                  active={s.id === currentID}
+                  wait={awaiting[s.id]}
+                  view={views[s.id]}
+                  draft={editing === s.id ? draft : null}
+                  editing={editing === s.id}
+                  confirming={confirming === s.id}
+                  onOpen={(id) => void openSession(id)}
+                  onStartEdit={() => startEdit(s)}
+                  onCommitEdit={(id, title) => {
+                    if (title.trim() !== (s.title || "").trim()) void patchSession(id, { title: title.trim() });
+                    setEditing(null);
+                  }}
+                  onCancelEdit={() => setEditing(null)}
+                  onToggleConfirm={setConfirming}
+                  onDelete={(id) => {
+                    setConfirming(null);
+                    void deleteSession(id);
+                  }}
+                  onSetView={(id, patch) => void setView(id, patch)}
+                  onFork={(id) => void forkSession(id)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </Fragment>
+    );
+  };
+
   return (
     <aside className="flex h-full w-full shrink-0 flex-col bg-surface/40">
-      <div className="space-y-2 px-3 pb-2 pt-3">
+      {/* 品牌行：图标 + 名字 + 金标徽章（自定义内容来自设置页；空时给一句引导，点了去设置）。 */}
+      <div className="flex items-center gap-2 px-3 pb-2 pt-3">
+        <img src="/icon.svg" alt="Copher" className="h-5 w-5 shrink-0 rounded-[6px]" />
+        <span className="min-w-0 truncate text-[13px] font-semibold tracking-tight text-fg">Copher Aide</span>
+        {goldBadge ? (
+          // 徽章高度由上下内距给出来，不再只靠 leading-none 贴着字：那样盒子只有
+          // 10px 高、金底在字的上下两沿就没了，看上去是一条扁黄条而不是一枚徽章。
+          // 字色用固定的深棕而非 text-white：白字压在渐变最亮的 #ffd86b 上对比度只有
+          // 1.37:1（WCAG 正文要 4.5:1），浅色主题下几乎看不见。深棕在这条渐变的三档
+          // 分别是 10.1 / 7.4 / 4.9，最暗的那一档也过线；徽章底色是固定的，所以字色
+          // 也固定，不随主题走。
+          <span
+            className="inline-flex shrink-0 items-center rounded-[4px] px-1.5 py-[3px] font-mono text-[10px] font-semibold leading-none text-[#3d2900]"
+            style={{ background: "linear-gradient(135deg, #ffd86b 0%, #f0b429 55%, #c98f12 100%)", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.55), 0 1px 2px rgba(120,80,0,0.35)" }}
+          >
+            {goldBadge}
+          </span>
+        ) : (
+          // 没填徽章时不渲染金标，只留一句低调的引导：这行的信息价值在于"这里能设置"，
+          // 描边 + faint 字色让它待在名字旁边而不抢走品牌行的注意力。
+          <button
+            type="button"
+            onClick={() => setPanel(panel === "settings" ? (welcomePersistent ? "welcome" : null) : "settings")}
+            title={t("settings.goldBadgeHint")}
+            className="shrink-0 rounded-[4px] border border-dashed border-line px-1.5 py-[3px] text-[10px] leading-none text-faint transition-colors hover:border-line-strong hover:text-fg"
+          >
+            {t("sidebar.goldBadgeUnset")}
+          </button>
+        )}
+      </div>
+
+      <div className="space-y-2 px-3 pb-2 pt-1">
         <button
           onClick={() => beginDraft()}
+          aria-label={t("session.new")}
+          title={t("session.new")}
           className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-raised text-[12.5px] font-medium text-fg transition-all hover:border-line-strong hover:bg-sunken active:scale-[0.99]"
         >
-          <MessageSquarePlus size={14} className="text-accent" />
+          <MessageSquarePlus size={14} className="text-fg" />
           {t("session.new")}
         </button>
-        <div className="relative">
-          <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("session.search")}
-            className="h-7 w-full rounded-lg border border-line bg-canvas pl-7 pr-2 text-[12px] outline-none transition-colors placeholder:text-faint focus:border-accent"
-          />
+
+        {/* 模型与定时任务原本在顶栏最右边，和设置挤在一排；它们其实是任务栏这边的入口，
+            所以放到了「新任务」下面，紧跟其后是「更多」。整组只画这一处。 */}
+        <div className="space-y-0.5">
+          {NAV_ROWS.map(({ id, icon: Icon, label }) => (
+            <button
+              key={id}
+              onClick={() => setPanel(panel === id ? (welcomePersistent ? "welcome" : null) : id)}
+              title={t(label)}
+              aria-label={t(label)}
+              className={cn(
+                "flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors",
+                panel === id ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+              )}
+            >
+              <Icon size={14} className="shrink-0" />
+              <span className="truncate">{t(label)}</span>
+            </button>
+          ))}
+          <div ref={moreRef} className={cn("relative", moreOpen && "z-50")}>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setMoreOpen((v) => !v);
+              }}
+              aria-expanded={moreOpen}
+              title={t("nav.more")}
+              aria-label={t("nav.more")}
+              className={cn(
+                "flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors",
+                moreOpen ? "bg-raised/60 text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+              )}
+            >
+              {/* 四个方块：这一格底下装的是一整片功能，不是「还有几项」。 */}
+              <LayoutGrid size={14} className="shrink-0" />
+              <span className="truncate">{t("nav.more")}</span>
+            </button>
+            {moreOpen ? (
+              <>
+                {/* 点空白处收起：透明层 + document 监听两道都要。透明层在 WebView 里
+                    盖得住左侧，但离开页面（点窗口外、切到别的 App 再回来）就收不到
+                    点击，弹窗会一直摊着；document mousedown 兜住这一种。 */}
+                <div className="fixed inset-0 z-40" onClick={() => setMoreOpen(false)} />
+                <div className="anim-rise absolute left-0 top-full z-50 mt-1 grid w-full grid-cols-3 gap-1 rounded-lg border border-line bg-surface p-1.5 shadow-pop">
+                  {/* 面板入口清单见 ./sidebarEntries 的 PANELS：这里就是唯一一处，
+                      C 区顶栏不再重复摆一排。desktop 专用的（终端、流水线）在浏览器里不给。 */}
+                  {PANELS.filter((p) => !p.desktop || desktop).map(({ id, icon: Icon, label }) => (
+                    <button
+                      key={id}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setPanel(panel === id ? (welcomePersistent ? "welcome" : null) : id);
+                      }}
+                      title={t(label)}
+                      className={cn(
+                        "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
+                        panel === id ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+                      )}
+                    >
+                      <Icon size={15} className="shrink-0" />
+                      <span className="w-full truncate text-center">{t(label)}</span>
+                    </button>
+                  ))}
+                  {/* 原来 C 区顶栏最右边那几颗也一起搬了下来：提示音、中英切换、M 网关、设置。 */}
+                  <div className="col-span-3 my-0.5 h-px bg-line" />
+                  <button
+                    onClick={() => setSound(!sound)}
+                    title={t("settings.sound")}
+                    className={cn(
+                      "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
+                      !sound && "text-faint",
+                      sound ? "text-muted hover:bg-raised/60 hover:text-fg" : "hover:bg-raised/60 hover:text-fg",
+                    )}
+                  >
+                    <Volume2 size={15} className={cn("shrink-0", !sound && "opacity-45")} />
+                    <span className="w-full truncate text-center">{t("settings.sound")}</span>
+                  </button>
+                  <button
+                    onClick={() => setLang(lang === "zh" ? "en" : "zh")}
+                    title={t("settings.language")}
+                    className="flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] text-muted transition-colors hover:bg-raised/60 hover:text-fg"
+                  >
+                    <Languages size={15} className="shrink-0" />
+                    <span className="w-full truncate text-center">{lang === "zh" ? "中文" : "EN"}</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setPanel(panel === "freetokens" ? (welcomePersistent ? "welcome" : null) : "freetokens");
+                    }}
+                    title={t("nav.freetokens")}
+                    className={cn(
+                      "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
+                      panel === "freetokens" ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+                    )}
+                  >
+                    {/* 呼吸圆点贴在 M 左侧：它表示网关进程活着，是 M 的状态灯。 */}
+                    <span className="flex shrink-0 items-center gap-1">
+                      {gatewayUp ? (
+                        <span
+                          aria-hidden
+                          className="h-[5px] w-[5px] shrink-0 rounded-full bg-[var(--c-ok)]"
+                          style={{ animation: "breathe 1s ease-in-out infinite" }}
+                        />
+                      ) : null}
+                      <span className="text-[13px] font-semibold leading-[15px]">M</span>
+                    </span>
+                    <span className="w-full truncate text-center">{t("nav.gateway")}</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setPanel(panel === "settings" ? (welcomePersistent ? "welcome" : null) : "settings");
+                    }}
+                    title={t("settings.title")}
+                    className={cn(
+                      "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
+                      panel === "settings" ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+                    )}
+                  >
+                    <Settings size={15} className="shrink-0" />
+                    <span className="w-full truncate text-center">{t("settings.title")}</span>
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
         </div>
       </div>
 
-      <div className="flex items-center justify-between px-3 pb-1 pt-0.5">
-        <span className="text-[10px] font-medium uppercase tracking-wider text-faint">{t("session.history")}</span>
-        <button
-          type="button"
-          onClick={() => void refreshHistory()}
-          disabled={refreshing}
-          aria-busy={refreshing}
-          aria-label={t("session.refresh")}
-          title={t("session.refresh")}
-          className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-raised hover:text-accent disabled:cursor-wait disabled:opacity-50"
-        >
-          <RefreshCw size={10} className={cn(refreshing && "anim-spin")} />
-        </button>
+      {/* 「工作区」标题行与搜索框固定在列表上方，不跟着滚动：这两样是这一整片
+          列表的开关与筛子，滚到一半还想点它却已经滚出去了，只能先把列表拉回顶。
+          只有分类与会话本身放进下面那个滚动区。横向内边距跟着一起上移，两边对齐。
+          「当前任务」也挂在这一层（见下面那块）：它是在跑的任务，翻历史列表时
+          仍然要能看见进度；跟着列表一起滚走，就变成滑到哪算哪。 */}
+      <div className="shrink-0 pb-1 pl-2 pr-3">
+        {/* 「工作区」是范围标题，不是某个目录的分类名：正常大小写、加粗，与「当前任务」
+            同级。点它收起/展开范围下那一整段（当前任务、置顶、各目录分类）。 */}
+        {/* 「工作区」比「当前任务」「任务历史」两个范围标题大一号（13px 对 11.5px）：
+            它管的是整段（目录分类 + 历史），层级在上面，三者同一号字就分不出主次。 */}
+        <div className="group/ws mb-1 flex items-center justify-between rounded-md px-2 py-1 text-[13px] font-semibold tracking-wide text-muted">
+          <button
+            type="button"
+            onClick={() => setWsFolded((v) => !v)}
+            aria-expanded={!wsFolded}
+            title={t("session.workspaces")}
+            className="flex min-w-0 items-center gap-1 rounded transition-colors hover:text-accent"
+          >
+            {wsFolded ? <ChevronRight size={12} className="shrink-0" /> : <ChevronDown size={12} className="shrink-0" />}
+            <span className="min-w-0 truncate">{t("session.workspaces")}</span>
+          </button>
+          {/* 这三颗平时隐形，鼠标进到这一行才现形：它们不是常用入口，常驻只会抢走标题的注意力。
+              搜索排在「添加工作区」前面：它管的是这一整片列表，不是某一个目录。 */}
+          <span className="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/ws:opacity-100">
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen((v) => {
+                  // 收起时一并清空：留着一句看不见的过滤条件，会让人以为任务丢了。
+                  if (v) setQuery("");
+                  return !v;
+                });
+              }}
+              aria-expanded={searchOpen}
+              aria-label={t("session.search")}
+              title={t("session.search")}
+              className={cn(
+                "flex h-4 w-4 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-raised hover:text-accent",
+                searchOpen && "text-accent",
+              )}
+            >
+              <Search size={11} />
+            </button>
+            {/* 浏览器里没有原生目录选择器，按钮就不渲染 —— 点了弹不出东西的按钮不如不给。 */}
+            {canPickFolder ? (
+              <button
+                type="button"
+                onClick={() => void addWorkspaceDir()}
+                aria-label={t("session.addWorkspace")}
+                title={t("session.addWorkspace")}
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-raised hover:text-accent"
+              >
+                <Plus size={12} />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void refreshHistory()}
+              disabled={refreshing}
+              aria-busy={refreshing}
+              aria-label={t("session.refresh")}
+              title={t("session.refresh")}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-raised hover:text-accent disabled:cursor-wait disabled:opacity-50"
+            >
+              <RefreshCw size={10} className={cn(refreshing && "anim-spin")} />
+            </button>
+          </span>
+        </div>
+        {/* 搜索框：点放大镜才展开，占在工作区标题行下面、分类之上。 */}
+        {searchOpen ? (
+          <div className="relative mb-1.5 px-1">
+            <Search size={12} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
+            <input
+              ref={searchRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setSearchOpen(false);
+                  setQuery("");
+                }
+              }}
+              placeholder={t("session.search")}
+              className="h-7 w-full rounded-lg border border-line bg-canvas pl-7 pr-7 text-[12px] outline-none transition-colors placeholder:text-faint focus:border-accent"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen(false);
+                setQuery("");
+              }}
+              aria-label={t("common.cancel")}
+              title={t("common.cancel")}
+              className="absolute right-2.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-faint transition-colors hover:bg-raised hover:text-fg"
+            >
+              <X size={12} />
+            </button>
+          </div>
+        ) : null}
       </div>
 
+      {/* 「当前任务」固定在滚动区之上：它是正在跑的那批任务，翻历史列表时仍要能看见
+          进度，跟着列表滚走就变成滑到哪算哪。max-h 与下方留白让它即使任务很多也只占
+          一截，超出的部分自己滚，不把下面整片列表挤没；列表本身仍由下面那个容器滚。
+          搜索时不出：那时用户要的是筛出来的结果，钉住一组不受筛选影响的内容会打架。 */}
+      {wsFolded && !searching ? null : (() => {
+        const current = groups.find((g) => g.key === CURRENT_TASKS);
+        if (!current || searching) return null;
+        return (
+          <div className="shrink-0 max-h-[45%] overflow-y-auto pb-1 pl-2 pr-3">{renderGroup(current)}</div>
+        );
+      })()}
+
       {/* 会话列表：滚动条静置收起，鼠标进到这列才现形（样式在 globals.css，全局） */}
+      {/* 「工作区」是整片列表的总开关：收起时连「任务历史」的范围标题一起藏。 */}
+      {wsFolded && !searching ? null : (
       <div className="min-h-0 flex-1 overflow-y-auto pb-3 pl-2 pr-3">
         {groups.length === 0 ? (
           <div className="px-2 py-8 text-center text-[12px] text-faint">{t("session.empty")}</div>
         ) : null}
-        {groups.map((g) => {
-          const folded = isFolded(g.key);
-          return (
-            <div key={g.key} data-group={g.key} className="group relative mb-2">
-              <div
-                onClick={() => toggleGroup(g.key)}
-                title={g.title || undefined}
-                className="flex cursor-pointer items-center gap-1 rounded-md bg-group-bg px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-group transition-colors hover:bg-raised/60 hover:text-fg"
-              >
-                {folded ? <ChevronRight size={12} className="shrink-0" /> : <ChevronDown size={12} className="shrink-0" />}
-                <span className="min-w-0 truncate">{g.label}</span>
-                <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                  <span className="font-mono">{g.list.length}</span>
-                  {/* 分类头部的 + 按钮：在这组自己的工作目录下新建任务，而不是当前
-                      serve 的那个。stopPropagation 防止触发分类的折叠点击。 */}
-                  {g.key !== AMBIENT_WAKE_GROUP ? (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        beginDraft(g.dir || undefined);
-                      }}
-                      title={t("session.new")}
-                      className="rounded p-0.5 text-faint opacity-0 transition-opacity hover:bg-raised hover:text-accent group-hover:opacity-100"
-                    >
-                      <Plus size={12} />
-                    </button>
-                  ) : null}
-                  {/* 分类的删除：清掉这一组全部任务，先问一句再动手。 */}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setConfirmingGroup(confirmingGroup === g.key ? null : g.key);
-                    }}
-                    title={t("session.deleteGroup")}
-                    className={cn(
-                      "rounded p-0.5 text-faint opacity-0 transition-opacity hover:bg-err-soft hover:text-err group-hover:opacity-100",
-                      confirmingGroup === g.key && "opacity-100",
-                    )}
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                </span>
-              </div>
-              {confirmingGroup === g.key ? (
-                <div
-                  className="anim-rise absolute right-1 top-8 z-30 w-56 rounded-lg border border-line bg-surface p-2 shadow-pop"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <p className="mb-2 text-[11.5px] leading-snug text-muted">
-                    {t("session.confirmDeleteGroup", { label: g.label, n: g.list.length })}
-                  </p>
-                  <div className="flex justify-end gap-1.5">
-                    <button
-                      onClick={() => setConfirmingGroup(null)}
-                      className="rounded-md px-2 py-1 text-[11.5px] text-muted hover:bg-raised"
-                    >
-                      {t("common.cancel")}
-                    </button>
-                    <button
-                      onClick={() => {
-                        setConfirmingGroup(null);
-                        void deleteSessions(g.list.map((s) => s.id));
-                      }}
-                      className="rounded-md bg-err px-2 py-1 text-[11.5px] text-white hover:opacity-90"
-                    >
-                      {t("common.delete")}
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              {folded ? null : (
-                <div className="space-y-0.5">
-                  {g.list.map((s) => {
-                    const active = s.id === currentID;
-                    const view = views[s.id];
-                    const wait = awaiting[s.id];
-                    const title = s.title || t("session.untitled");
-                    return (
-                      <div
-                        key={s.id}
-                        id={`session-${s.id}`}
-                        onClick={() => void openSession(s.id)}
-                        className={cn(
-                          "group/row relative cursor-pointer rounded-lg px-2.5 py-2 transition-colors",
-                          active ? "bg-selected" : "hover:bg-raised/60",
-                        )}
-                      >
-                        {/* 选中的短条：绝对定位而不是 border-l-*（与 ToolCard 同一理由），
-                            上下各收 1.5 是为了不在圆角处顶出方角 */}
-                        {active ? <span className="absolute inset-y-1.5 left-0 w-[2px] rounded-full bg-accent" /> : null}
-                        {editing === s.id ? (
-                          <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                            <input
-                              autoFocus
-                              value={draft}
-                              onChange={(e) => setDraft(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") commitEdit(s);
-                                if (e.key === "Escape") setEditing(null);
-                              }}
-                              className="h-6 w-full rounded border border-accent/60 bg-canvas px-1.5 text-[12px] outline-none"
-                            />
-                            <button onClick={() => commitEdit(s)} className="text-ok">
-                              <Check size={13} />
-                            </button>
-                            <button onClick={() => setEditing(null)} className="text-faint">
-                              <X size={13} />
-                            </button>
-                          </div>
-                        ) : (
-                          <>
-                            <div className="flex items-center gap-1.5">
-                              {s.status === "running" ? (
-                                // 执行中用转圈：闪烁小点看着像"要点了才动"，转圈才是"正在跑"。
-                                <Spin className="text-accent"><Loader size={12} /></Spin>
-                              ) : s.status === "error" ? (
-                                // 上一回合失败了：红叉，和在对话里读到的失败是同一件事。
-                                <span className="flex shrink-0" title={t("session.failed")}>
-                                  <XCircle size={13} className="text-err" />
-                                </span>
-                              ) : s.status === "waiting" ? (
-                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" />
-                              ) : (
-                                // 空闲就是跑完了（失败会停在 error），历史里给一颗绿勾。
-                                <span className="flex shrink-0" title={t("session.done")}>
-                                  <CheckCircle2 size={13} className="text-ok" />
-                                </span>
-                              )}
-                              <span className={cn("min-w-0 flex-1 truncate text-[12.5px]", active ? "text-fg" : "text-muted")}>{title}</span>
-                              <span className="shrink-0 text-[10px] text-faint">{fmtWhen(s.updatedAt)}</span>
-                            </div>
-                            <div className="mt-0.5 flex min-w-0 items-center gap-1 pl-3 font-mono text-[10.5px] text-faint">
-                              <span className="min-w-0 truncate">
-                                {s.agent}
-                                {s.model ? ` · ${shortRef(s.model)}` : ""}
-                                {s.parentID ? " · ⑂" : ""}
-                              </span>
-                              {/* 这一条卡在一个人身上。浏览器那条事件流喂不起所有会话，别处
-                                  问出去的问题不会自己开口，所以把它钉在这一行上：点进去就是
-                                  那张本来该由用户回答的卡片。当前这条不标 —— 问题就摆在脸上。 */}
-                              {wait && !active ? (
-                                <span
-                                  className="ml-auto shrink-0 rounded border border-warn/40 px-1 text-[9.5px] text-warn"
-                                  title={wait.asking || t("session.awaiting")}
-                                >
-                                  {t("session.awaiting")}
-                                </span>
-                              ) : null}
-                              {/* 正在执行：第二行最右一颗呼吸的蓝点（固定蓝，四套主题都读成"在跑"）。 */}
-                              {s.status === "running" ? (
-                                <span aria-hidden="true" className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-[#3b82f6] anim-breathe" />
-                              ) : null}
-                            </div>
-
-                            <div
-                              className="absolute right-1.5 top-1.5 hidden items-center gap-0.5 rounded-md border border-line bg-surface px-0.5 py-0.5 shadow-raise group-hover/row:flex"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                onClick={() => void setView(s.id, { pinned: !view?.pinned })}
-                                title={t(view?.pinned ? "session.unpin" : "session.pin")}
-                                className={cn(
-                                  "rounded p-1 hover:bg-raised hover:text-fg",
-                                  view?.pinned ? "text-accent" : "text-faint",
-                                )}
-                              >
-                                <Pin size={11} />
-                              </button>
-                              <button
-                                onClick={() => void setView(s.id, { archived: !view?.archived })}
-                                title={t(view?.archived ? "session.unarchive" : "session.archive")}
-                                className={cn(
-                                  "rounded p-1 hover:bg-raised hover:text-fg",
-                                  view?.archived ? "text-accent" : "text-faint",
-                                )}
-                              >
-                                <Archive size={11} />
-                              </button>
-                              <button onClick={() => startEdit(s)} title={t("session.rename")} className="rounded p-1 text-faint hover:bg-raised hover:text-fg">
-                                <Pencil size={11} />
-                              </button>
-                              <button onClick={() => void forkSession(s.id)} title={t("session.fork")} className="rounded p-1 text-faint hover:bg-raised hover:text-fg">
-                                <GitBranch size={11} />
-                              </button>
-                              <button
-                                onClick={() => setConfirming(confirming === s.id ? null : s.id)}
-                                title={t("session.delete")}
-                                className="rounded p-1 text-faint hover:bg-err-soft hover:text-err"
-                              >
-                                <Trash2 size={11} />
-                              </button>
-                            </div>
-
-                            {confirming === s.id ? (
-                              <div
-                                className="anim-rise absolute right-1 top-9 z-20 w-44 rounded-lg border border-line bg-surface p-2 shadow-pop"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <p className="mb-2 text-[11.5px] leading-snug text-muted">{t("session.confirmDelete")}</p>
-                                <div className="flex justify-end gap-1.5">
-                                  <button
-                                    onClick={() => setConfirming(null)}
-                                    className="rounded-md px-2 py-1 text-[11.5px] text-muted hover:bg-raised"
-                                  >
-                                    {t("common.cancel")}
-                                  </button>
-                                  <button
-                                    onClick={() => {
-                                      setConfirming(null);
-                                      void deleteSession(s.id);
-                                    }}
-                                    className="rounded-md bg-err px-2 py-1 text-[11.5px] text-white hover:opacity-90"
-                                  >
-                                    {t("common.delete")}
-                                  </button>
-                                </div>
-                              </div>
-                            ) : null}
-                          </>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
+        {/* 「任务历史」那一段的起点：折叠它时按这个位置切，而不是按 key 排除——
+            「当前任务」如今挂在「工作区」段里，按 key 判断会连它一起藏掉。 */}
+        {(() => {
+          const historyIndex = groups.findIndex((g) => g.key === HISTORY_START);
+          return groups.map((g, i) => {
+          // 零宽区间标记：它的标题行与按钮由上面专门的那一段画，不进普通分类的循环。
+          if (g.key === WORKSPACES_START) return null;
+          // 「当前任务」已经上移到滚动区外那个固定块里，这里不再重复画一遍。
+          if (g.key === CURRENT_TASKS) return null;
+          // 「工作区」是整片列表的总开关：收起时连「任务历史」和它下面那一整段一起藏起。
+          if (wsFolded && !searching) return null;
+          // 收起「任务历史」时只藏它那一段（HISTORY_START 之后的组），工作区段里的
+          // 「当前任务」不受影响。搜索时折叠一律让路：搜出来的结果被藏住是纯粹的难受。
+          if (histFolded && !searching && historyIndex >= 0 && i > historyIndex) return null;
+          // 「任务历史」范围标题：它之下是置顶、唤醒与归档，刷新按钮跟着它走
+          // ——它刷新的是这批历史会话。「当前任务」已经提到滚动区外的固定块里。
+          if (g.key === HISTORY_START) {
+            return (
+              <Fragment key={g.key}>
+                {historyHead}
+              </Fragment>
+            );
+          }
+          return renderGroup(g);
+          });
+        })()}
 
         {missingFailedTasks.length ? (
           <div className="group relative mb-2" data-group="ambient:failed">
@@ -507,6 +810,8 @@ export function Sidebar() {
           </div>
         ) : null}
       </div>
+      )}
+
     </aside>
   );
 }

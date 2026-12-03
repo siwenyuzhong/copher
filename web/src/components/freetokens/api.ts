@@ -107,6 +107,11 @@ export async function health(): Promise<boolean> {
   }
 }
 
+// 网关常驻后台：页面可手动启停，Rust 侧负责探活/复用，避免重复拉起去请求上游。
+export const gatewayStatus = () => invoke<boolean>("freetokens_status");
+export const startGateway = () => invoke<void>("freetokens_start");
+export const stopGateway = () => invoke<void>("freetokens_stop");
+
 export interface GatewayModel {
   model: string;
   /// 网关这条路由的 provider；同一模型被多个 provider 暴露时用逗号连接。

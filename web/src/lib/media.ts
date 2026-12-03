@@ -13,7 +13,7 @@ import { useStore } from "@/store/useStore";
 // handlers.go 的 fsTarget）。没带 sid 就等于放弃这条边界，项目外的文件一律读不到。这里
 // 直接读 store 的当前会话，是为了让 <img> 这类没法传 props 的调用点也自动带上——它不需要
 // 响应式，取一次即可。
-export function rawURL(path: string, mime?: string, sid?: string): string {
+export function rawURL(path: string, mime?: string, sid?: string, root?: string): string {
   if (path.startsWith("data:")) return path;
   const u = new URL(apiURL("/api/fs/raw"), location.origin);
   u.searchParams.set("path", path);
@@ -23,18 +23,24 @@ export function rawURL(path: string, mime?: string, sid?: string): string {
   if (t) u.searchParams.set("token", t);
   const s = sid ?? currentSid();
   if (s) u.searchParams.set("sid", s);
+  // 草稿态的浏览根，理由同 sidParam
+  else if (root) u.searchParams.set("root", root);
   return u.toString();
 }
 
-// 当前会话 id：草稿还没落库时是 null，此时不带 sid，服务端只认各个根目录之内的路径。
+// 当前会话 id：草稿还没落库时是 null。
 export function currentSid(): string {
   return useStore.getState().currentID || "";
 }
 
 // 给 /api/fs* 的查询串补一段 &sid=…，写法与 rawURL 一致；空 id 就什么都不加。
-export function sidParam(sid?: string): string {
+// 草稿（刚「添加工作区」带起来、还没发出第一条消息）没有 sid 可带，服务端就无从知道
+// 这个人正在看哪个目录，任何工作区外的目录都会被判成越界。所以 `root` 选项把浏览的根
+// 一并交给服务端，由它按 safePath 校验——服务端只因此多认这一个目录。
+export function sidParam(sid?: string, root?: string): string {
   const s = sid ?? currentSid();
-  return s ? `&sid=${encodeURIComponent(s)}` : "";
+  const r = !s && root ? `&root=${encodeURIComponent(root)}` : "";
+  return (s ? `&sid=${encodeURIComponent(s)}` : "") + r;
 }
 
 // 有后缀的照原样，没后缀的按 mime 补一个（image/svg+xml 的后缀是 svg，不是 svg+xml）。

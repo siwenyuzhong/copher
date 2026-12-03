@@ -1,6 +1,7 @@
 "use client";
 
-import { ArrowUpDown, Gauge, Loader, Minimize2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowUpDown, Banknote, Gauge, Loader, Minimize2, X } from "lucide-react";
 import { cn, Pill, Spin } from "./ui";
 import { compactionPct, fmtCost, fmtTokens } from "@/lib/format";
 import { useStore } from "@/store/useStore";
@@ -11,6 +12,19 @@ export function UsageBar({ inline = false }: { inline?: boolean }) {
   const models = useStore((s) => s.models);
   const compaction = useStore((s) => s.compaction);
   const compact = useStore((s) => s.compact);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const usageRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => setUsageOpen(false), [current?.id]);
+
+  useEffect(() => {
+    if (!usageOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (usageRef.current && !usageRef.current.contains(e.target as Node)) setUsageOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [usageOpen]);
 
   if (!current) return null;
   const u = current.usage || ({} as NonNullable<typeof current.usage>);
@@ -19,21 +33,85 @@ export function UsageBar({ inline = false }: { inline?: boolean }) {
   const used = u.contextTokens || 0;
   const pct = window > 0 ? Math.min(100, (used / window) * 100) : 0;
   const tone = pct > 85 ? "border-err/40 text-err" : pct > 65 ? "border-warn/40 text-warn" : "border-line text-muted";
+  const usageRows = [
+    { key: "input", label: t("usage.input"), value: fmtTokens(u.input) },
+    { key: "output", label: t("usage.output"), value: fmtTokens(u.output) },
+    { key: "cache", label: t("usage.cache"), value: fmtTokens(u.cacheRead) },
+    { key: "cost", label: t("usage.cost"), value: fmtCost(u.cost) },
+  ];
 
-  const content = (
+  const usagePopup = usageOpen ? (
+    <div className="anim-rise absolute bottom-full right-0 z-50 mb-2 w-56 rounded-[10px] border border-line bg-surface p-2 shadow-pop">
+      <div className="mb-1.5 flex items-center justify-between">
+        <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-fg">
+          <Banknote size={13} />
+          <span>{t("usage.cost")}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setUsageOpen(false)}
+          className="rounded p-0.5 text-faint transition-colors hover:bg-raised hover:text-fg"
+          title={t("common.cancel")}
+          aria-label={t("common.cancel")}
+        >
+          <X size={12} />
+        </button>
+      </div>
+      <div className="grid grid-cols-2 gap-1.5">
+        {usageRows.map((row) => (
+          <div key={row.key} className="rounded-md border border-line bg-raised/40 px-2 py-1.5">
+            <div className="text-[10px] text-faint">{row.label}</div>
+            <div className="mt-0.5 font-mono text-[12px] text-fg">{row.value}</div>
+          </div>
+        ))}
+      </div>
+      {window > 0 ? (
+        <div className="mt-1.5 flex items-center gap-1.5 font-mono text-[10.5px] text-muted" title={t("usage.window", { used: fmtTokens(used), max: fmtTokens(window) })}>
+          <Gauge size={10} />
+          <span className="relative h-1 flex-1 overflow-hidden rounded-full bg-sunken">
+            <span className="absolute inset-y-0 left-0 rounded-full bg-current transition-[width] duration-300" style={{ width: `${pct}%` }} />
+          </span>
+          <span>{Math.round(pct)}%</span>
+        </div>
+      ) : null}
+    </div>
+  ) : null;
+
+  const usageSummary = (
     <>
-      <span className={cn("flex items-center font-mono text-muted", inline ? "gap-0.5 lg:gap-1" : "gap-1.5")}>
-        <ArrowUpDown size={inline ? 10 : 12} className={cn("text-faint", inline && "hidden lg:block")} />
+      <span className="flex items-center gap-1.5 font-mono text-muted">
+        <ArrowUpDown size={12} className="text-faint" />
         <span title={t("usage.input")}>↑{fmtTokens(u.input)}</span>
         <span title={t("usage.output")} className="text-accent">
           ↓{fmtTokens(u.output)}
         </span>
-        {u.cacheRead ? <span title={t("usage.cache")} className={cn(inline && "hidden lg:inline")}>⟳{fmtTokens(u.cacheRead)}</span> : null}
+        {u.cacheRead ? <span title={t("usage.cache")}>⟳{fmtTokens(u.cacheRead)}</span> : null}
       </span>
-
       <span className="font-mono text-muted" title={t("usage.cost")}>
         {fmtCost(u.cost)}
       </span>
+    </>
+  );
+
+  const usageButton = (
+    <div ref={usageRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setUsageOpen((v) => !v)}
+        className="flex h-6 w-6 items-center justify-center rounded-md text-faint transition-colors hover:bg-raised hover:text-fg"
+        title={t("usage.cost")}
+        aria-label={t("usage.cost")}
+        aria-expanded={usageOpen}
+      >
+        <Banknote size={13} />
+      </button>
+      {usagePopup}
+    </div>
+  );
+
+  const content = (
+    <>
+      {inline ? usageButton : usageSummary}
 
       {window > 0 ? (
         <span className={cn("flex items-center rounded-md border font-mono", inline ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5 py-0.5", tone)} title={t("usage.window", { used: fmtTokens(used), max: fmtTokens(window) })}>

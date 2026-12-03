@@ -52,6 +52,13 @@ func (e *Engine) EnvFor(h core.Host) *tool.Env {
 	root := meta.SandboxRoot
 	if root == "" {
 		root = e.cfg.Root
+		// A session opened outside the daemon's project root belongs to its own
+		// directory, not to the tree the daemon happened to start in. Keeping the
+		// daemon root here would let the shell sandbox and container mount treat
+		// that unrelated tree as writable workspace.
+		if !withinDir(root, h.Workdir()) {
+			root = h.Workdir()
+		}
 	}
 	env := &tool.Env{
 		SessionID: h.ID(),
@@ -651,6 +658,12 @@ func (e *Engine) runTools(ctx context.Context, h core.Host, asst *core.Message, 
 		// step.
 		if ref, ok := tool.TerminalOf(res.Data); ok {
 			tp.Terminal = ref
+		}
+		// Child sessions are the durable counterpart of the live subagent feed: the
+		// feed only exists while events stream, but the tool card must still know
+		// which child to open after a restart.
+		if refs := tool.SubagentOf(res.Data); len(refs) > 0 {
+			tp.Subagents = refs
 		}
 		// The duration the transcript records and the duration the scrape sees are
 		// one measurement, taken here.

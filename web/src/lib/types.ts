@@ -21,6 +21,9 @@ export interface Session {
   model: string;
   mode?: string;
   status: string; // idle | running | waiting | error
+  // 上一回合的结局：completed / failed / cancelled。后端 core.Session 有这个字段，
+  // 侧栏用它给已结束的历史任务画绿点（成功）/红点（失败）。
+  lastTurnOutcome?: string;
   revision: number;
   usage: Usage;
   createdAt: string;
@@ -70,6 +73,15 @@ export interface ToolPartState {
   endedAt?: string;
   // terminal 只有 message.updated 那份权威快照才带：tool.delta 只报工具名和状态。
   terminal?: TerminalRef;
+  // 这次调用开出来的子会话。它随消息落盘，重启后 ToolCard 仍能从这里给出跳转；
+  // 实时 feed（store.subagents）只有流事件才有，冷启动是空的。
+  subagents?: SubagentRef[];
+}
+
+export interface SubagentRef {
+  sessionID: string;
+  agent: string;
+  id?: string;
 }
 
 export interface Part {

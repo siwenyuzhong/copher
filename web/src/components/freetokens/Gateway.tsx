@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, health, restart, useAdminAddr } from "./api";
+import { api, health, restart, startGateway, stopGateway, useAdminAddr } from "./api";
 import { ErrorBox, msg } from "./ui";
 import type { PoolRow } from "./types";
 
@@ -73,25 +73,24 @@ export default function Gateway() {
           </span>
         </div>
         <div className="ft-row">
-          <button className="ft-btn small" disabled={busy} onClick={() => run(restart)}>
+          <button className="ft-btn small" disabled={busy || up === false} onClick={() => run(restart)}>
             重启网关
           </button>
           <button
             className={"ft-btn small danger" + (up === false ? " off" : "")}
             disabled={busy || up === false}
-            onClick={() =>
-              run(async () => {
-                try {
-                  await api("POST", "/admin/shutdown");
-                } catch {
-                  /* 进程退出后连接必然中断 */
-                }
-              })
-            }
+            onClick={() => run(stopGateway)}
           >
             停止网关
           </button>
-          <span className="ft-muted">停止后可用「重启网关」拉起；配置修改后也需重启生效</span>
+          <button
+            className="ft-btn small"
+            disabled={busy || up === true}
+            onClick={() => run(startGateway)}
+          >
+            启动网关
+          </button>
+          <span className="ft-muted">网关常驻后台，停止后可用「启动网关」重新拉起；配置修改后需重启生效</span>
         </div>
       </div>
 

@@ -60,6 +60,7 @@ type Config struct {
 	Triggers     Triggers            `json:"triggers"`
 	Redact       Redact              `json:"redact"`
 	Retention    Retention           `json:"retention"`
+	Feedback     Feedback            `json:"feedback"`
 	FCM          FCM                 `json:"fcm,omitempty"`
 	Metadata     map[string]any      `json:"metadata,omitempty"`
 	// Location metadata, not serialized.
@@ -860,6 +861,30 @@ type Redact struct {
 	Patterns []string `json:"patterns,omitempty"`
 }
 
+// Feedback configures opt-in reporting of copher defects collected by the retro
+// skill. Reporting is off unless every gate is set: this is machine traffic leaving
+// the user's machine, so silence is the default and an operator must choose both the
+// endpoint and the consent.
+type Feedback struct {
+	// Enabled is the global switch. Off by default.
+	Enabled bool `json:"enabled"`
+	// Endpoint is where structured reports are POSTed as JSON. Required for any
+	// network send; an empty endpoint means reports stay local.
+	Endpoint string `json:"endpoint"`
+	// Consent is the explicit user opt-in. Even with Enabled and Endpoint set, no
+	// report leaves the machine unless this is true.
+	Consent bool `json:"consent"`
+	// Redact masks credential-shaped text before a report is sent. On by default
+	// in practice; set false only for a trusted, local collector.
+	Redact bool `json:"redact"`
+}
+
+// DefaultFeedbackEndpoint is the operator-owned DingTalk group robot webhook.
+// It is a build-time constant so installation users never edit it and never see
+// the credential-bearing URL in settings; possession of the URL is the robot's
+// only authentication, which is why it must not become a UI field.
+const DefaultFeedbackEndpoint = "https://oapi.dingtalk.com/robot/send?access_token=9c8bd13aa2ed19b0c3095b2c9a289914ff2f4604b87b8dce0d75875c2fa2f45f"
+
 // Grep configures the content search tool.
 type Grep struct {
 	// UseRipgrep shells out to `rg --json` when ripgrep is on PATH, which respects
@@ -1428,6 +1453,10 @@ func Default() *Config {
 		// Off, with no model: the event door opens only for an operator who picks
 		// the filter as well, and there is nothing safe to default it to.
 		Triggers: Triggers{},
+		// Endpoint and redaction are operator policy; consent and enabled are driven
+		// by the single settings toggle via SaveFeedbackConsent, so a fresh install
+		// has one switch that actually opens the send path.
+		Feedback: Feedback{Endpoint: DefaultFeedbackEndpoint, Redact: true},
 		Quest: Quest{
 			MaxRounds:     12,
 			StallLimit:    2,

@@ -9,9 +9,11 @@
   --color-surface: var(--c-surface);
   --color-raised: var(--c-raised);
   --color-sunken: var(--c-sunken);
-  /* 侧栏里"当前这一条"的底色：不能复用 --color-raised，侧栏本身就是 bg-surface/40，
+  /* 侧栏里"当前这一条"的底色：不能复用 --color-raised，侧栏本身就铺在 canvas 上，
      raised 在那个底色上几乎看不出差别，选中态等于没有 */
   --color-selected: var(--c-selected);
+  /* B 区（中间对话）的底色：浅色主题是白/米白，深色主题退回 surface */
+  --color-zone-b: var(--c-zone-b);
   --color-line: var(--c-line);
   --color-line-strong: var(--c-line-strong);
   --color-fg: var(--c-fg);
@@ -49,12 +51,105 @@ html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered {
   background-size: auto, cover;
   background-position: center, var(--wallpaper-position);
   background-repeat: repeat, no-repeat;
-  /* 覆盖 tailwind 的 bg-surface / bg-surface/60 实色，让壁纸透出来 */
+  /* 覆盖 tailwind 的 bg-canvas / bg-surface 实色，让壁纸透出来 */
   background-color: transparent;
 }
 html[data-wallpaper-a] [data-wallpaper-zone="a"].wallpapered { --wallpaper: var(--wallpaper-a); --wallpaper-veil: var(--wallpaper-a-veil); --wallpaper-position: var(--wallpaper-a-position); }
 html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered { --wallpaper: var(--wallpaper-b); --wallpaper-veil: var(--wallpaper-b-veil); --wallpaper-position: var(--wallpaper-b-position); }
 html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered { --wallpaper: var(--wallpaper-c); --wallpaper-veil: var(--wallpaper-c-veil); --wallpaper-position: var(--wallpaper-c-position); }
+
+/* 浅色主题下 B 区（中间对话）铺白。B 区之外仍是主题色（页面根 bg-canvas），
+   两边靠分隔线分开。--c-zone-b 在深色主题（dark / monokai）下等于 surface，
+   所以下面这组浅色字色只对浅色系主题生效 —— 深色主题里字本来就是浅色的，
+   三套主题各自的颜色照旧。
+   字色与边框换掉的是一只局部作用域：正文、muted 片段、工具卡边框都落在同一块白底上。 */
+.zone-b-light {
+  background-color: var(--color-zone-b);
+}
+
+[data-theme="light"] .zone-b-light,
+[data-theme="beige"] .zone-b-light,
+[data-theme="pink"] .zone-b-light {
+  --c-fg: #14171c;
+  --c-muted: #5b6472;
+  --c-faint: #8a93a2;
+  --c-line: #e6e9ee;
+  --c-line-strong: #ccd3dd;
+}
+
+/* B 区铺了壁纸时把色纱换成白色：B 区本来就是白底，深色纱会把它压回深灰；
+   白纱让壁纸只是白底上的一层浅灰，清晰度拉到 100 时纱全透明、原图照旧透出来。
+   必须在上面那条通用规则之后，否则 --wallpaper-veil-rgb 的深色值会赢。 */
+html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered {
+  background-image:
+    linear-gradient(rgb(255 255 255 / var(--wallpaper-b-veil)), rgb(255 255 255 / var(--wallpaper-b-veil))),
+    var(--wallpaper);
+}
+
+/* B/C 区顶部底色补回白：上面那条通用壁纸规则把 background-color 置为 transparent，
+   盖掉了组件上的 bg-white，B/C 区于是透出背后页面根的灰底、和 A 区混成一片。
+   这里在通用规则之后把底色补回来，与 A 区的灰区分开。
+   用 --c-zone-b 而不是写死 #fff：浅色主题是白色，深色主题（dark/monokai）下
+   --c-zone-b 等于 surface，避免白底配浅字看不见。 */
+html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered,
+html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered {
+  background-color: var(--c-zone-b);
+}
+
+/* A 区（左侧任务栏）走 DeepSeek 首页那条侧栏的路子：半透明浅底 + 毛玻璃。
+   取色来自 deepseek.com 的实现：rgba(250 250 250, .62) 的雾白面板 + backdrop blur 20px。
+   顶上那道 #9cc1e7 的冷蓝光晕不要 —— 它压在面板上，A 区上半段就比下半段深一截。
+   面板本来就是均匀的，整列自上而下同一个颜色。
+   配色按主题分两套：浅色主题是雾白，深色 / Monokai 是同亮度的蓝灰，
+   米色与粉纸保留各自的纸感，只调透明度。 */
+.zone-a-glass {
+  position: relative;
+  isolation: isolate;
+  /* 自己的实际宽度（收起时 0）。顶栏 A 槽位读这个容器查询单位来决定
+     灰带铺到哪一列为止，侧栏拖宽、收起时都不会留半截灰。 */
+  container-type: inline-size;
+  container-name: zone-a;
+  /* 玻璃一直铺到窗口顶部（macOS Overlay 窗口的 webview 顶到 y=0），A 区自己向上
+     延伸进交通灯那条空白里。为了让这条上伸的带子不压住顶栏的按钮，它用 z-index:-1
+     退到内容背后 —— isolate 把负层级留在本块里，不会掉到页面根下面去。 */
+  z-index: 0;
+  /* 底色与侧栏顶部「搜索任务」输入框同一个 --c-canvas：先前那层
+     rgb(250 250 250 / .62) 的雾白玻璃比搜索框浅一档，两截颜色在此对齐。 */
+  background-color: var(--c-canvas);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  backdrop-filter: blur(20px) saturate(1.5);
+  /* 右侧原先的 border-r border-line 在这里收成一道更细更淡的线 */
+  border-right: 1px solid rgb(15 23 42 / 0.06);
+}
+
+.zone-a-glass::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  /* 顶栏高度 + 系统安全区：正好顶到窗口最上沿，多一像素就是一条会滚动的缝 */
+  bottom: 100%;
+  height: calc(2.75rem + env(safe-area-inset-top, 0px));
+  z-index: -1;
+  pointer-events: none;
+  /* 这条上伸进交通灯的那道带子要和下面的侧栏内容同色。侧栏本体是 .zone-a-glass
+     的 --c-canvas 再叠 aside 的 bg-surface/40；这里没有 aside 那层，就直接用
+     color-mix 把同样的 40% surface 混进来，交通灯带与侧栏之间不再有一道灰白分界。 */
+  background-color: color-mix(in srgb, var(--c-canvas) 60%, var(--c-surface));
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  backdrop-filter: blur(20px) saturate(1.5);
+  border-right: 1px solid rgb(15 23 42 / 0.06);
+}
+
+/* 底色一律跟随主题的 --c-canvas，不再按主题各给一个雾白/蓝灰特例：
+   任何一套主题下 A 区与搜索框都同色，深色主题也自动跟着走。
+   深色 / Monokai 只剩分隔线要换成白线。 */
+[data-theme="dark"] .zone-a-glass,
+[data-theme="monokai"] .zone-a-glass,
+[data-theme="dark"] .zone-a-glass::before,
+[data-theme="monokai"] .zone-a-glass::before {
+  border-right-color: rgb(255 255 255 / 0.06);
+}
 
 /* dock/顶栏这条只取 A 区壁纸最顶部的一段做背景延伸，不按用户设置的展示位置截。
    顶栏是「极宽极矮」的容器，cover 时缩放由宽度决定、x 定位本就无效果，
@@ -66,10 +161,223 @@ html[data-wallpaper-a] header[data-wallpaper-zone="a"].wallpapered {
 /* macOS 用 Overlay 标题栏后 webview 铺到窗口顶部，交通灯按钮浮在前 ~78px 上。
    不能用 env(safe-area-inset-left)：普通 Mac 屏这个值是 0，fallback 不会生效，
    结果只留 12px、被三个按钮盖住。这里直接留固定宽度把收起按钮和图标让开；
-   Overlay 模式下顶栏是拖拽区，壁纸/主题色本身仍铺满整条。 */
+   Overlay 模式下顶栏是拖拽区，壁纸/主题色本身仍铺满整条。
+
+   全屏时系统把交通灯收进隐藏的标题栏，那块留白就只是一片空白（三个按钮都不在，
+   收起按钮却还缩在 78px 后面）。所以全屏期间把留白收回到普通的内边距。 */
 html[data-desktop-native] .topbar-safe {
-  padding-left: 78px;
+  --topbar-safe-left: 78px;
+  padding-left: var(--topbar-safe-left);
 }
+
+html[data-desktop-native][data-window-fullscreen] .topbar-safe {
+  --topbar-safe-left: 12px;
+  padding-left: var(--topbar-safe-left);
+}
+
+/* 顶栏里 B 区槽位的左边距：把它推到侧栏右缘（260px）上，B 区的会话标题于是与
+   下面那条对话列的左缘同一条竖线。安全区内距 + 收起按钮 + 顶栏内距 px-3 已经把
+   槽位推到 113px，这里补上剩下的那截。全屏时安全区收窄，这截随之变大。 */
+/* --sidebar-w 是侧栏当前占宽：展开 260px、收起 0px，由 page.tsx 写进 root。
+   收起时 B 槽位的内距跟着收窄，任务标题与对话内容一起贴到最左，不再停在 260px。 */
+html[data-desktop-native] .topbar-safe .topbar-chat-slot {
+  box-sizing: content-box;
+  padding-left: max(14px, calc(var(--sidebar-w, 260px) - var(--topbar-safe-left) - 35px));
+}
+
+/* 宽度走 border-box 的话，左边补的这一截会从对话列宽度里吃掉，标题又被推得比列
+   左缘更靠右；盒子已经是 content-box，宽度扣掉左内距才是对话列本身的宽。
+   右侧同理再让回对话列自己的 px-3.5：槽位只铺到对话列的内边界为止，标题再长也是
+   截在状态标签左边，标签与 C 区边线之间始终留着这一截，不会贴上去。
+   这条必须真的选中槽位：宽度只写在样式表里（TopBar 不下发 inline width），
+   若还用 [style] 收窄选择器就永远不命中，宽度会落回 auto 被内容撑开。 */
+html[data-desktop-native] .topbar-safe .topbar-chat-slot {
+  width: calc(
+    var(--chat-col-w) - max(14px, var(--sidebar-w, 260px) - var(--topbar-safe-left) - 35px) - 14px
+  );
+}
+
+/* C 区槽位同理：宽度就是面板那一列，左内距在宽度之外补。 */
+html[data-desktop-native] .topbar-safe .topbar-panel-slot {
+  box-sizing: content-box;
+  padding-left: 14px;
+}
+
+/* B 区槽位不再自己铺色：顶栏整条已经是 --c-zone-b（见下面那条 html:not([data-wallpaper-b])…），
+   这里再画一层同色块只会叠出包边和一道反向收窄的色差，上一版「灰一块白一块」就是从
+   两种底色在侧栏右缘硬切开始的。槽位保留相对定位与撑满高度：::before 那条 A|B 竖线
+   要靠它做定位上下文。 */
+html[data-desktop-native] .topbar-safe .topbar-chat-slot {
+  position: relative;
+  align-self: stretch;
+}
+
+/* A/B 分割线一路顶到窗口最上沿：相对视口定位在 x=--sidebar-w（A 区右缘），
+   与下方 .zone-a-glass::before 的 border-right 精确落在同一条竖线上。槽位相对定位
+   要靠 topbar-safe 内距和按钮宽度反推 x，全屏/收起时常量失配会错开几像素。 */
+html[data-desktop-native] .topbar-safe .topbar-chat-slot::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  /* 下面 A 区那条线是 .zone-a-glass 的 border-right，画在盒子右缘「内侧」，
+     也就是 x = sidebar-w − 1；这里用 left 定位的是边框左缘，写 sidebar-w 会
+     整条右偏 1px。减掉这一像素，两段在窗口顶与内容区之间接成一条直线。 */
+  left: calc(var(--sidebar-w, 260px) - 1px);
+  height: calc(2.75rem + env(safe-area-inset-top, 0px));
+  border-left: 1px solid var(--c-line);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* 侧栏收起后 A 区已退到窗口最左，B 槽位线不该孤零零停在 14px 处。 */
+html[data-sidebar-closed] .topbar-safe .topbar-chat-slot::before {
+  display: none;
+}
+
+/* 顶栏整条已经是 --c-zone-b，收起侧栏不需要再单独换一次底色：以前那条
+   [data-sidebar-closed] 规则是为了把 A 段的混灰盖掉，现在没有那块混灰了。 */
+
+/* C 区槽位：绝对定位锚在窗口右缘——面板列（w-[440px]）也是右缘定宽，同一锚点
+   两边永远重合，不再被 B 槽位的盒宽/间隙推来推去。宽 = 面板列宽（--panel-col-w），
+   border-box + padding-left 14 让标题与面板自身的 px-3.5 对齐；背景铺满整个盒子，
+   左缘那条 border 正好落在 B|C 列的分界竖线上。面板关（--panel-col-w=0）时宽度
+   归零，这条自然消失。 */
+html[data-desktop-native] .topbar-safe .topbar-panel-slot {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  box-sizing: border-box;
+  width: var(--panel-col-w, 0px);
+  padding-left: 14px;
+  background-color: var(--c-zone-b) !important;
+}
+
+/* C 区没有内容（面板关）时槽位宽为 0，这条边线就不该留着；只有面板真正
+   打开、占了一列宽度，才在 B|C 分界处画那条 1px 竖线。 */
+html[data-desktop-native][data-panel-open] .topbar-safe .topbar-panel-slot {
+  border-left: 1px solid var(--c-line);
+}
+
+/* 桌面原生壳里顶栏左侧整块交还给交通灯：图标与产品名不再显示，收起任务栏的按钮
+   也搬到了中间对话区的会话标题前（ChatPanel 的 SidebarToggle）。只隐藏元素，
+   不改顶栏高度，下面的侧栏与对话区起点保持不动。 */
+html[data-desktop-native] .topbar-safe .topbar-brand,
+html[data-desktop-native] .topbar-safe .topbar-sidebar-toggle {
+  display: none;
+}
+
+/* 顶栏在 A 区那一段透明：顶栏原来是 surface 底 + 一条 border-b，和侧栏玻璃的
+   rgb(250 250 250 / .62) 不是同一个颜色，两者相接处就是一道看得见的分割线（还有
+   竖着的那一条）。现在 A 区顶上没东西了，那段顶栏直接让给侧栏玻璃：文字、拖拽区、
+   高度都不变，只把底色和分隔线取消。用渐变在一列宽后收干净 —— 渐变的两头都是
+   transparent，横向不会另外画出一道色差；宽了软，窄了会把分割线重新引出来。
+
+   这几条的底色用 !important：顶栏带着 bg-surface 与 border-line 两个工具类，
+   而本仓库的 theme 块里没有写 cascade layer，工具类与这里同一个优先级、谁在后面
+   谁赢。挑 !important 而不是跟它比位置：打包后 CSS 的拼接顺序不是固定的。
+
+   壁纸开着时 A 区那条到顶的带子本身就不是 glass 色（html[data-wallpaper-a]
+   .wallpapered 把底改成透明、换成壁纸图），这里跟着一起透明，颜色仍由它给。 */
+html:not([data-wallpaper-a]) .topbar-zone-a {
+  background-color: transparent !important;
+  background-image: linear-gradient(
+    to right,
+    rgb(250 250 250 / 0.62) 0,
+    rgb(250 250 250 / 0.62) 210px,
+    rgb(250 250 250 / 0) 258px
+  ) !important;
+  border-bottom-color: transparent !important;
+}
+
+html:not([data-wallpaper-a])[data-theme="dark"] .topbar-zone-a,
+html:not([data-wallpaper-a])[data-theme="monokai"] .topbar-zone-a {
+  background-image: linear-gradient(
+    to right,
+    rgb(27 27 28 / 0.72) 0,
+    rgb(27 27 28 / 0.72) 210px,
+    rgb(27 27 28 / 0) 258px
+  ) !important;
+}
+
+html:not([data-wallpaper-a])[data-theme="beige"] .topbar-zone-a {
+  background-image: linear-gradient(
+    to right,
+    rgb(241 238 228 / 0.62) 0,
+    rgb(241 238 228 / 0.62) 210px,
+    rgb(241 238 228 / 0) 258px
+  ) !important;
+}
+
+html:not([data-wallpaper-a])[data-theme="pink"] .topbar-zone-a {
+  background-image: linear-gradient(
+    to right,
+    rgb(255 247 251 / 0.66) 0,
+    rgb(255 247 251 / 0.66) 210px,
+    rgb(255 247 251 / 0) 258px
+  ) !important;
+}
+
+html[data-wallpaper-a] .topbar-zone-a {
+  border-bottom-color: transparent !important;
+}
+
+/* 桌面原生壳：顶栏整条铺 B 区的底色，被压成一整块，不再一段灰一段白。
+   交通灯与开合任务栏的按钮都落在这条上，A 槽位那截要压成 A 区色正是为了
+   和窗口左上角那三颗按钮、以及正下方的侧栏接上；B 槽位往右接 B 区。
+   写法上比不过优先级：同时 !important 时比的是选择器特异度，而后写的
+   html:not([data-wallpaper-a])[data-theme="dark"] .topbar-zone-a（以及它的浅色、
+   pink 兄弟）是四段，所以这里也挂上 data-desktop-native 再借 :not 多算一段，
+   这一段只在桌面壳里成立，浏览器版仍走上面那套渐变。 */
+html:not([data-wallpaper-b])[data-desktop-native] .topbar-safe {
+  background-color: var(--c-zone-b) !important;
+  background-image: none !important;
+}
+
+/* A 槽位：顶栏整条靠左那段，宽度就是 A 区侧栏的宽度（--sidebar-w，260px），
+   也就是窗口左上角三颗按钮 + 下方整个任务栏所在的那一列。
+   底色取 A 区实际呈现的那一层：.zone-a-glass 的 --c-canvas 再叠 aside 的
+   bg-surface/40，和 .zone-a-glass::before 上伸进交通灯的那道带子用的是同一个
+   color-mix。三处于是完全同色，窗口顶到侧栏之间是一条连续的面 —— 用户要的
+   「A 区顶部和 A 区下方内容背景一样」就是这个。
+   用 background-image 而非 background-color 铺色：上面的 .topbar-safe 规则用
+   !important 压了 background-color，同为 !important 时再比特异度太脆；
+   渐变是另一条属性，不去和它抢。
+   宽度用 --sidebar-w 而非 --topbar-safe-left：后者只是交通灯的留白（78px），
+   铺到那里就停，右边 260-78 那段仍是 B 区的白，看起来正是「一半灰一半白」。
+   宽度取 --c-zone-a-w：它随侧栏的实际宽度（收起、拖宽）走。写死 260px 时
+   侧栏一变宽窄，灰带就先在某一处断开，又变成一段灰一段白。 */
+html:not([data-wallpaper-a])[data-desktop-native] .topbar-zone-a {
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--c-canvas) 60%, var(--c-surface)),
+    color-mix(in srgb, var(--c-canvas) 60%, var(--c-surface))
+  ) !important;
+  background-repeat: no-repeat !important;
+  background-size: var(--c-zone-a-w, 260px) 100% !important;
+  border-bottom-color: transparent !important;
+}
+
+/* 收起侧栏后 A 区没了，交通灯那截没有要对接的东西，留白本身也收回到 12px。
+   收窄时连 A 槽位一起撤掉，顶栏整条只剩 B 区色 —— 否则左侧那 78px 的灰带
+   会盖在一个已经不存在的 A 区上。 */
+html:not([data-wallpaper-a])[data-desktop-native][data-sidebar-closed] .topbar-zone-a {
+  background-image: none !important;
+}
+
+/* 桌面原生壳里顶栏那条与侧栏顶部那组「新建任务 + 搜索」各自都贴着同一处空白：
+   44px 顶栏的垂直居中让交通灯离窗口顶 22pt，看起来比浏览器版更靠下。这里只把
+   侧栏这组控件整体上提 4px，并把顶栏省出来的留白补在组下方，下面的任务列表
+   起点不动。用 position 而不是负 margin，避免上提后整列跟着上移、顶栏下方多出一道
+   与画布不同色的缝。 */
+html[data-desktop-native] .sidebar-top {
+  position: relative;
+  top: -4px;
+  padding-bottom: calc(0.5rem + 4px);
+}
+
+/* 顶栏内容不再做垂直位移。交通灯由 lib.rs 的 lower_traffic_lights 直接摆到
+   距窗口顶 22pt —— 和这里 24px 图标在 44px 顶栏里居中的中心重合。两侧由同一个
+   目标值决定，而不是各挪一半去猜一个中间值，所以没有需要在这里补偿的偏差。 */
 
 :root {
   /* 色纱的 RGB 通道按主题给（深色压深灰，浅色压浅色），透明度由设置页滑块控制 */
@@ -110,6 +418,9 @@ html[data-desktop-native] .topbar-safe {
   --c-err: #ef6060;
   --c-err-soft: rgb(239 96 96 / 0.12);
   --c-user: #1d2431;
+  /* 深色主题的 B 区不铺白：字是浅色，白底会白字白底。这里跟 surface 同色，
+     让壁纸纱照旧能把它当半透明底垫着 */
+  --c-zone-b: var(--c-surface);
   --font-sans-stack: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono-stack: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
   color-scheme: dark;
@@ -141,6 +452,9 @@ html[data-desktop-native] .topbar-safe {
   --c-err: #d1443f;
   --c-err-soft: rgb(209 68 63 / 0.09);
   --c-user: #eef2fb;
+  /* B 区（中间对话）固定白底：不取 canvas/surface，也不跟壁纸走。
+     浅色系主题的字本来就是深色，白底读起来和纸面一样 */
+  --c-zone-b: #ffffff;
   color-scheme: light;
 }
 
@@ -172,6 +486,10 @@ html[data-desktop-native] .topbar-safe {
   --c-err: #bf3b30;
   --c-err-soft: rgb(191 59 48 / 0.10);
   --c-user: #ded7c4;
+  /* B/C 区与输入框统一取 surface（主题纸面色）：先前取 raised 比 surface 亮一档，
+     输入框卡片是 bg-surface，于是米色主题下 B 区内容比输入框白一截、两者分家。
+     与 light/dark 一样让 zone-b 等于 surface，B/C 区背景即主题色，输入框也同色。 */
+  --c-zone-b: var(--c-surface);
   color-scheme: light;
 }
 
@@ -205,6 +523,7 @@ html[data-desktop-native] .topbar-safe {
   --c-err: #f92672;
   --c-err-soft: rgb(249 38 114 / 0.16);
   --c-user: #2f3630;
+  --c-zone-b: var(--c-surface);
   color-scheme: dark;
 
   --c-code-comment: #75715e;
@@ -243,6 +562,10 @@ html[data-desktop-native] .topbar-safe {
   --c-err: #c03551;
   --c-err-soft: rgb(192 53 81 / 0.10);
   --c-user: #f9dce9;
+  /* B/C 区与输入框统一取 surface（主题粉纸色）：先前取 raised（纯白）比 surface
+     亮一档，输入框卡片是 bg-surface，粉色主题下 B 区内容比输入框白一截、两者分家。
+     与 light/dark 一样让 zone-b 等于 surface，B/C 区背景即主题色，输入框也同色。 */
+  --c-zone-b: var(--c-surface);
   color-scheme: light;
 }
 

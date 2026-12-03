@@ -244,6 +244,7 @@ func (s *Server) routes() {
 
 	m.HandleFunc("GET /api/fs", s.fsList)
 	m.HandleFunc("GET /api/fs/file", s.fsFile)
+	m.HandleFunc("GET /api/fs/pick-result", s.fsPickResult)
 	m.HandleFunc("GET /api/fs/raw", s.fsRaw)
 	m.HandleFunc("GET /api/fs/resolve", s.fsResolve)
 	m.HandleFunc("POST /api/fs/reveal", s.fsReveal)
@@ -261,6 +262,8 @@ func (s *Server) routes() {
 	if s.d.Triggers != nil {
 		s.registerTriggers(m)
 	}
+	// Local reports are always listable; sending stays gated inside feedback.Send.
+	s.registerFeedback(m)
 }
 
 // ------------------------------------------------------------ middleware
