@@ -502,6 +502,20 @@ func (a *Actor) notifyLocked() {
 }
 
 func (a *Actor) handlePrompt(p core.Prompt) {
+	// A prompt made only of @mentions of background skills is not a turn for this
+	// session: it is a request to look at work elsewhere. The CLI answers these
+	// in the TUI before sending anything; on the desktop the same prompt would
+	// otherwise sit in the inbox until the current turn ends, which defeats the
+	// whole point (ask about progress while work is running, get an answer now).
+	// Check before taking the actor lock: the hook may spawn a child session, and
+	// that path can look this actor up again.
+	if a.mgr.instantSkillFor(a.ctx, a, p.Text) {
+		a.mu.Lock()
+		a.decQueuedLocked()
+		a.notifyLocked()
+		a.mu.Unlock()
+		return
+	}
 	a.mu.Lock()
 	if a.closed {
 		a.decQueuedLocked()
@@ -732,8 +746,31 @@ func (a *Actor) finishRun(err error) {
 		s.LastTurnOutcome = outcome
 		return changed
 	})
+	// The turn is over. turn.failed follows because something has to say the turn
+	// means "failed" to a client that is not reading the session record, and
+	// turn.finished says the same to a client that is. Neither is durable: this
+	// function is the one closing the turn, and a copy left in the event log would
+	// be replayed to every client that opens the session later as if the turn had
+	// just ended. Saying it here, before the settlement write below, also keeps a
+	// watchdog for a hung turn from waiting on the store.
 	if err != nil && !errors.Is(err, context.Canceled) {
 		a.Emit(core.EvTurnFailed, map[string]any{"sessionID": a.id, "error": err.Error()})
+	}
+	a.Emit(core.EvTurnFinished, map[string]any{"sessionID": a.id, "outcome": outcome})
+	// A turn that answered normally closes the steps it left in progress: the
+	// final answer is the work those steps described, so leaving them beside an
+	// idle session only draws a spinner for nobody. Cancelled, failed and
+	// step-limited turns keep their steps open — those are the cases the paused
+	// icon exists for.
+	//
+	// This runs before session.idle rather than after. Clients take "idle" as the
+	// moment the turn stopped, and read a step in progress beside it as a step
+	// being worked on: with the settlement behind the idle event, every turn ended
+	// in a window where the list still showed work in flight after the session said
+	// it had stopped. The steps are settled first, so the idle event is the last
+	// thing a client hears about this turn.
+	if err == nil {
+		a.settleTasks()
 	}
 	a.Emit(core.EvSessionIdle, map[string]any{"sessionID": a.id, "outcome": outcome})
 	if hasNext {
@@ -743,20 +780,14 @@ func (a *Actor) finishRun(err error) {
 		a.startRun(next)
 		return
 	}
-	// A turn that answered normally closes the steps it left in progress: the
-	// final answer is the work those steps described, so leaving them beside an
-	// idle session only draws a spinner for nobody. Cancelled, failed and
-	// step-limited turns keep their steps open — those are the cases the paused
-	// icon exists for.
-	if err == nil {
-		a.settleTasks()
-	}
 	a.stopOwnerHeartbeat()
 }
 
 // settleTasks closes the todo steps a normally finished turn left in progress.
 // It runs after the turn's messages are durably written, and every step it
-// changes is published so clients see the same list the store now holds.
+// changes is published so clients see the same list the store now holds. The
+// caller runs it before session.idle, so no client ever sees an idle session
+// beside a step that still claims to be in flight.
 func (a *Actor) settleTasks() {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), 15*time.Second)
 	defer cancel()
@@ -764,7 +795,7 @@ func (a *Actor) settleTasks() {
 	if err != nil {
 		return
 	}
-	settled := 0
+	var changed []core.Task
 	for _, t := range tasks {
 		if t.Status != core.TaskDoing {
 			continue
@@ -774,11 +805,17 @@ func (a *Actor) settleTasks() {
 		if err := a.mgr.store.SaveTask(ctx, t); err != nil {
 			continue
 		}
-		settled++
-		a.publish(core.EvTaskUpdated, map[string]any{"sessionID": a.id, "task": t}, true)
+		changed = append(changed, t)
 	}
-	if settled > 0 && a.mgr.log != nil {
-		a.mgr.log.Info("settled tasks left in progress at turn end", "session", a.id, "tasks", settled)
+	// One event for the whole settlement, not one per step: clients key tasks by
+	// id, so a client that receives it twice draws the same list either way — and a
+	// client that receives the first one alone has already been told about the
+	// second by the time it redraws.
+	if len(changed) > 0 {
+		a.publish(core.EvTaskUpdated, map[string]any{"sessionID": a.id, "tasks": changed}, true)
+		if a.mgr.log != nil {
+			a.mgr.log.Info("settled tasks left in progress at turn end", "session", a.id, "tasks", len(changed))
+		}
 	}
 }
 

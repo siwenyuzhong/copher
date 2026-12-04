@@ -56,13 +56,15 @@ type Config struct {
 	Hooks        Hooks               `json:"hooks"`
 	CodeMode     CodeMode            `json:"codeMode"`
 	Jobs         Jobs                `json:"jobs"`
-	Memory       Memory              `json:"memory"`
-	Triggers     Triggers            `json:"triggers"`
-	Redact       Redact              `json:"redact"`
-	Retention    Retention           `json:"retention"`
-	Feedback     Feedback            `json:"feedback"`
-	FCM          FCM                 `json:"fcm,omitempty"`
-	Metadata     map[string]any      `json:"metadata,omitempty"`
+	// Sentry 是巡逻机器人：回合之间检查任务清单，把停下来的会话叫回去继续。
+	Sentry    Sentry         `json:"sentry"`
+	Memory    Memory         `json:"memory"`
+	Triggers  Triggers       `json:"triggers"`
+	Redact    Redact         `json:"redact"`
+	Retention Retention      `json:"retention"`
+	Feedback  Feedback       `json:"feedback"`
+	FCM       FCM            `json:"fcm,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
 	// Location metadata, not serialized.
 	Root    string    `json:"-"`
 	Workdir string    `json:"-"`
@@ -559,6 +561,32 @@ type Jobs struct {
 	// MaxMissedDefault bounds the replays "all" will make for one backlog, because a
 	// laptop closed for a week owes that week's minutes to nobody.
 	MaxMissedDefault int `json:"maxMissedDefault"`
+}
+
+// Sentry configures the patrol bot that keeps an unfinished task list from being
+// quietly abandoned.
+//
+// It has an enabled switch where Quest has none, because this one runs on its own
+// clock rather than only when somebody asks for it: an ordinary conversation can be
+// continued by it, and that is something an operator has to be able to say no to.
+type Sentry struct {
+	// Enabled starts the patrol with the process.
+	Enabled bool `json:"enabled"`
+	// Tick is how often the task lists are read. One tick is a few queries and no
+	// spending at all unless something is found unfinished.
+	Tick     time.Duration `json:"-"`
+	TickText string        `json:"tick"`
+	// Cooldown is how long a conversation must have been quiet before the bot
+	// speaks to it. It is what keeps the bot out of a turn that ended one second
+	// ago and may be followed by the person's own next message.
+	Cooldown     time.Duration `json:"-"`
+	CooldownText string        `json:"cooldown"`
+	// MaxNudges is how many times one conversation may be told to continue before
+	// the bot leaves it alone. A list a model cannot finish in nine turns will not
+	// be finished in twelve, and the trail records that it gave up.
+	MaxNudges int `json:"maxNudges"`
+	// MaxSessions bounds how many conversations one pass reads, newest first.
+	MaxSessions int `json:"maxSessions"`
 }
 
 // Triggers configures the event entry point: webhooks, alerts and CI callbacks
@@ -1445,6 +1473,13 @@ func Default() *Config {
 			RunTimeoutText: "30m",
 			MaxConcurrent:  4,
 		},
+		Sentry: Sentry{
+			Enabled:      true,
+			TickText:     "30s",
+			CooldownText: "1m",
+			MaxNudges:    3,
+			MaxSessions:  100,
+		},
 		Memory: Memory{
 			Enabled:    true,
 			MaxTokens:  1200,
@@ -1520,7 +1555,7 @@ How the tools behave here:
 - A delegated prompt has to carry everything the child cannot see: the files, the question, and the shape of the answer. It cannot ask you anything, so a prompt that leaves a gap is a child that filled it by guessing.
 - Children share your working directory. One that writes files takes isolate:true and works in a private copy, and its changes come back as a patch for you to apply — your turn is the one the user can undo and the one that asks permission. That copy is the only place it may write, so hand it relative paths rather than naming a file of your own; it costs a checkout and cannot see what git is told to ignore, so builds and tests stay in the shared directory, in your own calls.
 - webfetch and websearch bring in outside text; skill loads instructions for a named capability.
-- browser drives a local Chromium over the DevTools Protocol: navigate, read, click, type, eval, screenshot. A screenshot arrives as an image you can see, so the test for using it is whether the question is about what the page renders — a frontend change you never looked at is a claim about appearance, not evidence.
+- browser drives a local Chromium over the DevTools Protocol: navigate, read, click, type, eval, screenshot. A screenshot arrives as an image you can see, so the test for using it is whether the question is about what the page renders — a frontend change you never looked at is a claim about appearance, not evidence. When the work you just finished produces or touches a page — a UI change, a built web bundle, a deployed frontend, a dev-server endpoint — verify it by actually opening it in the browser: navigate to the address, read or screenshot the result, and report what the page shows. Do not claim a page renders correctly, interacts, or responds without having opened it. After verifying, call action=close so no browser window stays open behind the work.
 - What asks is set by the permission mode, not by the tool: in the default mode every file edit and every shell command that is not a recognised read-only one waits for the user, and in acceptEdits, bypassPermissions or fullAccess they run silently. What asks whatever the mode says: a path outside the working directory, a .env file, a shell command that can destroy data nobody pointed at (rm -r, chmod -R, sudo, dd, git clean, git push --force), a git operation that rewrites history, and the browser opening any address — it starts a process and reaches the network, so the address is named first. Configuration can move any of these either way.
 - A machine the user owns is named in remote.hosts and reached with the host argument, and ssh, scp and rsync typed into the local shell are the same call wearing local clothes: they are asked about as remote ones, per machine, under a label the person declared. A reading of a declared server stays as quiet as reading a file; a write to one is put to the person every time. If the server you need is not in the list, ask the user to declare it — never collect a password in chat: a secret pasted into a message is already leaked and the transcript keeps what it was told.
 - A refusal is information about the user's intent, not an obstacle to route around: say what was refused and offer another way instead of retrying the same call.
@@ -2252,6 +2287,22 @@ func (c *Config) finalize(workdir string) error {
 	}
 	if c.Jobs.Tick < time.Second {
 		c.Jobs.Tick = time.Second
+	}
+	// 哨兵自己的一拍：读几张任务清单，只有发现没做完的才会花钱。
+	if c.Sentry.Tick, err = parseDuration(c.Sentry.TickText, 30*time.Second); err != nil {
+		return fmt.Errorf("sentry.tick: %w", err)
+	}
+	if c.Sentry.Cooldown, err = parseDuration(c.Sentry.CooldownText, time.Minute); err != nil {
+		return fmt.Errorf("sentry.cooldown: %w", err)
+	}
+	if c.Sentry.Tick < time.Second {
+		c.Sentry.Tick = time.Second
+	}
+	if c.Sentry.MaxNudges <= 0 {
+		c.Sentry.MaxNudges = 3
+	}
+	if c.Sentry.MaxSessions <= 0 {
+		c.Sentry.MaxSessions = 100
 	}
 	if c.Jobs.MaxConcurrent <= 0 {
 		c.Jobs.MaxConcurrent = 1

@@ -44,6 +44,13 @@ var deliverTool = map[string]bool{
 	"question":   true,
 }
 
+// conclusionTool is the one read-like capability a forced conclusion keeps. A
+// turn told to stop searching still has to reconcile its own task list before
+// answering; without todo the model can only claim it closed the steps.
+var conclusionTool = map[string]bool{
+	"todo": true,
+}
+
 // Engine is the default core.Runner, core.Compactor and core.Titler.
 type Engine struct {
 	cfg       *config.Config
@@ -89,6 +96,10 @@ type Engine struct {
 
 	spawn    func(ctx context.Context, parent core.Session, agent, prompt string, opts core.SpawnOptions) (core.SpawnResult, error)
 	spawnAll func(ctx context.Context, parent core.Session, tasks []core.SubagentTask, opts core.SpawnOptions, limit int) ([]core.SpawnOutcome, error)
+	// noticeSink files a finished background skill's result where the desktop can
+	// pop it as a notice. nil leaves only the in-transcript notice, which is what
+	// a test engine or an embedding without ambient state wants.
+	noticeSink func(title, input, result string, failed bool)
 }
 
 // New constructs an engine.
@@ -112,6 +123,12 @@ func (e *Engine) SetSpawner(fn func(ctx context.Context, parent core.Session, ag
 
 func (e *Engine) SetFanOut(fn func(ctx context.Context, parent core.Session, tasks []core.SubagentTask, opts core.SpawnOptions, limit int) ([]core.SpawnOutcome, error)) {
 	e.spawnAll = fn
+}
+
+// SetNoticeSink wires where a background skill's finished result is filed for
+// the desktop notice popup. nil keeps the result in the transcript only.
+func (e *Engine) SetNoticeSink(fn func(title, input, result string, failed bool)) {
+	e.noticeSink = fn
 }
 
 // SetLSP wires language-server formatting and diagnostics.
@@ -437,10 +454,12 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 			Parts: []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone,
 				Text: "[系统] " + reason + "从现在起不再提供检索与读取类工具，只保留写入类工具。" +
 					"请立即用已经获得的信息完成任务：需要文件就现在写出，同时给出最终答复。" +
-					"信息不足也要先交付当前最完整的成果，并简短说明缺口，不要再试图获取新信息。"}},
+					"信息不足也要先交付当前最完整的成果，并简短说明缺口，不要再试图获取新信息。" +
+					"最后必须核对任务清单：用 todo list 读回全部步骤，把已经做完但仍标着 pending/in_progress 的逐条 update 成 done 或 skipped，" +
+					"确实没做完的保留原状态并在结论里说清；不要把没做的事标成完成，也不要把已完成的事留在执行中。"}},
 			CreatedAt: time.Now().UTC(),
 		})
-		h.Emit(core.EvNotice, map[string]any{"level": "warn", "message": reason + "已进入收尾：撤掉检索类工具，要求直接产出结果"})
+		h.Emit(core.EvNotice, map[string]any{"level": "warn", "message": reason + "已进入收尾：撤掉检索类工具，要求核对并同步任务清单后直接产出结果"})
 	}
 	// moderate 收尾一次被模型侧内容审核拦下的输出。
 	//
@@ -493,9 +512,9 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 		case 0:
 			return specs
 		case 1:
-			keep := make([]provider.ToolSpec, 0, len(specs))
+			keep := make([]provider.ToolSpec, 0, len(specs)+1)
 			for _, s := range specs {
-				if deliverTool[s.Name] {
+				if deliverTool[s.Name] || conclusionTool[s.Name] {
 					keep = append(keep, s)
 				}
 			}
@@ -705,7 +724,7 @@ turn:
 					ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
 					Agent: agentName, Model: model,
 					Parts: []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone,
-						Text: "[系统] 检测到上一条输出陷入重复循环（同一句话被反复输出），已中断生成。不要再重复已经说过的计划或步骤，直接行动：下一步该调用什么工具就立刻调用，该给结论就现在给出。"}},
+						Text: "[系统] 检测到上一条输出陷入重复循环（同一句话被反复输出），已中断生成。纠偏次数已达上限，请加快任务进度：不要再重复已经说过的计划或步骤，也不要为思考而思考——下一步该调用什么工具就立刻调用；但不要潦草处理，必要的读取、验证和交付步骤一个都不能省，结论必须建立在已确认的事实上。"}},
 					CreatedAt: time.Now().UTC(),
 				})
 				h.Emit(core.EvNotice, map[string]any{
@@ -2036,7 +2055,7 @@ func hasReasoning(m *core.Message) bool {
 // words what thinking alone did not do.
 func emptyReplyNudge(m *core.Message) (nudge, notice string) {
 	if hasReasoning(m) {
-		return "[系统] 上一条回复只有思考，没有给出回答，也没有调用工具。思考不会到达用户，也不会改变任何东西。现在请结束思考并做出动作：先用一两句话说明结论和接下来 2–4 步的计划，然后直接回答，或调用完成第一步所需的工具。",
+		return "[系统] 上一条回复只有思考，没有给出回答，也没有调用工具。思考不会到达用户，也不会改变任何东西。请加快进度、结束空转的思考并做出动作：先用一两句话说明结论和接下来 2–4 步的计划，然后直接回答，或调用完成第一步所需的工具；不要跳过必要的验证与交付步骤，也不要在未确认的事实上给出结论。",
 			"上一条回复只有思考，自动要求继续"
 	}
 	return "[系统] 上一条回复是空的（没有文字、思考，也没有工具调用）。请就当前情况直接给出回答，或调用工具继续；不要输出空内容。",

@@ -3,6 +3,7 @@
 import {
   FolderTree,
   GitBranch,
+  Globe,
   Plug,
   ScrollText,
   Server,
@@ -30,6 +31,7 @@ export const PANELS: { id: Panel; icon: IconType; label: Key; desktop?: boolean 
   { id: "files", icon: FolderTree, label: "nav.files" },
   { id: "vcs", icon: GitBranch, label: "nav.vcs" },
   { id: "terminal", icon: SquareTerminal, label: "nav.terminal", desktop: true },
+  { id: "browser", icon: Globe, label: "nav.browser" },
   { id: "remote", icon: Server, label: "nav.remote" },
   { id: "flow", icon: Workflow, label: "flow.title", desktop: true },
 ];

@@ -71,8 +71,15 @@ type Manager struct {
 
 	mu     sync.RWMutex
 	runner core.Runner
-	undo   *undo.Journal
-	hooks  *hooks.Runner
+	// instantSkill answers a prompt made only of @mentions of skills that run on
+	// their own line (watch-task and friends). The desktop has no TUI-side
+	// interception, so without this the prompt lands in the inbox behind the
+	// current turn and the "independent" skill waits for that turn to finish.
+	// Returning true means the call was handled and the prompt must not be
+	// queued or started as a normal turn.
+	instantSkill func(context.Context, core.Host, string) bool
+	undo         *undo.Journal
+	hooks        *hooks.Runner
 	// autoDec answers permission requests without a client, so a headless run
 	// cannot hang on an approval nobody is watching.
 	autoDec func(core.PermissionRequest) core.Decision
@@ -200,6 +207,21 @@ func (m *Manager) agentRunner() core.Runner {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.runner
+}
+
+// SetInstantSkill installs the hook that answers standalone @mentions of
+// background skills outside the normal turn queue. Nil disables it.
+func (m *Manager) SetInstantSkill(fn func(context.Context, core.Host, string) bool) {
+	m.mu.Lock()
+	m.instantSkill = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) instantSkillFor(ctx context.Context, h core.Host, text string) bool {
+	m.mu.RLock()
+	fn := m.instantSkill
+	m.mu.RUnlock()
+	return fn != nil && fn(ctx, h, text)
 }
 
 // Config returns the server configuration.

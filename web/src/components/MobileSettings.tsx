@@ -11,6 +11,7 @@ import {
   Loader,
   Network,
   Plug,
+  Radar,
   ScrollText,
   Server,
   Settings,
@@ -26,6 +27,7 @@ import { ModelsPanel, SkillsPanel, ToolsPanel, McpPanel } from "@/components/pan
 import { FilesPanel } from "@/components/panels/FilesPanel";
 import { JobsPanel } from "@/components/panels/JobsPanel";
 import { RemotePanel } from "@/components/panels/RemotePanel";
+import { SentryPanel } from "@/components/SentryView";
 import { FlowPanel } from "@/components/panels/lazy";
 import { TerminalPanel } from "@/components/panels/TerminalPanel";
 import { VcsPanel } from "@/components/panels/VcsPanel";
@@ -46,6 +48,7 @@ const ENTRIES: Entry[] = [
   { id: "tools", label: "nav.tools", icon: Wrench },
   { id: "mcp", label: "nav.mcp", icon: Plug },
   { id: "jobs", label: "nav.jobs", icon: Timer },
+  { id: "sentry", label: "nav.sentry", icon: Radar },
   { id: "audit", label: "nav.audit", icon: ScrollText },
   { id: "files", label: "nav.files", icon: FolderTree },
   { id: "vcs", label: "nav.vcs", icon: GitBranch },
@@ -72,6 +75,8 @@ function Body({ panel }: { panel: Entry["id"] }) {
       return <McpPanel />;
     case "jobs":
       return <JobsPanel />;
+    case "sentry":
+      return <SentryPanel />;
     case "audit":
       return <AuditPanel />;
     case "files":

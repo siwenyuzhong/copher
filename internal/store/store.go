@@ -146,6 +146,14 @@ type Store interface {
 	ListTriggers(ctx context.Context, source string, limit int) ([]core.Trigger, error)
 	LatestTriggerSession(ctx context.Context, source, thread string) (string, error)
 
+	// The sentry trail: what the bot did while nobody was watching. Append-only,
+	// because the row is the record and it has to outlive the session it names.
+	// SentrySessionRound reads back the nudges already spent on one session, which
+	// is how a bot that keeps finding the same list stays bounded across restarts.
+	SaveSentryEvent(ctx context.Context, e core.SentryEvent) error
+	ListSentryEvents(ctx context.Context, projectID string, limit int) ([]core.SentryEvent, error)
+	SentrySessionRound(ctx context.Context, sessionID string) (int, time.Time, error)
+
 	// The undo journal. A group is one mutating batch's net effect on the files it
 	// touched; head is the newest group still applied.
 	RecordUndo(ctx context.Context, g UndoGroup, depth int) error

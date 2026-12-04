@@ -201,10 +201,20 @@ func TestChromeCandidatesCoverThePlacesBrowsersLive(t *testing.T) {
 	for _, c := range cands {
 		joined += c + "\n"
 	}
-	for _, want := range []string{"Google Chrome.app", "ms-playwright"} {
+	// The Playwright cache is only a candidate when a browser is actually downloaded
+	// there; the list is built from globs, so a machine with an empty (or
+	// webkit-only) cache legitimately has no such entry.
+	for _, want := range []string{"Google Chrome.app"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("nothing looked in a %s location:\n%s", want, joined)
 		}
+	}
+	home, _ := os.UserHomeDir()
+	if _, err := os.Stat(filepath.Join(home, "Library", "Caches", "ms-playwright", "chromium")); err != nil {
+		t.Skipf("no playwright chromium in the cache: %v", err)
+	}
+	if !strings.Contains(joined, "ms-playwright") {
+		t.Fatalf("a playwright chromium is installed but nothing looked there:\n%s", joined)
 	}
 }
 

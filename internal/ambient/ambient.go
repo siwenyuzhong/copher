@@ -39,6 +39,10 @@ import (
 // a type.
 const (
 	ModeWake = "wake"
+	// NoticeMode marks a task that is not an ambient mode at all: another piece of
+	// background work (a background skill's child session) filed its result here
+	// so the desktop notice queue can pop it. It has no mode directory.
+	NoticeMode = "notice"
 )
 
 // ModeDirs maps each mode to the directory, under copher's data directory,
@@ -1107,7 +1111,39 @@ func (m *Manager) Tasks() []*Task {
 	return out
 }
 
-// WakeWatchdog returns only wake-mode tasks, grouped for the desktop query card.
+// RecordNotice files a finished piece of work that was not one of the two
+// ambient modes as a task the desktop notice queue already understands, so it
+// reaches the same popup the wake watchdog uses instead of only a transcript
+// notice nobody outside the app sees. The result is stored the way a wake task
+// stores it: full markdown plus the short brief the card shows.
+func (m *Manager) RecordNotice(title, input, raw string, failed bool) {
+	full := strings.TrimSpace(raw)
+	now := time.Now().UTC()
+	task := &Task{
+		ID:        id.New("ntc"),
+		Mode:      NoticeMode,
+		Input:     strings.TrimSpace(input),
+		Status:    core.StateDone,
+		Progress:  strings.TrimSpace(title),
+		Result:    full,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if failed {
+		task.Status = core.StateError
+	}
+	if full != "" {
+		task.ResultBrief = briefFromAnswer(full)
+	}
+	m.mu.Lock()
+	m.tasks[task.ID] = task
+	m.saveLocked()
+	m.mu.Unlock()
+}
+
+// WakeWatchdog returns the tasks the desktop notice queue should see: wake-mode
+// tasks, plus the notices other background work (a background skill, say) filed
+// through RecordNotice so its result reaches the same popup.
 func (m *Manager) WakeWatchdog() *WakeWatchdogReport {
 	m.Reconcile()
 	report := &WakeWatchdogReport{
@@ -1116,7 +1152,7 @@ func (m *Manager) WakeWatchdog() *WakeWatchdogReport {
 		Failed:    []*Task{},
 	}
 	for _, task := range m.Tasks() {
-		if task.Mode != ModeWake {
+		if task.Mode != ModeWake && task.Mode != NoticeMode {
 			continue
 		}
 		switch task.Status {

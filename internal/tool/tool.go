@@ -581,6 +581,12 @@ func Catalog(cfg *config.Config) *Registry {
 	if BrowserAvailable(cfg) {
 		r.Add(Browser{})
 	}
+	// The ego-lite verification browser is a separate tool: it drives ego-lite's
+	// own browser through its CLI rather than the nearest installed Chromium, so it
+	// is offered only when that CLI is present.
+	if EgoBrowserAvailable(cfg) {
+		r.Add(EgoBrowser{})
+	}
 	return r
 }
 

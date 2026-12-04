@@ -21,7 +21,7 @@ import type {
   Waiting,
 } from "@/lib/types";
 
-export type Panel = null | "models" | "skills" | "tools" | "mcp" | "jobs" | "audit" | "files" | "vcs" | "terminal" | "remote" | "freetokens" | "settings" | "chain" | "preview" | "welcome" | "tree" | "flow";
+export type Panel = null | "models" | "skills" | "tools" | "mcp" | "jobs" | "sentry" | "audit" | "files" | "vcs" | "terminal" | "remote" | "freetokens" | "settings" | "chain" | "preview" | "welcome" | "tree" | "flow" | "browser";
 
 // 五套主题：深浅两色是界面自己长出来的，Monokai 是从编辑器里带来的那一套（底色 #272822、
 // 粉关键字黄字符串紫数字），米色是 #e8e4d9 那张暖亚麻纸配蓝黑墨水，粉色是 #fdf2f7 樱花纸
@@ -170,12 +170,16 @@ interface AppState {
   // 3D 流水线是否随任务清单的出现自动弹出。关掉只是不弹这一列，动画本身还在：
   // 顶栏和任务条上的「执行流水线」按钮随时能手动打开。
   flowAuto: boolean;
-  // 桌面壁纸：A=左侧任务历史，B=中间对话框，C=右侧功能区，三区各自独立。
+  // 桌面壁纸：A=任务栏，B=对话框，C=设置页，三区各自独立。
   // image 是本地图片 data URL；clarity 0=完全被主题色盖住、100=原图；
   // position 是 background-position 的百分比，用来拖动选择展示图片的哪一部分。
   wallpaper: Record<"a" | "b" | "c", { image: string | null; clarity: number; position: [number, number] }>;
   // 关闭 C 区功能页后显示欢迎页，而不是让 B 区占满整个中间和右侧。
   welcomePersistent: boolean;
+  // A 列（左侧任务栏）的宽度，桌面端可拖右边缘调整；持久化到 localStorage。
+  sidebarWidth: number;
+  // C 列（含欢迎页）的宽度，桌面端可拖左边缘调整；持久化到 localStorage。
+  panelWidth: number;
   // 字体覆盖：空串=跟随内置栈。UI 字体喂 --font-sans-stack（菜单/标题/正文/输入框），
   // 代码字体喂 --font-mono-stack（代码块/文件预览/工具输出/终端）。
   fontUI: string;
@@ -206,6 +210,13 @@ interface AppState {
   // panel==="terminal" 时右侧那一列该接哪一台终端：从聊天里的终端卡片跳过来时带上，
   // cursor 是那一轮在字节流里的起点，能回放就回放，环形缓冲已经挤掉了就直说。
   terminalFocus: TerminalFocus | null;
+  // 哨兵Bot 那一列（panel === "sentry"）的开关真值：C 区标题带那颗按钮与正文里的
+  // 滑块读同一份，null 表示还没读到服务端（此时两边都不画）。
+  sentryEnabled: boolean | null;
+  // 那一列正在跑一次巡逻：正文里的按钮与标题带那颗一起锁，不让连点排队。
+  sentryScanning: boolean;
+  // 从标题带发了「立即巡逻」后 +1：哨兵那一列见到它就重拉一次账目。
+  sentryReload: number;
   // 【审计】那一列按哪台机器过滤（从【服务器】那一列点「看留痕」过来时带上）。
   auditHost: string | null;
   // 待发送的引用：点消息上的「引用」把那段话挂到输入框上方，随下一条消息以
@@ -296,6 +307,10 @@ interface AppState {
   openPreview: (path: string, mime?: string) => void;
   openLightbox: (path: string, mime?: string, name?: string) => void;
   closeLightbox: () => void;
+  setSentryEnabled: (v: boolean | null) => void;
+  toggleSentry: (on: boolean) => Promise<void>;
+  setSentryScanning: (v: boolean) => void;
+  bumpSentryReload: () => void;
   openTree: (root: string, focus?: string | null) => void;
   // 翻思考框时按住/放开两处跟随（值没变就不写，滚动事件每帧都在）。
   setScrollHold: (v: boolean) => void;
@@ -320,6 +335,8 @@ interface AppState {
   setFlowAuto: (v: boolean) => void;
   setWallpaper: (zone: "a" | "b" | "c", patch: Partial<{ image: string | null; clarity: number; position: [number, number] }>) => void;
   setWelcomePersistent: (v: boolean) => void;
+  setSidebarWidth: (w: number) => void;
+  setPanelWidth: (w: number) => void;
   setFontUI: (v: string) => void;
   setFontCode: (v: string) => void;
   setSidebarOpen: (open: boolean) => void;
@@ -519,6 +536,18 @@ const SIDEBAR_KEY = "copher_sidebar";
 const FLOW_AUTO_KEY = "copher_flow_auto";
 const WALLPAPER_KEY = "copher_wallpaper_v2";
 const WELCOME_PERSISTENT_KEY = "copher_welcome_persistent";
+const SIDEBAR_WIDTH_KEY = "copher_sidebar_width";
+const PANEL_WIDTH_KEY = "copher_panel_width";
+// A 列（左侧任务栏）的拖动范围与默认宽度：260 是它一直以来的定宽，往下留到 208
+// 还能放下「工作区」那几个字的分类头，往上不比旧版窄屏断点更宽，免得对话列被挤没。
+export const SIDEBAR_WIDTH_MIN = 208;
+export const SIDEBAR_WIDTH_MAX = 420;
+export const SIDEBAR_WIDTH_DEFAULT = 260;
+// C 列宽度拖动范围：太窄面板读不了，太宽挤压对话列。
+export const PANEL_WIDTH_MIN = 280;
+export const PANEL_WIDTH_MAX = 760;
+// 默认取用户当前拖动后的宽度 352（原先 440）；新装/清缓存后也保持同样的布局。
+export const PANEL_WIDTH_DEFAULT = 352;
 
 type WallpaperZone = "a" | "b" | "c";
 type WallpaperConfig = { image: string | null; clarity: number; position: [number, number] };
@@ -856,8 +885,14 @@ export const useStore = create<AppState>((set, get) => {
           break;
         }
         case "task.updated": {
-          const t = d.task as TaskItem;
-          if (t && t.id) tasks = upsertTask(tasks, t);
+          // 一次事件可能带一条（todo 工具的单次调用），也可能带一批（回合结束时把
+          // 遗留的进行中步骤一并收尾）。两种都按"逐条 upsert"处理，客户端不需要知道
+          // 自己收到的是哪一种。
+          const one = d.task as TaskItem | undefined;
+          const many = Array.isArray(d.tasks) ? (d.tasks as TaskItem[]) : [];
+          for (const t of one ? [one, ...many] : many) {
+            if (t && t.id) tasks = upsertTask(tasks, t);
+          }
           break;
         }
         case "job.updated": {
@@ -1272,6 +1307,8 @@ export const useStore = create<AppState>((set, get) => {
     flowAuto: true,
     wallpaper: DEFAULT_WALLPAPER,
     welcomePersistent: false,
+    sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
+    panelWidth: PANEL_WIDTH_DEFAULT,
     fontUI: "",
     fontCode: "",
     panel: null,
@@ -1280,6 +1317,9 @@ export const useStore = create<AppState>((set, get) => {
     previewFile: null,
     previewMime: null,
     lightbox: null,
+    sentryEnabled: null,
+    sentryScanning: false,
+    sentryReload: 0,
     sessionLoading: false,
     treeRoot: null,
     treeFocus: null,
@@ -2049,6 +2089,30 @@ export const useStore = create<AppState>((set, get) => {
       set({ lightbox: null });
     },
 
+    // 哨兵那一列的开关：标题带那颗与正文滑块共用，所以动作放在 store 里而不是某一
+    // 个组件里。先落值（两处同帧变色），失败回滚并弹 toast。
+    setSentryEnabled(v) {
+      if (get().sentryEnabled !== v) set({ sentryEnabled: v });
+    },
+
+    async toggleSentry(on) {
+      set({ sentryEnabled: on });
+      try {
+        await api("/api/sentry", { method: "PATCH", body: { enabled: on } });
+      } catch (e: any) {
+        set({ sentryEnabled: !on });
+        get().toast(String(e?.message || e), "error");
+      }
+    },
+
+    setSentryScanning(v) {
+      if (get().sentryScanning !== v) set({ sentryScanning: v });
+    },
+
+    bumpSentryReload() {
+      set((s) => ({ sentryReload: s.sentryReload + 1 }));
+    },
+
     // 点聊天里的结论路径：右侧展开树形目录并定位到该文件。工作区内的路径以根为树根、
     // 沿路径展开；工作区外的绝对路径以其所在目录为根（那里才是能列出它的地方）。
     openTree(root, focus = null) {
@@ -2135,6 +2199,18 @@ export const useStore = create<AppState>((set, get) => {
         })(),
         wallpaper: readWallpaper(),
         welcomePersistent: readJSON<boolean>(WELCOME_PERSISTENT_KEY, false),
+        sidebarWidth: (() => {
+          const w = readJSON<number>(SIDEBAR_WIDTH_KEY, SIDEBAR_WIDTH_DEFAULT);
+          return typeof w === "number" && Number.isFinite(w)
+            ? Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, Math.round(w)))
+            : SIDEBAR_WIDTH_DEFAULT;
+        })(),
+        panelWidth: (() => {
+          const w = readJSON<number>(PANEL_WIDTH_KEY, PANEL_WIDTH_DEFAULT);
+          return typeof w === "number" && Number.isFinite(w)
+            ? Math.max(PANEL_WIDTH_MIN, Math.min(PANEL_WIDTH_MAX, Math.round(w)))
+            : PANEL_WIDTH_DEFAULT;
+        })(),
         fontUI,
         fontCode,
         // 关着开屏时首帧就撤掉它：水合前那段脚本已用 data-splash-off 把 .splash
@@ -2203,6 +2279,26 @@ export const useStore = create<AppState>((set, get) => {
       set({ welcomePersistent: v });
       try {
         localStorage.setItem(WELCOME_PERSISTENT_KEY, JSON.stringify(v));
+      } catch {
+        // localStorage 不可用时仅本次会话生效
+      }
+    },
+
+    setSidebarWidth(w) {
+      const next = Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, Math.round(w)));
+      set({ sidebarWidth: next });
+      try {
+        localStorage.setItem(SIDEBAR_WIDTH_KEY, JSON.stringify(next));
+      } catch {
+        // localStorage 不可用时仅本次会话生效
+      }
+    },
+
+    setPanelWidth(w) {
+      const next = Math.max(PANEL_WIDTH_MIN, Math.min(PANEL_WIDTH_MAX, Math.round(w)));
+      set({ panelWidth: next });
+      try {
+        localStorage.setItem(PANEL_WIDTH_KEY, JSON.stringify(next));
       } catch {
         // localStorage 不可用时仅本次会话生效
       }

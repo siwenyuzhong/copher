@@ -134,6 +134,92 @@ func (e *Engine) appendSkillMentions(ctx context.Context, h core.Host, text stri
 	})
 }
 
+// InstantSkill answers a prompt whose only actionable request is one or more
+// @mentions of background skills. The TUI intercepts these before sending; the
+// desktop has no such layer, so without this the prompt waits in the inbox
+// behind the current turn — the opposite of what a "watch current progress
+// while it runs" skill is for.
+//
+// It returns true when the prompt was fully handled and must not become a turn.
+// A prompt with real work in it (a second instruction, a file name to edit, a
+// question about something other than the mention) is left to the caller: the
+// regular appendSkillMentions path still backgrounds the skill while the rest
+// of the text runs as a normal turn.
+func (e *Engine) InstantSkill(ctx context.Context, h core.Host, text string) bool {
+	if e.skills == nil || !strings.ContainsRune(text, '@') {
+		return false
+	}
+	mentions := FindSkillMentions(text)
+	if len(mentions) == 0 {
+		return false
+	}
+	handled := false
+	for _, m := range mentions {
+		s, ok := e.skills.Get(m.ID)
+		if !ok {
+			continue
+		}
+		bg, agent := backgroundRun(s)
+		if !bg || e.spawn == nil {
+			continue
+		}
+		// Short Chinese framing around a mention ("用 @watch-task 看看进度")
+		// is still just the mention request. Longer text, or words that name
+		// other work, mean the person wants a normal turn as well.
+		if !onlyMentionRequest(text[:m.Start] + text[m.End:]) {
+			return false
+		}
+		body, ok := e.skills.LoadBody(s.Name)
+		if !ok {
+			continue
+		}
+		decision, err := h.Ask(ctx, core.PermissionCheck{
+			Action: "skill", Resources: []string{s.Name}, Title: "load skill " + s.Name,
+		})
+		if err != nil || decision == core.DecisionReject {
+			// A denied skill is still "handled": the user asked only for that
+			// skill, so starting an empty turn would be worse than saying so.
+			h.AppendMessage(&core.Message{
+				ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
+				Parts: []*core.Part{{ID: id.New("prt"), Type: core.PartText, State: core.StateDone,
+					Text: fmt.Sprintf("[系统] 用户用 @%s 指定了技能 %q，但权限规则没有允许加载；本轮不执行它的步骤。", m.ID, s.Name)}},
+				CreatedAt: time.Now().UTC(),
+			})
+			handled = true
+			continue
+		}
+		e.spawnBackgroundSkill(h, s, body, agent, text)
+		handled = true
+	}
+	return handled
+}
+
+// onlyMentionRequest decides whether the text around an @mention is framing
+// rather than a second request. Watch-task invocations in Chinese naturally
+// arrive as "用 @watch-task 看看进度" or "@watch-task 现在到哪了"; treating
+// those as mixed prompts made the desktop queue the very question the skill
+// exists to answer while the work is running. Keep the allowance tight: only
+// short prompt words, no punctuation that separates clauses, and no words that
+// name concrete files or other tasks.
+func onlyMentionRequest(rest string) bool {
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return true
+	}
+	if utf8.RuneCountInString(rest) > 16 {
+		return false
+	}
+	if strings.ContainsAny(rest, "。！？；,.!?;:\n\r") {
+		return false
+	}
+	for _, block := range []string{"文件", "代码", "修改", "提交", "修复", "实现", "命令", "脚本", "配置", "日志", "错误", "发布", "部署"} {
+		if strings.Contains(rest, block) {
+			return false
+		}
+	}
+	return true
+}
+
 // backgroundRun reports whether a skill asks to run on its own parallel line:
 // "run: background" in its metadata turns an @ into a child session instead of
 // a body pasted into this prompt. A skill that declares write-family tools is
@@ -191,6 +277,12 @@ func (e *Engine) spawnBackgroundSkill(h core.Host, s skills.Skill, body, agent, 
 			"title":   title,
 			"body":    clipNotice(text),
 		})
+		// 只有会话内的 notice 是不够的：它在后台执行，人多半已经不在那个对话页上，
+		// 结果要像 wake 任务一样从桌面的通知小窗弹出来。标题带上技能名，卡片第一行
+		// 就知道是哪一条结果。
+		if e.noticeSink != nil {
+			e.noticeSink(title+"："+s.Name, userText, text, level == "error")
+		}
 	}()
 }
 

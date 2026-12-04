@@ -415,23 +415,25 @@ export function SystemChip({ blockKey, count }: { blockKey: string; count: numbe
 // SystemNotices 是回合详情「系统消息」tab 的内容：这一轮里所有不"说话"的消息
 // 按发生顺序平铺 —— 压缩摘要、截断续写、验证门与复核回退这类注入给模型的 [系统]
 // 长文。对话里它们只是一颗小胶囊，这里给全文。
-export function SystemNotices({ msgs, fill }: { msgs: Message[]; fill?: boolean }) {
+export function SystemNotices({ msgs, fill, roomy }: { msgs: Message[]; fill?: boolean; roomy?: boolean }) {
   return (
     // fill：回合详情「系统消息」tab 里铺满右侧整列。卡片跟着可用高度伸缩，正文不再被
     // max-h 截断 —— 长系统消息要能整段读完，容器自己滚。对话里不使用这个模式。
-    <div className={fill ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2"}>
+    // roomy：全屏那一支。整窗 800px 高的地方再让每条卡片各自 flex-1 + overflow，正文就被
+    // 锁进一个滚动框里，看着「没铺开」——这里改成按内容自然高度摊开，由外层整段滚。
+    <div className={fill && !roomy ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2"}>
       {msgs.map((m) =>
         m.role === "compaction" ? (
-          <CompactionCard key={m.id} msg={m} fill={fill} />
+          <CompactionCard key={m.id} msg={m} fill={fill} roomy={roomy} />
         ) : (
-          <NoticeCard key={m.id} msg={m} fill={fill} />
+          <NoticeCard key={m.id} msg={m} fill={fill} roomy={roomy} />
         ),
       )}
     </div>
   );
 }
 
-function NoticeCard({ msg, fill }: { msg: Message; fill?: boolean }) {
+function NoticeCard({ msg, fill, roomy }: { msg: Message; fill?: boolean; roomy?: boolean }) {
   const t = useStore((s) => s.t);
   const text = textOf(msg) || msg.error || "";
   if (!text) return null;
@@ -454,7 +456,7 @@ function NoticeCard({ msg, fill }: { msg: Message; fill?: boolean }) {
   const tone = cancelled ? "text-warn" : verify ? "text-accent" : reviewPass ? "text-ok" : review ? "text-warn" : "text-faint";
 
   return (
-    <div className={cn("anim-fade overflow-hidden rounded-[10px] border border-line bg-surface/60", fill && "flex min-h-0 flex-1 flex-col")}>
+    <div className={cn("anim-fade overflow-hidden rounded-[10px] border border-line bg-surface/60", fill && !roomy && "flex min-h-0 flex-1 flex-col")}>
       <div className="flex shrink-0 items-center gap-1.5 border-b border-line/60 px-2.5 py-1.5 text-[10.5px]">
         <Icon size={11} className={cn("shrink-0", tone)} />
         <span className={cn("font-medium", tone)}>{label}</span>
@@ -463,7 +465,7 @@ function NoticeCard({ msg, fill }: { msg: Message; fill?: boolean }) {
       <div
         className={cn(
           "whitespace-pre-wrap break-words px-3 py-2 font-mono text-[11px] leading-relaxed text-muted",
-          fill ? "min-h-0 flex-1 overflow-y-auto" : "max-h-80 overflow-y-auto",
+          fill && !roomy ? "min-h-0 flex-1 overflow-y-auto" : roomy ? "" : "max-h-80 overflow-y-auto",
         )}
       >
         {text}
@@ -472,16 +474,16 @@ function NoticeCard({ msg, fill }: { msg: Message; fill?: boolean }) {
   );
 }
 
-function CompactionCard({ msg, fill }: { msg: Message; fill?: boolean }) {
+function CompactionCard({ msg, fill, roomy }: { msg: Message; fill?: boolean; roomy?: boolean }) {
   const t = useStore((s) => s.t);
   return (
-    <div className={cn("anim-fade overflow-hidden rounded-[10px] border border-line bg-surface/60", fill && "flex min-h-0 flex-1 flex-col")}>
+    <div className={cn("anim-fade overflow-hidden rounded-[10px] border border-line bg-surface/60", fill && !roomy && "flex min-h-0 flex-1 flex-col")}>
       <div className="flex shrink-0 items-center gap-1.5 border-b border-line/60 px-2.5 py-1.5 text-[10.5px] text-faint">
         <Minimize2 size={11} className="shrink-0" />
         <span className="font-medium text-muted">{t("usage.compacted", { n: msg.summaryOf || 0 })}</span>
         <span className="ml-auto font-mono">{fmtWhen(msg.createdAt)}</span>
       </div>
-      <div className={cn("px-3 py-2", fill ? "min-h-0 flex-1 overflow-y-auto" : "max-h-96 overflow-y-auto")}>
+      <div className={cn("px-3 py-2", fill && !roomy ? "min-h-0 flex-1 overflow-y-auto" : roomy ? "" : "max-h-96 overflow-y-auto")}>
         <Markdown text={textOf(msg)} />
       </div>
     </div>

@@ -42,7 +42,7 @@ function toBase64(buf: ArrayBuffer): string {
   return btoa(bin);
 }
 
-export function Composer() {
+export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean) => void }) {
   const t = useStore((s) => s.t);
   const lang = useStore((s) => s.lang);
   const current = useStore((s) => s.current);
@@ -90,7 +90,9 @@ export function Composer() {
   const [waiting, setWaiting] = useState(false);
   // 展开的那份待处理清单
   const [pendingOpen, setPendingOpen] = useState(false);
-  const [followup, setFollowup] = useState(false);
+  // 后台任务在跑时占位提示会在「本轮进行中」和「查看后台任务」之间轮播。
+  // 只在输入框为空且有后台任务时显示；一敲字就停，避免提示和正文打架。
+  const [placeholderFollowup, setPlaceholderFollowup] = useState(false);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // 输入法组合态：WKWebView 里选词的那个回车到时既不带 isComposing 也可能带着
@@ -268,12 +270,21 @@ export function Composer() {
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_H)}px`;
     // 光标永远在最后一行：不跟着滚，加满之后再敲字人就看不见自己在敲什么了
     el.scrollTop = el.scrollHeight > MAX_INPUT_H ? el.scrollHeight : 0;
-  }, [text]);
+    // 浮动态把卡片实际高度报给 CSS：卡片底边钉在 --composer-float-bottom 上，往上长，
+    // 欢迎块要按「锚线 + 这个高度 + 间距」才能算出自己的底边，于是图标与标语随卡片
+    // 一起上移。附件/引用那几行也会改变高度，所以量的是整个卡片而不是输入框。
+    const card = el.closest<HTMLElement>("[data-composer-card]");
+    if (card && el.closest(".composer-strip--float")) {
+      document.documentElement.style.setProperty("--composer-float-h", `${card.offsetHeight}px`);
+    } else {
+      document.documentElement.style.removeProperty("--composer-float-h");
+    }
+  }, [text, attachments.length, quote, running, delivery]);
 
   function insertFollowup() {
-    const value = t("composer.backgroundFollowup");
+    if (!runningBackground || text.trim()) return;
+    const value = t("composer.backgroundFollowupPrompt");
     setText(value);
-    setFollowup(false);
     requestAnimationFrame(() => {
       const el = areaRef.current;
       if (!el) return;
@@ -284,11 +295,11 @@ export function Composer() {
 
   useEffect(() => {
     if (!runningBackground || text.trim()) {
-      setFollowup(false);
+      setPlaceholderFollowup(false);
       return;
     }
-    const timer = window.setTimeout(() => setFollowup(true), 8000);
-    return () => window.clearTimeout(timer);
+    const timer = window.setInterval(() => setPlaceholderFollowup((v) => !v), 5000);
+    return () => window.clearInterval(timer);
   }, [runningBackground, text]);
 
   useEffect(() => {
@@ -371,6 +382,18 @@ export function Composer() {
   const [dragging, setDragging] = useState(false);
   const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
 
+  // 浮动态：新建任务、还没落成会话。输入框浮在对话区正中「我可以为你做点什么？」
+  // 下方，直到用户按下发送 —— 那一刻草稿变成真会话（sendPrompt 里 openSession），
+  // 输入框回到底部、恢复满宽。打字过程中它一直留在中间：这是一次提问的草稿，
+  // 在按下发送之前都还算"还没开始"。
+  const floating = drafting && !current;
+  // 位置要由 ChatPanel 决定：输入条从底部文档流里挪走，最后一屏的高度才归对话区。
+  // effect 里报上去，避免在渲染期间改别人的 state。
+  const onFloat = onFloatingChange;
+  useEffect(() => {
+    onFloat?.(floating);
+  }, [floating, onFloat]);
+
   if (!current && !drafting) return null;
 
   // 输入区收起时的高度：圆角 + 上下内边距 + 按钮 32px + 安全区，比展开时矮一截。
@@ -388,33 +411,35 @@ export function Composer() {
         >
           <ChevronUp size={15} />
         </button>
-        <div data-wallpaper-zone="a" className="wallpapered relative flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2">
-          <button
-            onClick={() => setCollapsed(false)}
-            aria-expanded={false}
-            title={t("composer.hiddenHint")}
-            className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-panel border border-line bg-canvas px-2.5 text-left text-[13px] text-faint transition-colors hover:border-line-strong"
-          >
-            <ChevronUp size={13} className="shrink-0" />
-            <span className="truncate">
-              {text.trim() ? text.trim().replace(/\s+/g, " ").slice(0, 60) : t("composer.hidden")}
-            </span>
-            {attachments.length ? (
-              <span className="shrink-0 rounded border border-line px-1 font-mono text-[10px] text-muted">
-                {attachments.length}
-              </span>
-            ) : null}
-          </button>
-          {running ? (
+        <div data-wallpaper-zone="b" className={cn("composer-strip wallpapered relative flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2", floating && "composer-strip--float")}>
+          <div className={cn("composer-column flex min-w-0 flex-1 items-center gap-2", floating && "composer-column--float")}>
             <button
-              onClick={() => interrupt()}
-              className="flex h-8 shrink-0 items-center rounded-lg border border-line bg-surface px-2 text-err transition-colors hover:bg-err-soft"
-              title={t("composer.interrupt")}
-              aria-label={t("composer.interrupt")}
+              onClick={() => setCollapsed(false)}
+              aria-expanded={false}
+              title={t("composer.hiddenHint")}
+              className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-panel border border-line bg-canvas px-2.5 text-left text-[13px] text-faint transition-colors hover:border-line-strong"
             >
-              <Square size={11} fill="currentColor" />
+              <ChevronUp size={13} className="shrink-0" />
+              <span className="truncate">
+                {text.trim() ? text.trim().replace(/\s+/g, " ").slice(0, 60) : t("composer.hidden")}
+              </span>
+              {attachments.length ? (
+                <span className="shrink-0 rounded border border-line px-1 font-mono text-[10px] text-muted">
+                  {attachments.length}
+                </span>
+              ) : null}
             </button>
-          ) : null}
+            {running ? (
+              <button
+                onClick={() => interrupt()}
+                className="flex h-8 shrink-0 items-center rounded-lg border border-line bg-surface px-2 text-err transition-colors hover:bg-err-soft"
+                title={t("composer.interrupt")}
+                aria-label={t("composer.interrupt")}
+              >
+                <Square size={11} fill="currentColor" />
+              </button>
+            ) : null}
+          </div>
         </div>
       </>
     );
@@ -437,7 +462,10 @@ export function Composer() {
       >
         <ChevronDown size={15} />
       </button>
-      <div data-wallpaper-zone="a" className="wallpapered relative border-t border-line bg-surface px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5">
+      <div data-wallpaper-zone="b" className={cn("composer-strip wallpapered relative border-t border-line bg-surface px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5", floating && "composer-strip--float")}>
+      {/* 浮动态（新建任务、还没输入）下，这层收到 B+C 一半并浮到对话区正中；
+          有内容后随外层回到文档流底部、恢复满宽（见 globals.css .composer-column--float）。 */}
+      <div className={cn("composer-column", floating && "composer-column--float")}>
       {attachments.length ? (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {attachments.map((a, i) => (
@@ -532,21 +560,6 @@ export function Composer() {
         </div>
       ) : null}
 
-      {followup && runningBackground && !text.trim() ? (
-        <button
-          onMouseDown={(e) => {
-            e.preventDefault();
-            insertFollowup();
-          }}
-          title={t("composer.backgroundFollowupHint")}
-          className="anim-fade mb-1.5 flex w-full items-center gap-2 rounded-md border border-line bg-raised/60 px-2.5 py-1.5 text-left text-[11.5px] text-muted transition-colors hover:border-line-strong hover:text-fg"
-        >
-          <Timer size={12} className="shrink-0 text-accent" />
-          <span className="min-w-0 flex-1 truncate">{t("composer.backgroundFollowup")}</span>
-          <kbd className="rounded border border-line bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-faint">Tab</kbd>
-        </button>
-      ) : null}
-
       {/* 那一格计数点开后的清单：只有数字的话，用户无法判断“插话”到底进了当前回合
           还是排在后面，而这两件事的等待时间差着一整个回合 */}
       {running && pendingOpen && inbox.length ? (
@@ -588,6 +601,7 @@ export function Composer() {
           "relative rounded-panel border bg-surface px-2 py-1.5 transition-colors focus-within:border-line-strong",
           dragging ? "border-accent" : "border-line",
         )}
+        data-composer-card=""
         onDragEnter={(e) => {
           if (!hasFiles(e)) return;
           e.preventDefault();
@@ -770,7 +784,7 @@ export function Composer() {
                   return;
                 }
               }
-              if (e.key === "Tab" && followup && !text.trim()) {
+              if (e.key === "Tab" && runningBackground && !text.trim()) {
                 if (composingRef.current || e.nativeEvent.isComposing) return;
                 e.preventDefault();
                 insertFollowup();
@@ -782,7 +796,13 @@ export function Composer() {
                 void submit();
               }
             }}
-            placeholder={running ? t("composer.placeholderRunning") : t("composer.placeholder")}
+            placeholder={
+              runningBackground && !text.trim() && placeholderFollowup
+                ? t("composer.backgroundFollowupPlaceholder")
+                : running
+                  ? t("composer.placeholderRunning")
+                  : t("composer.placeholder")
+            }
             className="max-h-[188px] min-h-[36px] flex-1 resize-none overflow-y-auto bg-transparent py-1.5 text-[13.5px] leading-relaxed outline-none placeholder:text-faint"
           />
 
@@ -908,6 +928,7 @@ export function Composer() {
         </SelectChip>
 
         <UsageBar inline />
+      </div>
       </div>
       </div>
     </>

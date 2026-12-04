@@ -685,6 +685,42 @@ type Task struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// Sentry event kinds. A sentry event is one thing the sentry bot did about one
+// conversation, and the trail exists because the whole point of the bot is that
+// nobody was watching while it worked.
+const (
+	// SentryNudged: a conversation was idle with an unfinished list, and it was
+	// told to go on.
+	SentryNudged = "nudged"
+	// SentryResolved: a list it had nudged came back finished, so the trail closes
+	// rather than leaving only the complaint behind.
+	SentryResolved = "resolved"
+	// SentryFailed: the continuation could not be delivered.
+	SentryFailed = "failed"
+)
+
+// SentryEvent is one row of that trail. It is append-only: "what did it do while
+// I was away" has to survive the process that did the doing, so nothing here is
+// ever updated in place.
+type SentryEvent struct {
+	ID           string `json:"id"`
+	ProjectID    string `json:"projectID"`
+	SessionID    string `json:"sessionID"`
+	SessionTitle string `json:"sessionTitle,omitempty"`
+	// Kind is one of the Sentry* constants.
+	Kind string `json:"kind"`
+	// Open is the unfinished list as it stood when the event was written, so the
+	// trail says what the nudge was about without replaying the session.
+	Open []Task `json:"open,omitempty"`
+	// Text is the line a person reads: what was said, or why nothing could be.
+	Text string `json:"text,omitempty"`
+	// Round counts the nudges this session has had, so a conversation that keeps
+	// falling back to pending is visible as a number rather than as a pattern
+	// somebody has to notice.
+	Round     int       `json:"round"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // Job is a prompt scheduled to fire on a cron pattern. It outlives the process
 // that created it: the next run time is stored, not remembered, so a restart
 // reschedules rather than drops.

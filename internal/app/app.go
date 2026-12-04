@@ -30,6 +30,7 @@ import (
 	"copher/internal/push"
 	"copher/internal/sandbox"
 	"copher/internal/secret"
+	"copher/internal/sentry"
 	"copher/internal/session"
 	"copher/internal/shell"
 	"copher/internal/skills"
@@ -113,6 +114,9 @@ type App struct {
 	// Ambient owns the always-on wake mode and the background tasks it spawns.
 	// tasks they create. Nil only when construction failed, which is logged.
 	Ambient *ambient.Manager
+	// Sentry is the bot that keeps an unfinished task list from being abandoned
+	// when a turn simply stops talking. Nil when it could not be built.
+	Sentry *sentry.Runner
 
 	closeOnce sync.Once
 	// retentionCancel is how Close reaches the pruning goroutine, and retentionWG is
@@ -357,7 +361,21 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 	engine.SetFanOut(func(ctx context.Context, parent core.Session, tasks []core.SubagentTask, opts core.SpawnOptions, limit int) ([]core.SpawnOutcome, error) {
 		return mgr.SpawnAll(ctx, parent, tasks, opts, limit), nil
 	})
+	// 后台技能（@watch-task 这类 run:"background" 的技能）跑完只发一条会话内的
+	// notice，人常常已经不在那个对话页上，什么也看不到。把它也交到 ambient 的
+	// 通知队列，桌面那边的 watchdog 就会像 wake 任务一样弹出结果小窗。
+	// 取 a.Ambient 走闭包：管理器在本函数后面才建，闭包里读才是建好之后那个。
+	engine.SetNoticeSink(func(title, input, result string, failed bool) {
+		if a.Ambient == nil {
+			return
+		}
+		a.Ambient.RecordNotice(title, input, result, failed)
+	})
 	mgr.SetRunner(engine)
+	// 桌面端没有 TUI 那层本地拦截：@watch-task 这类后台技能若当普通 prompt 进
+	// inbox，会等到当前回合结束才执行，失去「边跑边问进度」的意义。让引擎在
+	// prompt 入队前把纯 @mention 的后台技能直接派生掉。
+	mgr.SetInstantSkill(engine.InstantSkill)
 
 	// The schedule is built here but only started by a caller that intends to live
 	// long enough to keep it: a one-shot prompt or an MCP front door that fired jobs
@@ -380,6 +398,52 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 	// a firing. The engine holds the pointer, not a started scheduler — a one-shot
 	// process can still record the job it was asked for.
 	engine.SetJobs(a.Jobs)
+
+	// 哨兵 Bot 与调度表相邻但职责不同：调度表按 cron 开一次新回合，哨兵只在
+	// 回合之间读任务清单，发现停下来的会话就把它叫回去。它的每一次动手都写进
+	// sentry_events，因为它的全部意义就是“没人看着的时候发生了什么”。
+	a.Sentry = sentry.New(sentry.Deps{
+		Sessions: func(ctx context.Context, projectID string) ([]core.Session, error) {
+			page, _, err := st.ListSessions(ctx, projectID, 200, "")
+			return page, err
+		},
+		Tasks: func(ctx context.Context, sessionID string) ([]core.Task, error) {
+			return st.ListTasks(ctx, sessionID)
+		},
+		Busy: func(ctx context.Context, sessionID string) bool {
+			// 载入失败就是不值得碰：一个连会话都读不出来的 bot 谈不上帮上忙。
+			// 没用 Manager 的实时句柄，是因为巡逻会走过很久没打开过的会话：把它们
+			// 全部载入内存只为问一句“空闲吗”，代价比省下的判断大得多。持久化的
+			// 状态是转回合的开始与结束写的，足够回答这个问题。
+			meta, err := st.GetSession(ctx, sessionID)
+			if err != nil {
+				return true
+			}
+			return meta.Status == core.StatusRunning || meta.Status == core.StatusWaiting
+		},
+		Nudge: func(ctx context.Context, sessionID, text string) error {
+			return mgr.Prompt(ctx, sessionID, core.Prompt{Text: text, Delivery: "queue"})
+		},
+		Save:  st.SaveSentryEvent,
+		List:  st.ListSentryEvents,
+		Round: st.SentrySessionRound,
+		Interrupt: func(ctx context.Context, sessionID string) error {
+			act, err := mgr.Get(ctx, sessionID)
+			if err != nil {
+				return err
+			}
+			// Interrupt reports false when nothing was in flight, which is the
+			// ordinary case: a nudge is queued, so there is normally no turn to end.
+			act.Interrupt()
+			return nil
+		},
+	}, sentry.Config{
+		Enabled:     cfg.Sentry.Enabled,
+		Tick:        cfg.Sentry.Tick,
+		Cooldown:    cfg.Sentry.Cooldown,
+		MaxNudges:   cfg.Sentry.MaxNudges,
+		MaxSessions: cfg.Sentry.MaxSessions,
+	}, log)
 
 	// The event door is assembled beside the schedule because it shares the worry:
 	// both open conversations with nobody typing. It exists only when the config
@@ -453,6 +517,7 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		Push:      a.Push,
 		Mobile:    a.Mobile,
 		Ambient:   a.Ambient,
+		Sentry:    a.Sentry,
 	})
 	return a, nil
 }
@@ -466,9 +531,22 @@ func (a *App) Handler() http.Handler { return a.HTTP.Handler() }
 func (a *App) StartJobs(ctx context.Context) {
 	if !a.Cfg.Jobs.Enabled {
 		slog.Info("jobs: the scheduler is switched off in config, nothing will fire", "tick", a.Cfg.Jobs.Tick)
-		return
+	} else {
+		a.Jobs.Start(ctx)
 	}
-	a.Jobs.Start(ctx)
+	// 哨兵和调度表一起起：两者都是“进程活着才成立”的常驻工作。它只在配置关掉
+	// 时不跑，而面板上的开关随时可以把它停掉或重新叫起来。
+	if a.Sentry != nil {
+		a.Sentry.Start(ctx)
+	}
+}
+
+// StartSentry begins the patrol alone. A door that keeps a schedule but no bot —
+// the CLI's interactive mode, for instance — can say so.
+func (a *App) StartSentry(ctx context.Context) {
+	if a.Sentry != nil {
+		a.Sentry.Start(ctx)
+	}
 }
 
 // SweepWorktrees forgets the private working trees a delegated session was holding
@@ -488,6 +566,9 @@ func (a *App) Close() {
 		// and closing the sessions underneath it would leave the outcome unwritten.
 		if a.Jobs != nil {
 			a.Jobs.Stop()
+		}
+		if a.Sentry != nil {
+			a.Sentry.Stop()
 		}
 		if a.Ambient != nil {
 			_ = a.Ambient.Close()

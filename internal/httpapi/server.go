@@ -33,6 +33,7 @@ import (
 	"copher/internal/push"
 	"copher/internal/sandbox"
 	"copher/internal/secret"
+	"copher/internal/sentry"
 	"copher/internal/session"
 	"copher/internal/shell"
 	"copher/internal/skills"
@@ -93,6 +94,8 @@ type Deps struct {
 	// Ambient owns the wake mode and its background tasks. Nil means the
 	// mode API answers 503 rather than silently doing nothing.
 	Ambient *ambient.Manager
+	// 哨兵 Bot。为 nil 时不注册它的路由，面板也就看不到一个只能失败的功能。
+	Sentry *sentry.Runner
 }
 
 // Server is the HTTP API.
@@ -168,6 +171,10 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/models", s.deleteModel)
 	m.HandleFunc("GET /api/agents", s.agents)
 	m.HandleFunc("GET /api/tools", s.tools)
+	// 内置浏览器面板（C 区）：轮询它当前页的状态与截图，看 AI 正在操作的页面。
+	// 只读——它从不替 AI 操作，只是复用 AI 已开的浏览器把画面显示出来。
+	m.HandleFunc("GET /api/browser/status", s.browserStatus)
+	m.HandleFunc("GET /api/browser/screenshot", s.browserScreenshot)
 	m.HandleFunc("GET /api/skills", s.skills)
 	m.HandleFunc("GET /api/fonts", s.fonts)
 	m.HandleFunc("GET /api/mcp", s.mcpInfo)
@@ -195,6 +202,7 @@ func (s *Server) routes() {
 	// 事件接口一次只给一窗，长会话里后面更新的计划根本落在窗口外，画出来的和 CLI
 	//（直接读存储）对不上。
 	m.HandleFunc("GET /api/sessions/{id}/tasks", s.tasks)
+	m.HandleFunc("GET /api/sessions/{id}/sentry", s.sentryForSession)
 	m.HandleFunc("GET /api/sessions/{id}/permissions", s.permissions)
 	m.HandleFunc("POST /api/sessions/{id}/permissions/{requestID}", s.replyPermission)
 	m.HandleFunc("GET /api/sessions/{id}/forms", s.forms)
@@ -225,6 +233,12 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/jobs/{id}", s.updateJob)
 	m.HandleFunc("DELETE /api/jobs/{id}", s.deleteJob)
 	m.HandleFunc("POST /api/jobs/{id}/run", s.runJob)
+
+	// 哨兵 Bot：常驻巡逻，把“停下来了但清单没做完”的会话叫回去继续。
+	// 它的留痕从存储读，所以重启之后问到的是全部记录，而不是这一次进程做过的事。
+	m.HandleFunc("GET /api/sentry", s.sentryState)
+	m.HandleFunc("PATCH /api/sentry", s.patchSentry)
+	m.HandleFunc("POST /api/sentry/run", s.sentryRun)
 
 	// 唤醒模式的常驻开关：状态、文本判定、任务创建与进度查询。
 	m.HandleFunc("GET /api/ambient", s.ambientState)
@@ -948,6 +962,40 @@ func (s *Server) tools(w http.ResponseWriter, r *http.Request) {
 		out = append(out, view{Name: t.Name(), Description: t.Description(), Mutating: t.Mutating(), Schema: t.Schema()})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tools": out})
+}
+
+// browserStatus answers the C-zone browser panel: whether a browser is open for
+// this session and, if so, what page it is showing. The panel polls this to show
+// the address and title before reaching for a screenshot.
+func (s *Server) browserStatus(w http.ResponseWriter, r *http.Request) {
+	sid := r.URL.Query().Get("sid")
+	open, url, title, _ := tool.BrowserStatus(r.Context(), sid)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"open":  open,
+		"url":   url,
+		"title": title,
+	})
+}
+
+// browserScreenshot returns the session's browser page as a PNG, for the C-zone
+// panel to display a live view of the page the AI is acting on. It reuses the
+// same browser the browser tool drives, so the panel and the AI act on one
+// window. 404 when the AI has not opened a browser for this session.
+func (s *Server) browserScreenshot(w http.ResponseWriter, r *http.Request) {
+	sid := r.URL.Query().Get("sid")
+	png, err := tool.BrowserScreenshot(r.Context(), sid)
+	if errors.Is(err, tool.ErrBrowserNotOpen) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no browser open for this session"})
+		return
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(png)
 }
 
 func (s *Server) skills(w http.ResponseWriter, r *http.Request) {

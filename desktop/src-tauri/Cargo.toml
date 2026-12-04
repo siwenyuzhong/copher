@@ -1,6 +1,6 @@
 [package]
 name = "copher-desktop"
-version = "1.5.17"
+version = "1.6.7"
 description = "Desktop shell for copher"
 edition = "2021"
 rust-version = "1.85"

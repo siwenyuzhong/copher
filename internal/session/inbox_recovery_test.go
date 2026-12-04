@@ -327,3 +327,40 @@ func TestARestartedSessionIsBusyWhileItsQueueWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A prompt that is only an @mention of a background skill must not wait behind
+// the current turn. The desktop has no TUI-side interception; without the
+// manager hook it lands in the inbox and the "watch progress now" request is
+// answered only after the work it asked about has finished.
+func TestInstantSkillPromptBypassesInbox(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	runner := newHeldRunner()
+	e.mgr.SetRunner(runner)
+	called := make(chan string, 2)
+	e.mgr.SetInstantSkill(func(_ context.Context, _ core.Host, text string) bool {
+		if strings.TrimSpace(text) == "@watch-task" {
+			called <- text
+			return true
+		}
+		return false
+	})
+	a := e.create(t, core.ModeDefault)
+
+	if err := a.Prompt(ctx, core.Prompt{ID: "head", Text: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	runner.next(t)
+	if err := a.Prompt(ctx, core.Prompt{ID: "watch", Text: "@watch-task"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-called:
+	case <-time.After(3 * time.Second):
+		t.Fatal("instant-skill hook was never called")
+	}
+	if got := a.Inbox(); len(got) != 0 {
+		t.Fatalf("instant skill prompt must not enter the inbox, got %d", len(got))
+	}
+	runner.quiet(t)
+}

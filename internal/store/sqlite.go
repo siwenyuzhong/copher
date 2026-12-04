@@ -251,6 +251,21 @@ func (s *SQLite) migrate() error {
 			archived   INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL DEFAULT 0
 		)`,
+		// 哨兵 Bot 的留痕。它在一段没人看着的时间里做事，所以“它做了什么”不能只
+		// 存在于内存里：一条值守记录必须活过写下它的那个进程。
+		`CREATE TABLE IF NOT EXISTS sentry_events (
+			id            TEXT PRIMARY KEY,
+			project_id    TEXT NOT NULL DEFAULT '',
+			session_id    TEXT NOT NULL,
+			session_title TEXT NOT NULL DEFAULT '',
+			kind          TEXT NOT NULL,
+			open_tasks    TEXT NOT NULL DEFAULT '[]',
+			text          TEXT NOT NULL DEFAULT '',
+			round         INTEGER NOT NULL DEFAULT 0,
+			created_at    INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_sentry_events_created ON sentry_events(created_at DESC, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_sentry_events_session ON sentry_events(session_id, created_at DESC)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {

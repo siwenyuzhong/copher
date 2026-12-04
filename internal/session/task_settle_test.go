@@ -3,6 +3,7 @@ package session_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,14 +98,110 @@ func TestTurnEndClosesStepsLeftInProgress(t *testing.T) {
 		if ev.Type != core.EvTaskUpdated {
 			continue
 		}
+		// The settlement publishes the batch it closed, not one event per step. The
+		// payload was round-tripped through JSON, so the list decodes as objects.
 		data, _ := ev.Data.(map[string]any)
-		task, _ := data["task"].(map[string]any)
-		if task["id"] == "t1" && task["status"] == core.TaskDone {
-			published = true
+		list, _ := data["tasks"].([]any)
+		for _, raw := range list {
+			task, _ := raw.(map[string]any)
+			if task["id"] == "t1" && task["status"] == core.TaskDone {
+				published = true
+			}
 		}
 	}
 	if !published {
 		t.Fatal("no task.updated event carried the settled step")
+	}
+}
+
+// The order of the two events is the contract: a client reads "idle" as the moment
+// the turn stopped, so the steps it closes have to be closed before that event
+// reaches the wire. With the settlement behind the idle event, every normal turn
+// ended in a window where the todo list still showed work in flight after the
+// session had said it had stopped.
+//
+// session.idle is ephemeral, so this watches the live bus rather than the event log:
+// the log holds the settlement but never the idle that follows it.
+func TestStepsAreSettledBeforeTheIdleEvent(t *testing.T) {
+	e := newEnv(t)
+	e.mgr.SetRunner(fixedRunner{})
+	a := e.create(t, core.ModeDefault)
+	// Subscribe first and read it from its own goroutine: the bus never blocks a
+	// publisher, so an event nobody is receiving at the moment it is published is
+	// dropped. Draining after the turn is over would miss everything.
+	//
+	// The turn's last two events go through the actor's mailbox, so WaitIdle can
+	// return before session.idle has been published. The reader is joined by a
+	// short grace period after the idle is on the bus, not by a fixed sleep.
+	sub, _, _ := a.Subscribe(0)
+	defer a.Unsubscribe(sub)
+	var mu sync.Mutex
+	var live []core.Event
+	idleSeen := make(chan struct{})
+	var once sync.Once
+	drained := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case ev := <-sub.C:
+				mu.Lock()
+				live = append(live, ev)
+				mu.Unlock()
+				if ev.Type == core.EvSessionIdle {
+					once.Do(func() { close(idleSeen) })
+				}
+			case <-drained:
+				return
+			}
+		}
+	}()
+	seedTask(t, e, a.ID(), "t1", core.TaskDoing)
+	seedTask(t, e, a.ID(), "t2", core.TaskDoing)
+
+	promptAndWait(t, a)
+	select {
+	case <-idleSeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no session.idle reached the live stream")
+	}
+	// Let whatever was published in the same breath as the idle land too, then stop.
+	time.Sleep(20 * time.Millisecond)
+	close(drained)
+
+	mu.Lock()
+	defer mu.Unlock()
+	idleAt, settledAt := -1, -1
+	settled := 0
+	for i, ev := range live {
+		switch ev.Type {
+		case core.EvSessionIdle:
+			idleAt = i
+		case core.EvTaskUpdated:
+			data, _ := ev.Data.(map[string]any)
+			// One event for the whole settlement, and it carries both steps. The
+			// type switch is the point: this event reached the bus as a value, so the
+			// batch is still []core.Task rather than the decoded []any a reader of the
+			// event log gets. The client sees []any after JSON; this asserts on what
+			// the actor published.
+			list, _ := data["tasks"].([]core.Task)
+			for _, task := range list {
+				if task.Status == core.TaskDone {
+					settled++
+				}
+			}
+			if settledAt < 0 && len(list) > 0 {
+				settledAt = i
+			}
+		}
+	}
+	if settled != 2 {
+		t.Fatalf("settlement named %d steps done, want 2: %v", settled, live)
+	}
+	if idleAt < 0 {
+		t.Fatalf("no session.idle on the live stream: %v", live)
+	}
+	if settledAt < 0 || settledAt > idleAt {
+		t.Fatalf("settlement seq %d vs idle seq %d: the list must be closed before the session says it stopped", settledAt, idleAt)
 	}
 }
 

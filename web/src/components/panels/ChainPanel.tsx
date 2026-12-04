@@ -39,7 +39,7 @@ export function ChainPanel() {
 
   const tabs: { value: ChainTab; label: string }[] = [
     { value: "answer", label: t("chain.tabAnswer") },
-    { value: "process", label: t("reasoning.title") },
+    { value: "process", label: t("chain.tabReasoning") },
     { value: "system", label: t("chain.tabSystem") },
   ];
 
@@ -120,7 +120,7 @@ export function ChainPanel() {
     ) : tab === "system" ? (
       stray.length ? (
         <div className="flex h-full min-h-0 flex-col">
-          <SystemNotices msgs={stray} fill />
+          <SystemNotices msgs={stray} fill roomy />
         </div>
       ) : (
         <EmptyState icon={<Info size={18} className="text-line-strong" />} text={t("chain.noSystem")} />
@@ -142,6 +142,10 @@ export function ChainPanel() {
 
   // 系统消息那一格要贴着右侧列铺满整列高度：外层改成 flex 列、body 拿 flex-1，
   // 其它 tab 仍是原来的紧凑排布。bar 自己 shrink-0，不被内容挤压。
+  //
+  // 全屏那一支不要 flex：卡片在侧栏里靠 flex-1 撑满 440px 那条窄列是对的，到了整窗高度
+  // 就变成「一条卡片占满 800px、正文在里面自己滚」，长系统消息看着始终只看得到一小条。
+  // 全屏改成普通块流，由外层 overflow-y-auto 整段滚，内容多高就多高。
   if (!full) {
     return (
       <div className={cn("anim-fade", tab === "system" ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2")}>
@@ -160,8 +164,8 @@ export function ChainPanel() {
   return (
     <FullscreenOverlay>
       {bar}
-      <div className={cn("min-h-0 flex-1", tab === "system" ? "flex" : "overflow-y-auto")}>
-        <div className={cn(tab === "system" ? "flex min-h-0 w-full flex-1" : "pb-6")}>{body}</div>
+      <div className={cn("min-h-0 flex-1 overflow-y-auto")}>
+        <div className={cn(tab === "system" ? "pb-2" : "pb-6")}>{body}</div>
       </div>
     </FullscreenOverlay>
   );

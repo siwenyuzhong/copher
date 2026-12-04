@@ -288,6 +288,36 @@ export interface TaskItem {
   blockedBy?: string[]; // ids this step waits on
 }
 
+// 哨兵 Bot 的一条处理记录，对齐 internal/core/types.go 的 SentryEvent。
+// append-only：它说的是「我不在的时候它做了什么」，所以没有可改的字段。
+export interface SentryEvent {
+  id: string;
+  projectID: string;
+  sessionID: string;
+  sessionTitle?: string;
+  kind: "nudged" | "resolved" | "failed" | string;
+  open?: TaskItem[];
+  text?: string;
+  round: number;
+  createdAt: string;
+}
+
+// GET /api/sentry 的回答：开关、边界、上一次巡逻与本会话相关的记录一次给全。
+export interface SentryState {
+  events: SentryEvent[];
+  enabled: boolean;
+  available?: boolean;
+  tick?: string;
+  cooldown?: string;
+  maxNudges?: number;
+  last?: {
+    at: string;
+    scanned: number;
+    nudged?: { sessionID: string; title: string; reason: string; open: number }[];
+    skipped?: { sessionID: string; title: string; reason: string; open: number }[];
+  };
+}
+
 export interface InboxPrompt {
   id?: string;
   text: string;

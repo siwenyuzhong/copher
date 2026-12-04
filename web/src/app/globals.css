@@ -45,14 +45,30 @@
 html[data-wallpaper-a] [data-wallpaper-zone="a"].wallpapered,
 html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered,
 html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered {
+  position: relative;
+  /* ::after 那层壁纸要靠它留在本区里：没隔离开的话负层级会掉到祖先背后，
+     元素自己的不透明底色（B 区 bg-surface、顶栏 bg-surface）就把壁纸盖掉 */
+  isolation: isolate;
+}
+/* 壁纸图与色纱不画在元素自己的背景上：A 区容器带 backdrop-filter（毛玻璃），
+   WebKit（桌面壳的渲染引擎）在 backdrop-filter 与 background-image 同处一个
+   元素时会把背景图整个丢掉不画 —— A 区唯一同时带 backdrop-filter 与壁纸，
+   于是配了壁纸后整列都是空的。壁纸挪到 ::after 这一层：backdrop-filter 只滤
+   它背后那一层（页面根纯色），壁纸图由伪元素自己画，两者不再互相挤掉。 */
+html[data-wallpaper-a] [data-wallpaper-zone="a"].wallpapered::after,
+html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered::after,
+html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   background-image:
     linear-gradient(rgb(var(--wallpaper-veil-rgb) / var(--wallpaper-veil)), rgb(var(--wallpaper-veil-rgb) / var(--wallpaper-veil))),
     var(--wallpaper);
   background-size: auto, cover;
   background-position: center, var(--wallpaper-position);
   background-repeat: repeat, no-repeat;
-  /* 覆盖 tailwind 的 bg-canvas / bg-surface 实色，让壁纸透出来 */
-  background-color: transparent;
+  z-index: -1;
+  pointer-events: none;
 }
 html[data-wallpaper-a] [data-wallpaper-zone="a"].wallpapered { --wallpaper: var(--wallpaper-a); --wallpaper-veil: var(--wallpaper-a-veil); --wallpaper-position: var(--wallpaper-a-position); }
 html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered { --wallpaper: var(--wallpaper-b); --wallpaper-veil: var(--wallpaper-b-veil); --wallpaper-position: var(--wallpaper-b-position); }
@@ -80,7 +96,7 @@ html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered { --wallpaper: var(
 /* B 区铺了壁纸时把色纱换成白色：B 区本来就是白底，深色纱会把它压回深灰；
    白纱让壁纸只是白底上的一层浅灰，清晰度拉到 100 时纱全透明、原图照旧透出来。
    必须在上面那条通用规则之后，否则 --wallpaper-veil-rgb 的深色值会赢。 */
-html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered {
+html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered::after {
   background-image:
     linear-gradient(rgb(255 255 255 / var(--wallpaper-b-veil)), rgb(255 255 255 / var(--wallpaper-b-veil))),
     var(--wallpaper);
@@ -96,12 +112,91 @@ html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered {
   background-color: var(--c-zone-b);
 }
 
+/* 配了 A 区壁纸时，侧栏里那层 bg-surface/40 的雾面让开：壁纸只经色纱调清晰度，
+   不再被匀掉 40% 变成一块洗白的图。没配壁纸时照旧是那层玻璃。 */
+html[data-wallpaper-a] [data-wallpaper-zone="a"].wallpapered > aside {
+  background-color: transparent;
+}
+
+/* 配了 B 区壁纸时，底部输入条（含模型/权限那排）不再自带底色：它就在 B 列同一张
+   壁纸上，自带实色或自带一份壁纸都会在这一条重新起一段。让对话列那张壁纸透下来，
+   顶边仍留 border-t 做分隔。 */
+html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered.composer-strip {
+  background-color: transparent;
+  background-image: none;
+}
+
+/* 输入框内容列：新建任务的空草稿里，输入框浮到对话区中央，宽度收到 B、C 两列
+   合计的一半；一旦开始输入（或带上附件/引用），它就回到底部、恢复满宽。
+   宽度取自 page.tsx 实测写进根节点的 --chat-col-w / --panel-col-w（面板关时后者为 0，
+   所以只有 B 列时就是 B 的一半）。
+   min(100%, …) 是兜底：面板 440px 定宽把 B 列挤到比这个半宽还窄时，别让输入框溢出去。
+   --chat-col-w 的兜底取 200% 而不是 100%：静态导出的首帧里这个变量还没写进来，
+   除以 2 后正好是满宽，等 ResizeObserver 报出实测值再收窄，不会先窄一下再弹开。
+   窄屏不加限制——手机上一屏本来就窄，再对半砍就没法打字了。 */
+.composer-column {
+  width: 100%;
+  margin-inline: auto;
+}
+
+/* 浮动态的两个位置参数，改间距/上下位置只改这两处（ChatPanel 的欢迎块也读它们）：
+   top  = 输入卡顶边那条锚线（默认窗口中线往上一点）；
+   gap  = 标语底边到卡片顶边的间距。 */
+:root {
+  /* 卡片顶边到列底的兜底。浮动态的卡片走 --composer-float-top 那条锚线，
+     这个值只在非浮动态里被引用。 */
+  --composer-float-bottom: 6rem;
+  /* 标语行与卡片顶边之间留这么多。 */
+  --composer-float-gap: 1.5rem;
+}
+
+/* 浮动态：空草稿的新建任务。输入条本身脱离文档流，绝对定位在对话列里，卡片顶边
+   钉在 --composer-float-top 这条线上（窗口中线往上 5.5rem）。所以输入框就在标语下方
+   一百来像素处，而不是沉在窗口底部、离标语隔着一大片空白。
+   欢迎块（ChatPanel 的空会话引导）底边取同一条锚线再往上 --composer-float-gap，
+   卡片长高时它跟着往上让，两者之间那点间距不变。 */
+.composer-strip--float {
+  position: absolute;
+  left: 0;
+  right: 0;
+  /* 卡片顶边那块牌子的位置：窗口中线往上 5.5rem。空草稿时欢迎块就在这条线上
+     往上排，所以输入框正好落在标语下方。 */
+  top: var(--composer-float-top, calc(50% - 5.5rem));
+  bottom: auto;
+  z-index: 10;
+  transform: none;
+  border-top-color: transparent;
+  background-color: transparent;
+}
+
+/* 浮动态的输入卡给一层不透明的底与投影：下面就是对话区，透出字来会读不清。 */
+.composer-strip--float [data-composer-card] {
+  background-color: var(--c-surface);
+  box-shadow: var(--shadow-raise);
+}
+
+@media (min-width: 768px) {
+  .composer-column--float {
+    width: min(100%, calc((var(--chat-col-w, 200%) + var(--panel-col-w, 0px)) / 2));
+  }
+}
+
 /* A 区（左侧任务栏）走 DeepSeek 首页那条侧栏的路子：半透明浅底 + 毛玻璃。
    取色来自 deepseek.com 的实现：rgba(250 250 250, .62) 的雾白面板 + backdrop blur 20px。
    顶上那道 #9cc1e7 的冷蓝光晕不要 —— 它压在面板上，A 区上半段就比下半段深一截。
    面板本来就是均匀的，整列自上而下同一个颜色。
    配色按主题分两套：浅色主题是雾白，深色 / Monokai 是同亮度的蓝灰，
    米色与粉纸保留各自的纸感，只调透明度。 */
+/* A 区当前实际呈现的那一层色：--c-canvas 再压 40% 的 --c-surface（aside 的
+   bg-surface/40）。顶栏 A 槽那段和 .zone-a-glass::before 那条上伸带子都读它 ——
+   先前两处各自写了 60/40 的 color-mix（≈ #fafaFC），比 A 区实际呈现的浅一档，
+   顶栏底下那 1px 的 bg-surface（#fff）于是在侧栏顶沿露出一道白线。
+   这里的 :root 不带主题选择器，所以读到的是根上的主题令牌；主题块的值同样落在
+   :root 上，按书写顺序后者赢。 */
+:root {
+  --c-zone-a-glass: color-mix(in srgb, var(--c-canvas) 60%, var(--c-surface));
+}
+
 .zone-a-glass {
   position: relative;
   isolation: isolate;
@@ -135,7 +230,7 @@ html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered {
   /* 这条上伸进交通灯的那道带子要和下面的侧栏内容同色。侧栏本体是 .zone-a-glass
      的 --c-canvas 再叠 aside 的 bg-surface/40；这里没有 aside 那层，就直接用
      color-mix 把同样的 40% surface 混进来，交通灯带与侧栏之间不再有一道灰白分界。 */
-  background-color: color-mix(in srgb, var(--c-canvas) 60%, var(--c-surface));
+  background-color: var(--c-zone-a-glass);
   -webkit-backdrop-filter: blur(20px) saturate(1.5);
   backdrop-filter: blur(20px) saturate(1.5);
   border-right: 1px solid rgb(15 23 42 / 0.06);
@@ -154,9 +249,22 @@ html[data-wallpaper-c] [data-wallpaper-zone="c"].wallpapered {
 /* dock/顶栏这条只取 A 区壁纸最顶部的一段做背景延伸，不按用户设置的展示位置截。
    顶栏是「极宽极矮」的容器，cover 时缩放由宽度决定、x 定位本就无效果，
    所以把 y 锁到 top 即可：显示壁纸顶边的背景，而不是居中的人像。 */
-html[data-wallpaper-a] header[data-wallpaper-zone="a"].wallpapered {
+html[data-wallpaper-a] header[data-wallpaper-zone="a"].wallpapered::after {
   background-position: center, center top;
 }
+
+/* 浏览器版的顶栏也放了一颗「Copher Aide」，任务栏展开时它和侧栏顶部那块品牌
+   上下重复（桌面壳里顶栏这颗本来就被 B 区标题替掉，不存在这个问题）。
+   任务栏展开、且窗口不窄于 md 时收起顶栏这颗；侧栏收起后它再顶上 ——
+   手机布局侧栏是抽屉、本来就看得到品牌，顶栏这颗照旧显示。 */
+@media (min-width: 768px) {
+  html:not([data-sidebar-closed]) .topbar-brand {
+    display: none;
+  }
+}
+
+/* 桌面壳的顶栏是一条拖拽区（header 上的 data-tauri-drag-region），A 段只是给这条
+   上色，不另设命中区：否则按在 A 段那截就拖不动窗口了。 */
 
 /* macOS 用 Overlay 标题栏后 webview 铺到窗口顶部，交通灯按钮浮在前 ~78px 上。
    不能用 env(safe-area-inset-left)：普通 Mac 屏这个值是 0，fallback 不会生效，
@@ -243,13 +351,18 @@ html[data-sidebar-closed] .topbar-safe .topbar-chat-slot::before {
    左缘那条 border 正好落在 B|C 列的分界竖线上。面板关（--panel-col-w=0）时宽度
    归零，这条自然消失。 */
 html[data-desktop-native] .topbar-safe .topbar-panel-slot {
+  /* 不是 left:0 + right:0：靠 left:auto 按自身内容（面板列宽）贴右缘。写成全宽
+     会把 B|C 分界左边那一整段也盖进来，C 壁纸底片铺在它身上，B 区标题就被埋在
+     C 区壁纸下面了。 */
   position: absolute;
   top: 0;
   bottom: 0;
+  left: auto;
   right: 0;
   box-sizing: border-box;
   width: var(--panel-col-w, 0px);
   padding-left: 14px;
+  overflow: hidden;
   background-color: var(--c-zone-b) !important;
 }
 
@@ -258,6 +371,58 @@ html[data-desktop-native] .topbar-safe .topbar-panel-slot {
 html[data-desktop-native][data-panel-open] .topbar-safe .topbar-panel-slot {
   border-left: 1px solid var(--c-line);
 }
+
+/* 顶栏横跨 A/B/C 三列却只有一张背景，B、C 两列各铺一张「底片」画自己的壁纸：
+   B 底片从侧栏右缘铺到面板左缘，C 底片就是面板那一列，宽度全部来自 page.tsx
+   实测写进根节点的 CSS 变量（--sidebar-w / --panel-col-w）。
+   层级要压过顶栏那颗 ::after（A 区壁纸伪元素，z-index:-1）但仍低于槽位标题与按钮：
+   定位 + z-index:0 落在负层级之后、标题这些 z-auto 兄弟之前（树序在前）。
+   pointer-events:none 不挡拖拽。没配壁纸时底片没有背景，什么都不画。 */
+.topbar-b-wallpaper,
+.topbar-c-wallpaper {
+  /* 必须 !important：上面 html[data-wallpaper-*] [data-wallpaper-zone="*"].wallpapered
+     那条通用壁纸规则（特异度 0,3,1）同样命中这两颗底片，它写的 position: relative
+     会盖掉这里的 absolute。底片一退回 flex 项就被压成 0×0（实测 computed width/height
+     皆 0），配了 B/C 壁纸时顶栏那一段根本不画图，只露出 header 自己的 --c-zone-b 底色。 */
+  position: absolute !important;
+  top: 0;
+  /* bottom: 0 停的是 header 的 padding-box 底边（内容盒底），header 是 border-box
+     44px、最底 1px 是 border-b 区，那 1px 补不到：配了 B/C 壁纸时底片画到 y=42 就
+     结束，y=43 露出的仍是 header 自己的 bg-surface（浅色主题纯白），顶栏与内容之间
+     于是横着一道白线 —— 与 A 区顶部那条白线同一个成因，只是这里换成了底片。
+     往下探 1px（= border-b 的宽度）把边框区一起盖住，正好铺到 header 的 border-box 底。 */
+  bottom: -1px;
+  z-index: 0;
+  pointer-events: none;
+}
+.topbar-b-wallpaper {
+  left: var(--sidebar-w, 260px);
+  right: var(--panel-col-w, 0px);
+}
+.topbar-c-wallpaper {
+  right: 0;
+  width: var(--panel-col-w, 0px);
+}
+/* 窄屏（手机布局）没有 A 区，B 底片从头铺起。 */
+@media (max-width: 767px) {
+  .topbar-b-wallpaper {
+    left: 0;
+  }
+}
+/* 顶栏是极宽极矮的容器，cover 的缩放由宽度决定，y 锁到顶边露的才是壁纸最上面
+   一截（A 区那条同理，见 header[data-wallpaper-zone="a"] 的规则）。
+   要落在 ::after 上：壁纸图与色纱由那颗伪元素画（见本文件上半部的通用壁纸规则），
+   写在底片元素自己身上的 background-position 没有任何背景可作用，等于没写。 */
+html[data-wallpaper-b] header .topbar-b-wallpaper.wallpapered::after,
+html[data-wallpaper-c] header .topbar-c-wallpaper.wallpapered::after {
+  background-position: center, center top;
+}
+/* C 区槽位在桌面壳里把底色写死成 --c-zone-b，会盖住 C 壁纸底片；配了 C 区壁纸
+   以后槽位底色让出去，面板那一列由底片画。
+   这里曾经是空注释后面跟一条重复的 transparent 规则：壁纸一开，槽位透出 C 底片，
+   而它是绝对定位、stretch 在整条顶栏高度上的——C 底片于是压住同一段横线上 B 区
+   标题与「运行中」。现在不留单独一条透明规则：那一段只有面板列宽（见上一条），
+   C 壁纸照旧由 .topbar-c-wallpaper 那张底片画在它上面。 */
 
 /* 桌面原生壳里顶栏左侧整块交还给交通灯：图标与产品名不再显示，收起任务栏的按钮
    也搬到了中间对话区的会话标题前（ChatPanel 的 SidebarToggle）。只隐藏元素，
@@ -346,14 +511,26 @@ html:not([data-wallpaper-b])[data-desktop-native] .topbar-safe {
    宽度用 --sidebar-w 而非 --topbar-safe-left：后者只是交通灯的留白（78px），
    铺到那里就停，右边 260-78 那段仍是 B 区的白，看起来正是「一半灰一半白」。
    宽度取 --c-zone-a-w：它随侧栏的实际宽度（收起、拖宽）走。写死 260px 时
-   侧栏一变宽窄，灰带就先在某一处断开，又变成一段灰一段白。 */
+   侧栏一变宽窄，灰带就先在某一处断开，又变成一段灰一段白。这个变量由
+   page.tsx 的布局 effect 按 sidebarWidth 写进 root（--sidebar-w 是线/槽位的
+   定位依据，两者分开，别只写一个）。 */
+/* A 区上沿那道横贯全宽的白线就出在这个高度上：顶栏是 44px（2.75rem），
+   border-b 让盒子最底下留着 1px 边框区。透明边框不算数 —— 底下露出来的是顶栏
+   自己工具类上的 bg-surface（浅色主题 #fff），而上面那两条渐变只画在 padding-box
+   里，那 1px 不在其中，于是压在 #fafaFC 上就是一道白条。内阴影也补不到它：
+   inset 阴影同样止于 padding-box，量下来它只画到内容盒底边（y=42），边框那行
+   仍是白的。所以让渐变自己铺进边框区（origin + clip 都换成 border-box），
+   底部的 1px 与上面同为 --c-zone-a-glass。 */
 html:not([data-wallpaper-a])[data-desktop-native] .topbar-zone-a {
-  background-image: linear-gradient(
-    color-mix(in srgb, var(--c-canvas) 60%, var(--c-surface)),
-    color-mix(in srgb, var(--c-canvas) 60%, var(--c-surface))
-  ) !important;
+  background-image: linear-gradient(var(--c-zone-a-glass), var(--c-zone-a-glass)) !important;
+  background-origin: border-box !important;
+  background-clip: border-box !important;
   background-repeat: no-repeat !important;
-  background-size: var(--c-zone-a-w, 260px) 100% !important;
+  /* B 槽位（会话标题）的盒左缘 = A 区右缘（见上面同一条样式，它按 --sidebar-w
+     算内距）：两块在同一条竖线上开头，B 槽位往后长多少都盖不到 A 段，不用把
+     A 段往它那边扩。槽位还没挂上时退回铺到侧栏宽度。 */
+  --c-zone-a-end: var(--topbar-chat-x, var(--c-zone-a-w, 260px));
+  background-size: var(--c-zone-a-end) 100% !important;
   border-bottom-color: transparent !important;
 }
 

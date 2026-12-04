@@ -82,6 +82,8 @@ function MainApp() {
   const lang = useStore((s) => s.lang);
   const theme = useStore((s) => s.theme);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
+  const sidebarWidth = useStore((s) => s.sidebarWidth);
+  const setSidebarWidth = useStore((s) => s.setSidebarWidth);
   const splash = useStore((s) => s.splash);
   const mobileTab = useStore((s) => s.mobileTab);
   const currentID = useStore((s) => s.currentID);
@@ -203,8 +205,14 @@ function MainApp() {
     // 这几个值变化时重新 bind 到当前那颗节点。
     const root = document.documentElement;
     // 侧栏当前占宽：顶栏 B 槽位的内距/宽度公式据此把任务标题推到侧栏右缘；
-    // 收起侧栏时置 0，标题随对话内容一起贴到最左。
-    root.style.setProperty("--sidebar-w", sidebarOpen ? "260px" : "0px");
+    // 收起侧栏时置 0，标题随对话内容一起贴到最左。拖宽拖窄后这个值跟着变，
+    // 顶栏那条 A|B 竖线与 A 区槽位都不再停在 260px。
+    root.style.setProperty("--sidebar-w", sidebarOpen ? `${sidebarWidth}px` : "0px");
+    // 顶栏 A 段那块灰带的宽度（globals.css 里 .topbar-zone-a 的 background-size）。
+    // 它和 --sidebar-w 分开写：那里是线/槽位的定位依据，这里是铺色的宽度，
+    // 曾经没人写这个变量、只剩 260px 兜底，侧栏拖宽后灰带就停在 260，右边露出一截
+    // B 区色，顶部与下方侧栏接不上。
+    root.style.setProperty("--c-zone-a-w", sidebarOpen ? `${sidebarWidth}px` : "0px");
     if (sidebarOpen) root.removeAttribute("data-sidebar-closed");
     else root.setAttribute("data-sidebar-closed", "");
     const bind = (el: HTMLElement | null, name: string) => {
@@ -233,11 +241,40 @@ function MainApp() {
     };
     const a = bind(chatColRef.current, "--chat-col-w");
     const b = bind(panelColRef.current, "--panel-col-w");
+    // 顶栏 A 段（灰带）往右铺到哪儿：量 B 槽位（会话标题）那颗盒子在顶栏里的左缘。
+    // 槽位是按 --sidebar-w 算出来的内距推过去的，两边各带内边距与间隙，用
+    // sidebarWidth 直接顶上会差出几十像素，拖宽后正好在标题那一截露出 B 区色。
+    // 槽位的宽度随窗口/面板变化，所以除了首帧还要跟着它自己的 ResizeObserver 重算。
+    const writeZoneA = () => {
+      const slot = useStore.getState().topbarSlots.chat;
+      let w = sidebarWidth;
+      if (slot) {
+        const left = slot.getBoundingClientRect().left;
+        if (left > 0) w = left;
+      }
+      root.style.setProperty("--topbar-chat-x", `${Math.round(w)}px`);
+    };
+    writeZoneA();
+    // 槽位由 topbarSlots 在首帧之后才挂上，这里再量一次兜住那一帧。
+    const raf = requestAnimationFrame(writeZoneA);
     return () => {
       a();
       b();
+      cancelAnimationFrame(raf);
     };
-  }, [ready, sidebarOpen, currentID, drafting]);
+  }, [ready, sidebarOpen, sidebarWidth, currentID, drafting]);
+
+  // 拖 A 列右边缘调整宽度，与 PanelHost 拖 C 列左边缘同一套做法：pointer capture
+  // 让指针移出这条窄缝后仍继续跟踪，松手（含拖到窗口外）都能结束。
+  const sidebarDrag = useRef<{ startX: number; startW: number } | null>(null);
+  const [sidebarDragging, setSidebarDragging] = useState(false);
+  const endSidebarResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!sidebarDrag.current) return;
+    sidebarDrag.current = null;
+    setSidebarDragging(false);
+    const el = e.currentTarget as HTMLElement;
+    if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+  };
 
   // 手机端是否在看某条会话的对话（或新建任务的草稿输入框）：只有 tasks 页且有会话
   // 打开、或在草稿态时，ChatPanel 才在移动布局里露出来；其余情况（待办首页、
@@ -266,20 +303,52 @@ function MainApp() {
             className={cn(
               // A 区面板本身半透明（DeepSeek 首页那条侧栏的做法），底色由 .zone-a-glass 给；
               // 玻璃层必须挂在这个容器上，Backdrop 才能滤到它背后的页面根
-              "zone-a-glass hidden h-full w-[260px] shrink-0 md:relative md:block md:overflow-hidden md:transition-[width]",
+              "zone-a-glass hidden h-full shrink-0 md:relative md:block md:overflow-hidden md:transition-[width]",
               sidebarOpen && "md:block",
               !sidebarOpen && "md:invisible md:w-0 md:border-r-0",
             )}
+            // 宽度走内联 style 而不是 w-[260px]：这是拖拽时要逐帧改的那个值。
+            // 收起时这里直接给 0 —— mdl:w-0 那条 utility 不带 !important，压不住内联。
+            style={{ width: sidebarOpen ? sidebarWidth : 0 }}
           >
             <Sidebar />
+            {/* 右边缘的拖动把手，照搬 PanelHost 那条的做法：一条按在 border 上的窄缝，
+                不占内容宽度。整块容器在桌面端是 overflow-hidden，所以窄缝压在内侧。 */}
+            {sidebarOpen ? (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="调整侧栏宽度"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                  sidebarDrag.current = { startX: e.clientX, startW: sidebarWidth };
+                  setSidebarDragging(true);
+                }}
+                onPointerMove={(e) => {
+                  const d = sidebarDrag.current;
+                  if (!d) return;
+                  // 向右拖（clientX 变大）→ 侧栏变宽，与 C 区「向左拉宽」是同一个直觉：
+                  // 把手跟着指针走。
+                  setSidebarWidth(d.startW + (e.clientX - d.startX));
+                }}
+                onPointerUp={endSidebarResize}
+                onPointerCancel={endSidebarResize}
+                className={cn(
+                  "absolute right-0 top-0 z-20 hidden h-full w-2 cursor-col-resize touch-none md:block",
+                  sidebarDragging && "bg-accent-soft",
+                )}
+              />
+            ) : null}
           </div>
         ) : (
           <div
             data-wallpaper-zone="a"
             className={cn(
-              "zone-a-glass hidden h-full w-[260px] shrink-0 md:block md:overflow-hidden",
+              "zone-a-glass hidden h-full shrink-0 md:block md:overflow-hidden md:transition-[width]",
               !sidebarOpen && "md:w-0 md:border-r-0",
             )}
+            style={{ width: sidebarOpen ? sidebarWidth : 0 }}
           >
             <SidebarSkeleton />
           </div>

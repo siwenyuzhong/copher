@@ -32,7 +32,9 @@ export function UsageBar({ inline = false }: { inline?: boolean }) {
   const window = spec?.context || compaction.last?.window || 0;
   const used = u.contextTokens || 0;
   const pct = window > 0 ? Math.min(100, (used / window) * 100) : 0;
-  const tone = pct > 85 ? "border-err/40 text-err" : pct > 65 ? "border-warn/40 text-warn" : "border-line text-muted";
+  // 颜色与边框分开：inline 版（输入框行）不要那圈边线，只借它的颜色表达告警等级。
+  const toneColor = pct > 85 ? "text-err" : pct > 65 ? "text-warn" : "text-muted";
+  const toneBorder = pct > 85 ? "border-err/40" : pct > 65 ? "border-warn/40" : "border-line";
   const usageRows = [
     { key: "input", label: t("usage.input"), value: fmtTokens(u.input) },
     { key: "output", label: t("usage.output"), value: fmtTokens(u.output) },
@@ -114,14 +116,18 @@ export function UsageBar({ inline = false }: { inline?: boolean }) {
       {inline ? usageButton : usageSummary}
 
       {window > 0 ? (
-        <span className={cn("flex items-center rounded-md border font-mono", inline ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5 py-0.5", tone)} title={t("usage.window", { used: fmtTokens(used), max: fmtTokens(window) })}>
+        <span className={cn("flex items-center font-mono", inline ? "gap-1 px-0.5 py-0" : cn("gap-1.5 rounded-md border px-1.5 py-0.5", toneBorder), toneColor)} title={t("usage.window", { used: fmtTokens(used), max: fmtTokens(window) })}>
           <Gauge size={inline ? 10 : 11} />
-          <span className={cn("relative h-1 overflow-hidden rounded-full bg-sunken", inline ? "hidden w-6 lg:block lg:w-8" : "w-16")}>
-            <span
-              className="absolute inset-y-0 left-0 rounded-full bg-current transition-[width] duration-300"
-              style={{ width: `${pct}%` }}
-            />
-          </span>
+          {/* 输入框行里紧挨成本按钮，点开成本按钮已能看到完整上下文用量与进度条，
+              这一行只留图标与百分比，省下的宽度给模型/模式下拉框。 */}
+          {inline ? null : (
+            <span className="relative h-1 w-16 overflow-hidden rounded-full bg-sunken">
+              <span
+                className="absolute inset-y-0 left-0 rounded-full bg-current transition-[width] duration-300"
+                style={{ width: `${pct}%` }}
+              />
+            </span>
+          )}
           <span>{Math.round(pct)}%</span>
         </span>
       ) : null}

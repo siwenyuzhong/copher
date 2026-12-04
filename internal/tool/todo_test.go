@@ -147,6 +147,38 @@ func TestTodoAuthorizationAndBatching(t *testing.T) {
 	}
 }
 
+// One event has to mean the same thing whichever publisher sent it: the todo tool
+// sends a single step, the turn-end settlement sends the batch it closed. A client
+// decodes both through the same upsert, so each event names its step in the list
+// form as well — otherwise the two shapes would have to be special-cased on the
+// client, and the one that forgets it drops the update.
+func TestTodoEventCarriesTheListForm(t *testing.T) {
+	store := newFakeTasks()
+	var payloads []map[string]any
+	env := &Env{
+		SessionID: "ses_1",
+		Tasks:     store,
+		Save: func(_ string, data any) {
+			m, _ := data.(map[string]any)
+			payloads = append(payloads, m)
+		},
+	}
+	if _, err := todoCall(t, env, map[string]any{"action": "create", "subject": "Write the parser"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if len(payloads) != 1 {
+		t.Fatalf("payloads = %d, want 1", len(payloads))
+	}
+	list, ok := payloads[0]["tasks"].([]core.Task)
+	if !ok || len(list) != 1 || list[0].ID != store.saved[0].ID {
+		t.Fatalf("tasks = %#v, want the created step in the list form", payloads[0]["tasks"])
+	}
+	single, _ := payloads[0]["task"].(core.Task)
+	if single.ID != list[0].ID {
+		t.Fatalf("the two forms name different steps: %q vs %q", single.ID, list[0].ID)
+	}
+}
+
 func TestTodoBlockersRoundTripAndRender(t *testing.T) {
 	store := newFakeTasks()
 	env := &Env{SessionID: "ses_1", Tasks: store}

@@ -217,19 +217,25 @@ pub fn start_watchdog(app: &AppHandle) {
         let mut seen = WatchdogSeen::default();
         let mut notices = VecDeque::new();
         loop {
-            if !settings::load(&app).wake {
-                seen = WatchdogSeen::default();
-                notices.clear();
-                std::thread::sleep(Duration::from_secs(2));
-                continue;
-            }
+            // wake 开关只管 wake 任务；mode 为 notice 的是别处的后台工作（后台技能）
+            // 交上来的结果，无论开关如何都要弹给人看——那往往是人多半已经离开
+            // 对话页时唯一能看到结果的地方。
+            let watching_wake = settings::load(&app).wake;
             if let Ok(report) = fetch_watchdog_report(&app) {
+                let visible = |task: &WatchdogTask| watching_wake || task.mode != "wake";
                 let mut terminal: Vec<(WatchdogTask, bool)> = report
                     .completed
                     .into_iter()
+                    .filter(|t| visible(t))
                     .map(|task| (task, false))
                     .collect();
-                terminal.extend(report.failed.into_iter().map(|task| (task, true)));
+                terminal.extend(
+                    report
+                        .failed
+                        .into_iter()
+                        .filter(|t| visible(t))
+                        .map(|task| (task, true)),
+                );
                 let fresh = seen.fresh(&terminal);
                 if !fresh.is_empty() {
                     let _ = tauri::Emitter::emit(&app, "ambient://tasks", "refresh");
@@ -419,6 +425,8 @@ static WAKE_DISMISSING: AtomicBool = AtomicBool::new(false);
 #[serde(rename_all = "camelCase")]
 struct WatchdogTask {
     id: String,
+    #[serde(default)]
+    mode: String,
     #[serde(default)]
     input: String,
     #[serde(default)]

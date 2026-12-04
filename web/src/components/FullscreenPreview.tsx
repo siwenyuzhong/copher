@@ -13,9 +13,15 @@ import { setWindowFullscreen } from "@/lib/desktop";
 //
 // 全屏要占满整个应用窗口，所以进壳要一次窗口级全屏；浏览器里没有壳，退回 DOM 全屏，
 // 两边都失败时遮罩本身仍然铺满视口（lib/desktop.ts: setWindowFullscreen）。
-export function useFullscreenPreview(resetKey?: string | null, opts?: { exitOnEsc?: boolean }) {
+export function useFullscreenPreview(
+  resetKey?: string | null,
+  opts?: { exitOnEsc?: boolean; windowFullscreen?: boolean },
+) {
   const [full, setFull] = useState(false);
   const exitOnEsc = opts?.exitOnEsc ?? true;
+  // 终端这类「只把面板摊满 webview」的场景不走系统级全屏：调用窗口全屏会把整个
+  // 应用窗口推进 macOS 全屏空间，用户要的只是终端区域变大。默认 true 保持预览/流水线语义。
+  const windowFullscreen = opts?.windowFullscreen ?? true;
 
   // 换文件不带着上一份的全屏跑：预览另一页时先回到侧栏尺寸
   useEffect(() => setFull(false), [resetKey]);
@@ -29,12 +35,12 @@ export function useFullscreenPreview(resetKey?: string | null, opts?: { exitOnEs
       mounted.current = true;
       return;
     }
-    void setWindowFullscreen(full);
-  }, [full]);
+    if (windowFullscreen) void setWindowFullscreen(full);
+  }, [full, windowFullscreen]);
   // 关抽屉、切面板时这一列整个没了，没人替它还窗口：全屏状态得自己收回去
   useEffect(
     () => () => {
-      if (fullRef.current) void setWindowFullscreen(false);
+      if (fullRef.current && windowFullscreen) void setWindowFullscreen(false);
     },
     [],
   );

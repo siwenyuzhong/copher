@@ -214,6 +214,14 @@ func TestBackgroundSkillRunsOnItsOwnLine(t *testing.T) {
 		spawned <- agent + "\n" + prompt
 		return core.SpawnResult{SessionID: "sub_1", Text: "BACKGROUND-REPORT"}, nil
 	})
+	type pushedNotice struct {
+		title, input, result string
+		failed               bool
+	}
+	pushed := make(chan pushedNotice, 1)
+	e.SetNoticeSink(func(title, input, result string, failed bool) {
+		pushed <- pushedNotice{title: title, input: input, result: result, failed: failed}
+	})
 
 	e.appendSkillMentions(context.Background(), h, "check on the job @watcher")
 
@@ -252,6 +260,23 @@ func TestBackgroundSkillRunsOnItsOwnLine(t *testing.T) {
 	if !strings.Contains(body, "BACKGROUND-REPORT") {
 		t.Fatalf("the completion notice lost the report: %q", body)
 	}
+
+	// 会话内的 notice 只在那个对话页上看得见；后台跑完时人多半已经离开，
+	// 结果还得交给桌面通知队列，才会从右下角弹出来。
+	select {
+	case got := <-pushed:
+		if !strings.Contains(got.title, "watcher") {
+			t.Fatalf("the desktop notice does not name the skill: %q", got.title)
+		}
+		if !strings.Contains(got.result, "BACKGROUND-REPORT") {
+			t.Fatalf("the desktop notice lost the report: %q", got.result)
+		}
+		if got.failed {
+			t.Fatal("a clean run was filed as a failure")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the result never reached the desktop notice queue")
+	}
 }
 
 // The background run is a promise about the child's permissions, not just its
@@ -278,6 +303,55 @@ func TestBackgroundSkillWithWriteToolsFallsBack(t *testing.T) {
 	select {
 	case p := <-spawned:
 		t.Fatalf("a write-capable skill must not spawn: %q", p)
+	default:
+	}
+}
+
+// A prompt that is nothing but @mentions of a background skill must be answered
+// right away, without becoming a turn. This is the desktop counterpart of the
+// TUI's local interception: waiting in the inbox until the current turn ends
+// would make "watch current progress" useless.
+func TestInstantSkillHandlesPureMention(t *testing.T) {
+	e, h, _ := mentionEngine(t, "watcher",
+		"description: Use when a background mention runs.\nmetadata:\n  run: \"background\"\n  tools: \"read\"",
+		"# Watcher\n\nBACKGROUND-BODY\n")
+	spawned := make(chan string, 1)
+	e.SetSpawner(func(_ context.Context, _ core.Session, agent, prompt string, _ core.SpawnOptions) (core.SpawnResult, error) {
+		spawned <- agent + "\n" + prompt
+		return core.SpawnResult{SessionID: "sub_1", Text: "BACKGROUND-REPORT"}, nil
+	})
+
+	if !e.InstantSkill(context.Background(), h, "用 @watcher 看看后台任务完成得怎么样了") {
+		t.Fatal("a framed background-skill mention must be handled instantly")
+	}
+	select {
+	case got := <-spawned:
+		if agent, _, _ := strings.Cut(got, "\n"); agent != "general" {
+			t.Fatalf("child agent = %q, want general", agent)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the instant skill never spawned a child")
+	}
+}
+
+// A mention inside a real request still belongs to a turn: the rest of the text
+// must not be swallowed by the instant path.
+func TestInstantSkillSkipsMixedPrompt(t *testing.T) {
+	e, h, _ := mentionEngine(t, "watcher",
+		"description: Use when a background mention runs.\nmetadata:\n  run: \"background\"\n  tools: \"read\"",
+		"# Watcher\n\nBACKGROUND-BODY\n")
+	spawned := make(chan string, 1)
+	e.SetSpawner(func(_ context.Context, _ core.Session, _, prompt string, _ core.SpawnOptions) (core.SpawnResult, error) {
+		spawned <- prompt
+		return core.SpawnResult{SessionID: "sub_1", Text: "BACKGROUND-REPORT"}, nil
+	})
+
+	if e.InstantSkill(context.Background(), h, "请修改 @watcher 现在到哪了") {
+		t.Fatal("a mixed prompt must not be handled by the instant path")
+	}
+	select {
+	case p := <-spawned:
+		t.Fatalf("a mixed prompt must not spawn here: %q", p)
 	default:
 	}
 }

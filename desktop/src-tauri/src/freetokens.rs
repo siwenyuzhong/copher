@@ -9,6 +9,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "macos"))]
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -74,12 +75,16 @@ fn ensure_token(app: &AppHandle, state: &FreeTokens) -> Result<String, String> {
             b.iter().map(|x| format!("{x:02x}")).collect()
         });
     value["admin_token"] = serde_json::Value::String(token.clone());
-    std::fs::write(
-        &cfg,
-        serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("写入 freetokens token 失败: {e}"))?;
-    private(&cfg);
+    let rendered = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    // token 和内容都没变化时别重写：用户能直观看到 config.json 的 mtime 每次启动都变，
+    // 误以为网关被重启了。幂等跳过还能避免改动正在被网关读取的配置。
+    let unchanged = std::fs::read_to_string(&cfg)
+        .map(|old| old.trim() == rendered.trim())
+        .unwrap_or(false);
+    if !unchanged {
+        std::fs::write(&cfg, &rendered).map_err(|e| format!("写入 freetokens token 失败: {e}"))?;
+        private(&cfg);
+    }
     *state.token.lock().unwrap() = token.clone();
     Ok(token)
 }
@@ -331,12 +336,122 @@ fn ensure_config(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+// macOS: 交给 launchd 托管网关。fork/setsid 不可靠——中间进程 setsid 后 PPID 仍是
+// Copher，Copher 退出（尤其 Dock 强制退出）时它被 reparent 给 launchd 并进 host
+// teardown 名单，连带孙进程和网关一起被清掉。实测每次重启 Copher，pid 文件里的旧
+// PID 全部不存在，正是这个原因。launchd 直接 KeepAlive 的服务不受宿主退出影响。
+#[cfg(target_os = "macos")]
+const LAUNCHD_LABEL: &str = "dev.copher.freetokens";
+
+#[cfg(target_os = "macos")]
+fn launchd_uid() -> String {
+    std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| "501".to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn launchd_plist_path() -> Result<PathBuf, String> {
+    let home = std::env::var("HOME").map_err(|_| "读不到 HOME".to_string())?;
+    Ok(PathBuf::from(home)
+        .join("Library/LaunchAgents")
+        .join(format!("{LAUNCHD_LABEL}.plist")))
+}
+
+#[cfg(target_os = "macos")]
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_via_launchd(program: &Path, cfg: &Path, token: &str, log: &Path) -> Result<u32, String> {
+    let session = format!("gui/{}", launchd_uid());
+    let unit = format!("{session}/{LAUNCHD_LABEL}");
+    // plist 可能因 token/路径变化而更新；先卸载旧服务再重新 bootstrap。
+    // 注意：只有网关确实没在跑（spawn 前面的探活都失败）才会走到这里，所以
+    // 这次卸载不会打断一个健康网关。
+    let _ = std::process::Command::new("launchctl")
+        .args(["bootout", &unit])
+        .output();
+    let body = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>{label}</string>
+<key>ProgramArguments</key><array>
+<string>{program}</string><string>serve</string><string>-config</string><string>{cfg}</string>
+</array>
+<key>EnvironmentVariables</key><dict><key>FREETOKENS_ADMIN_TOKEN</key><string>{token}</string></dict>
+<key>StandardOutPath</key><string>{log}</string>
+<key>StandardErrorPath</key><string>{log}</string>
+<key>KeepAlive</key><true/>
+<key>RunAtLoad</key><true/>
+</dict></plist>
+"#,
+        label = LAUNCHD_LABEL,
+        program = xml_escape(&program.to_string_lossy()),
+        cfg = xml_escape(&cfg.to_string_lossy()),
+        token = xml_escape(token),
+        log = xml_escape(&log.to_string_lossy()),
+    );
+    let plist = launchd_plist_path()?;
+    std::fs::write(&plist, body).map_err(|e| format!("写 LaunchAgent plist 失败: {e}"))?;
+    let out = std::process::Command::new("launchctl")
+        .args(["bootstrap", &session, &plist.to_string_lossy().to_string()])
+        .output()
+        .map_err(|e| format!("launchctl bootstrap 失败: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "launchctl bootstrap 失败: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    // 从 launchctl print 读托管进程的 PID 写进 pid 文件（前端状态与旧判据用）。
+    for _ in 0..30 {
+        if let Ok(o) = std::process::Command::new("launchctl")
+            .args(["print", &unit])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&o.stdout);
+            if let Some(pid) = text.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix("pid = ")
+                    .and_then(|v| v.parse::<u32>().ok())
+            }) {
+                return Ok(pid);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err("launchd 已加载但读不到网关 PID".to_string())
+}
+
 pub fn spawn(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<FreeTokens>();
     let cfg = ensure_config(app)?;
     let token = ensure_token(app, &state)?;
     // 常驻后台：若上一次拉起的 gateway 还活着且认我们的 token，就直接复用，
     // 不重复 spawn，也就不会每次 Copher 启停都去请求 workbuddy 等上游。
+    //
+    // 复用判据不能只看 PID 文件：用户反馈每次重启 Copher 都会重启 freetokens，
+    // 日志里是「旧网关进程 XXXX 已不在」——PID 文件可能过期、被别的实例覆盖，
+    // 甚至进程还活着但 PID 对不上。这里改成先按「端口 + token」探活：只要网关
+    // 正在用我们的 admin token 应答 /admin/config，就认定服务正常，直接复用，
+    // 不碰它的进程、也不重写 PID 文件（它的时间保持固定）。只有端口上确实没有
+    // 健康网关时才回退到旧的 PID 判据，并按需 spawn。
+    let addr = listen_addr(app);
+    if admin_ok(&addr, &token, "/admin/config") {
+        // 网关健康且认我们的 token：不管 PID 文件写的是谁，都直接复用，
+        // 不重启服务、也不重写 PID 文件（用户说它的时间固定，就让它保持固定）。
+        return Ok(());
+    }
     if gateway_alive(app) {
         return Ok(());
     }
@@ -351,12 +466,22 @@ pub fn spawn(app: &AppHandle) -> Result<(), String> {
     // 重复请求上游）。setsid + stdout/stderr 重定向到日志文件后，gateway 与
     // Copher 的生命周期彻底解耦，日志文件继续喂给前端的 freetokens://log。
     let log = app_dir(app)?.join("freetokens.log");
-    let pid = spawn_detached(&sidecar_path()?, &cfg, &token, &log)?;
+    let sidecar = sidecar_path()?;
+    #[cfg(target_os = "macos")]
+    let pid = spawn_via_launchd(&sidecar, &cfg, &token, &log)?;
+    #[cfg(not(target_os = "macos"))]
+    let pid = spawn_detached(&sidecar, &cfg, &token, &log)?;
     // 写 PID 前先确认它真的活着：spawn 成功只表示 fork 成功，配置错、端口被占
     // 时进程会立刻退出，留下一个死 PID 会让下次启动的探活一直失败。
     std::thread::sleep(Duration::from_millis(150));
     if !process_alive(pid) {
         let _ = app.emit("freetokens://down", Option::<i32>::None);
+        // 旧 PID 文件此时指向的是一个死进程（它正是这次拉起的原因）。留着它，下一次
+        // 探活还会拿同一个旧 PID 报「进程 XXXX 已不在」，看起来像网关进程还残留着。
+        // 清掉，失败原因就只落在本次启动上。
+        if let Ok(p) = pid_path(app) {
+            let _ = std::fs::remove_file(p);
+        }
         return Err(format!("freetokens 启动后立刻退出，详见 {}", log.display()));
     }
     let _ = std::fs::write(pid_path(app)?, pid.to_string());
@@ -398,6 +523,8 @@ fn sidecar_path() -> Result<PathBuf, String> {
 
 /// Launch the gateway as a session leader with stdio detached from Copher, so it
 /// survives Copher's exit. Returns the child PID for the PID file / liveness probe.
+/// macOS 上改用 launchd 托管（见 spawn_via_launchd），只有其它平台走这里。
+#[cfg(not(target_os = "macos"))]
 fn spawn_detached(program: &Path, cfg: &Path, token: &str, log: &Path) -> Result<u32, String> {
     // 日志是追加写的，别让它无限长：超过 5MB 就挪成 .1（只留一份历史即可，
     // 这里是排查用的流水，不是审计数据）。
@@ -473,13 +600,18 @@ fn spawn_detached(program: &Path, cfg: &Path, token: &str, log: &Path) -> Result
         .collect();
         let arg0_c = std::ffi::CString::new(program.to_string_lossy().into_owned())
             .map_err(|e| format!("网关路径含非法字符: {e}"))?;
+        // argv 里的 CString 必须由这里一直持有到 fork 之后：孙进程 execve 时还要读它们。
+        // 早先的写法是在 map 闭包里现场 CString::new(...).map(|s| s.as_ptr())，指针拿到
+        // 的同时 CString 已经被释放，argv 指向的是一块随时可能被后续分配覆盖的堆内存。
+        // serve 能不能起来全看运气 —— 日志里那次「没给命令 → 打印 usage 立刻退出」就是
+        // 指针被回收后读成空串/乱码导致的，于是 pid 文件一直是旧值、页面一直显示网关未运行。
+        let args_c: Vec<std::ffi::CString> = args
+            .iter()
+            .map(|a| std::ffi::CString::new(a.as_str()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("网关参数含非法字符: {e}"))?;
         let argv: Vec<*const libc::c_char> = std::iter::once(arg0_c.as_ptr())
-            .chain(args.iter().map(|a| {
-                std::ffi::CString::new(a.as_str())
-                    .ok()
-                    .map(|s| s.as_ptr())
-                    .unwrap_or(std::ptr::null())
-            }))
+            .chain(args_c.iter().map(|c| c.as_ptr()))
             .chain(std::iter::once(std::ptr::null()))
             .collect();
         // env 也在 fork 前拼好：孙进程 fork 后只做 async-signal-safe 的 libc
@@ -663,6 +795,14 @@ pub fn shutdown(app: &AppHandle) {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
+    // launchd 托管时先卸载服务，否则 KeepAlive 会在网关退出后立刻把它拉回来。
+    #[cfg(target_os = "macos")]
+    {
+        let session = format!("gui/{}", launchd_uid());
+        let _ = std::process::Command::new("launchctl")
+            .args(["bootout", &format!("{session}/{LAUNCHD_LABEL}")])
+            .output();
+    }
     let _ = post_shutdown(&addr, &token);
     // 网关是脱离 Copher 的独立进程，只能靠 /admin/shutdown 让它自己退；这里轮询
     // 等它真的消失再把 PID 文件删掉。先删文件后确认的写法会在 gateway 没退干净时

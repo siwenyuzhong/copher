@@ -239,6 +239,80 @@ func browserSettings(cfg *config.Config) config.Browser {
 	return cfg.Browser
 }
 
+// ErrBrowserNotOpen means the AI has not started a browser for this session yet,
+// so there is nothing to show in the C-zone panel.
+var ErrBrowserNotOpen = errors.New("no browser open for this session")
+
+// browserSnapshot returns the session's existing browser instance without
+// starting one, or nil if the AI has not opened a browser yet. The panel uses
+// this so it never starts a browser the AI did not ask for.
+func browserSnapshot(sessionID string) *browserInstance {
+	browsers.mu.Lock()
+	defer browsers.mu.Unlock()
+	if sessionID == "" {
+		sessionID = "anonymous"
+	}
+	inst, ok := browsers.m[sessionID]
+	if !ok || !inst.alive() {
+		return nil
+	}
+	return inst
+}
+
+// capturePNG grabs the current page as raw PNG bytes, without the artifact
+// bookkeeping the tool result needs. The C-zone panel polls this to show a live
+// view of the page the AI is acting on.
+func (i *browserInstance) capturePNG(ctx context.Context) ([]byte, error) {
+	sess, err := i.page(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res, err := i.conn.call(ctx, "Page.captureScreenshot", map[string]any{
+		"format":                "png",
+		"captureBeyondViewport": false,
+	}, sess)
+	if err != nil {
+		return nil, err
+	}
+	b64 := jsonString(res, "data")
+	if b64 == "" {
+		return nil, errors.New("the browser returned no image data")
+	}
+	return base64.StdEncoding.DecodeString(b64)
+}
+
+// BrowserScreenshot captures the current page of the session's browser as PNG
+// bytes, or returns ErrBrowserNotOpen if the AI has not opened a browser for
+// this session yet. It reuses the same browserInstance the browser tool drives,
+// so a panel refresh and an AI action act on the same window — the panel sees
+// exactly what the AI is doing.
+func BrowserScreenshot(ctx context.Context, sessionID string) ([]byte, error) {
+	inst := browserSnapshot(sessionID)
+	if inst == nil {
+		return nil, ErrBrowserNotOpen
+	}
+	return inst.capturePNG(ctx)
+}
+
+// BrowserStatus reports whether a browser is open for the session and, if so,
+// the address and title of the page it is showing. The panel uses this to show
+// what page the AI is on before it takes a screenshot.
+func BrowserStatus(ctx context.Context, sessionID string) (open bool, url, title string, err error) {
+	inst := browserSnapshot(sessionID)
+	if inst == nil {
+		return false, "", "", nil
+	}
+	sess, perr := inst.page(ctx)
+	if perr != nil {
+		return true, "", "", nil
+	}
+	t, u, _, derr := inst.document(ctx, sess, 200)
+	if derr != nil {
+		return true, u, t, nil
+	}
+	return true, u, t, nil
+}
+
 // BrowserAvailable decides whether the tool is offered at all. Handing a model a tool
 // whose only answer is "no browser installed" wastes a call every time it is used;
 // webfetch and the shell have the same shape — registered when they can do something.

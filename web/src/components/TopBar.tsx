@@ -41,6 +41,13 @@ export function TopBar() {
     // 纯色再糊一遍，看不出差别，却让 WebKit 为每帧去取背景快照。长会话切换时那一下
     // 卡顿与随之而来的「先模糊后清晰」就是它带来的，桌面端不需要它。
     <header data-wallpaper-zone="a" data-tauri-drag-region className="wallpapered topbar-safe topbar-zone-a relative z-20 flex min-h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 pt-[env(safe-area-inset-top)]">
+      {/* B、C 两区壁纸的「底片」：顶栏是一整条、只挂在 A 区壁纸上，B/C 两列的壁纸
+          于是各铺一张按本列宽度裁剪的底片压在顶栏底色上（z-index:-1 在底色之上、
+          内容之下，见 globals.css .topbar-b-wallpaper/.topbar-c-wallpaper）。
+          没配壁纸时这两张底片没有背景，什么都不画，主题色照旧由顶栏自己铺。 */}
+      <div aria-hidden data-wallpaper-zone="b" className="wallpapered topbar-b-wallpaper" />
+      <div aria-hidden data-wallpaper-zone="c" className="wallpapered topbar-c-wallpaper" />
+
       {/* 会话栏收起只在桌面宽度有意义：窄屏下它本来就是浮层，由左下角那个按钮管着。
           桌面原生壳里它留在 A 区，紧跟在交通灯后面（macOS 的窗口按钮在左上角，收起
           侧栏是同一种「窗口怎么摆」的操作，放一起才顺手）；下面的槽位从它后面接过去。 */}
@@ -67,14 +74,16 @@ export function TopBar() {
           会盖掉样式表里那条带内距的 calc()，右侧于是差出一截，标题长的时候状态
           标签就贴到 C 区边线上去了。C 区开着时 B 列被挤窄，这个值随之变小，不用
           在这一层重算一遍侧栏 260 + 面板 440 的加减。 */}
-      <div ref={setChatSlot} className="topbar-chat-slot flex min-w-0 flex-none items-center gap-2" />
-      {/* C 区槽位：面板开着才有内容，宽度由面板的 w-[440px] 决定。 */}
+      {/* 两颗槽位都带 relative z-10：两者在 CSS 里都是绝对定位（见 globals.css），壁纸
+          底片是 z-index:0 的同层兄弟，不给层级的话标题会被那张底片压在下面。 */}
+      <div ref={setChatSlot} className="topbar-chat-slot relative z-10 flex min-w-0 flex-none items-center gap-2" />
+      {/* C 区槽位：面板开着才有内容，宽度就是面板那一列。 */}
       <div
         ref={setPanelSlot}
         // 槽位宽度就是面板那一列宽，左内距同 14px（见 .topbar-panel-slot）：C 区标题
         // 的起点与面板自己的 px-3.5 对齐，B 区标题在同一条水平线的对话列起点上。
         style={{ width: "var(--panel-col-w, 0px)" }}
-        className={cn("topbar-panel-slot flex shrink-0 items-center gap-2", panelSlot ? "" : "hidden")}
+        className={cn("topbar-panel-slot relative z-10 flex shrink-0 items-center gap-2", panelSlot ? "" : "hidden")}
       />
 
       {/* 顶栏放不下的时候，最不该被压掉的是 A 区那三颗：交通灯、收起栏、B 区标题都

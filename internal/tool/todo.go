@@ -276,7 +276,11 @@ func publish(env *Env, t core.Task) {
 	if env.Save == nil {
 		return
 	}
-	env.Save(core.EvTaskUpdated, map[string]any{"sessionID": t.SessionID, "task": t})
+	// Both spellings carry the same task. "task" is what every client already
+	// reads; "tasks" is the list form the turn-end settlement publishes, so the
+	// two events decode the same way instead of a single-item event decoding as a
+	// list on one side and an object on the other.
+	env.Save(core.EvTaskUpdated, map[string]any{"sessionID": t.SessionID, "task": t, "tasks": []core.Task{t}})
 }
 
 // renderTasks is what the model reads back: the list with its IDs, so a later

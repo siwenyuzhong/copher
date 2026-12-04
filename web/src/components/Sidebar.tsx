@@ -10,6 +10,7 @@ import {
   Loader,
   MessageSquarePlus,
   Plus,
+  Radar,
   RefreshCw,
   Search,
   Settings,
@@ -313,8 +314,10 @@ export function Sidebar() {
             <span className="min-w-0 truncate">{g.label}</span>
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
               {/* 数量不上那层 font-semibold：这是分类名与「当前任务」范围标题共用的头部，
-                  数字跟着加粗会比正文还重，像被强调过。 */}
-              <span className="font-sans font-normal text-fg/70">{g.list.length}</span>
+                  数字跟着加粗会比正文还重，像被强调过。
+                  字号钉死 10px 而不是继承行字号：「当前任务」的标题是 11.5px，数字跟着它
+                  会比下面目录分类的数字大一号，同一列上下两块数字看着不一样大。 */}
+              <span className="font-sans text-[10px] font-normal text-fg/70">{g.list.length}</span>
               {/* 分类头部的 + 按钮：在这组自己的工作目录下新建任务，而不是当前
                   serve 的那个。stopPropagation 防止触发分类的折叠点击。 */}
               {g.key !== AMBIENT_WAKE_GROUP ? (
@@ -483,6 +486,20 @@ export function Sidebar() {
               <span className="truncate">{t(label)}</span>
             </button>
           ))}
+          {/* 哨兵Bot 也是 C 区的一列（panel === "sentry"），与「模型」「定时任务」同一个
+              开法：点了在右边展开，再点一次收起。 */}
+          <button
+            onClick={() => setPanel(panel === "sentry" ? (welcomePersistent ? "welcome" : null) : "sentry")}
+            title={t("nav.sentry")}
+            aria-label={t("nav.sentry")}
+            className={cn(
+              "flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors",
+              panel === "sentry" ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+            )}
+          >
+            <Radar size={14} className="shrink-0" />
+            <span className="truncate">{t("nav.sentry")}</span>
+          </button>
           <div ref={moreRef} className={cn("relative", moreOpen && "z-50")}>
             <button
               onClick={(e) => {

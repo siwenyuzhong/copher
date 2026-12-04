@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, CheckCircle2, ChevronDown, Circle, Factory, Loader, ListTodo, MessageSquarePlus, MessagesSquare, Minimize2, PanelLeftClose, PanelLeftOpen, SkipForward } from "lucide-react";
+import { ArrowDown, CheckCircle2, ChevronDown, Circle, Factory, Loader, ListTodo, MessageSquarePlus, MessagesSquare, Minimize2, PanelLeftClose, PanelLeftOpen, SkipForward, X } from "lucide-react";
 import { TurnBlock, UserRow } from "./MessageItem";
 import { PermissionStack } from "./Approvals";
 import { Composer } from "./Composer";
@@ -15,7 +15,7 @@ import type { Key } from "@/lib/i18n";
 import { useStore, inflightList } from "@/store/useStore";
 import { isDesktopNative } from "@/lib/desktop";
 import { liveTool } from "@/lib/stream";
-import type { TaskItem, ToolPartState } from "@/lib/types";
+import type { Message, TaskItem, ToolPartState } from "@/lib/types";
 
 const HISTORY_BATCH = 40;
 
@@ -51,12 +51,45 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
   const [desktop, setDesktop] = useState(false);
   useEffect(() => setDesktop(isDesktopNative()), []);
   const [historyVersion, setHistoryVersion] = useState(0);
+  // 输入条是否浮在对话区正中（新建任务的空草稿）。决定这一列要不要为它留出底部高度：
+  // 浮着的时候它脱离文档流，对话区才有一整屏可以居中。
+  const [composerFloating, setComposerFloating] = useState(false);
+  // 浮动态输入条底下的那截（权限卡片、运行提示、压缩提示）：输入条是绝对定位的，
+  // 它不占文档流，这几行仍排在列底。锚线得从它们头顶量起，否则卡片会从它们下面冒出来。
+  const composerStackRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const lastScrollTopRef = useRef(0);
   const pinnedRef = useRef(true);
 
   const running = current?.status === "running" || current?.status === "waiting";
   const showLatestJump = running && (!pinned || hold);
+  // 浮动态输入条锚在列底往上 --composer-float-bottom 处，但那几行提示还排在列底，
+  // 所以实际要让开它们的高度。用 ResizeObserver 而不是只在某几个状态变化时量：
+  // 权限卡片和运行提示会自己长高，靠 useEffect 的依赖列表漏一个就会被盖住。
+  useEffect(() => {
+    if (!composerFloating) {
+      document.documentElement.style.removeProperty("--composer-float-stack");
+      return;
+    }
+    const el = composerStackRef.current;
+    if (!el) return;
+    const report = () => {
+      const strip = el.querySelector<HTMLElement>(".composer-strip--float");
+      const h = el.offsetHeight - (strip?.offsetHeight ?? 0);
+      document.documentElement.style.setProperty("--composer-float-stack", `${Math.max(0, Math.round(h))}px`);
+    };
+    report();
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      document.documentElement.style.removeProperty("--composer-float-stack");
+    };
+  }, [composerFloating]);
+
+  // 这一回合的 todo 工具是不是正在被调用，以及它要改的是哪一步：清单转不转圈，
+  // 由这里和会话状态一起决定（见 TaskStrip 的 working）。
+  const { todoBusy, activeStep } = useMemo(() => activeTodoCall(messages), [messages]);
 
   // 服务端一个模型步骤一条消息，所以这里得先把回合攒回来，否则一次多工具调用
   // 会画成好几条"机器人连回三条"
@@ -70,7 +103,16 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
     prependAnchorRef.current = null;
     historyRef.current = { sid: currentID, start: Math.max(0, blocks.length - HISTORY_BATCH), total: blocks.length, primed: blocks.length > 0 };
   } else {
-    if (historyRef.current.start === 0 && historyRef.current.total <= HISTORY_BATCH && blocks.length > HISTORY_BATCH && pinnedRef.current) {
+    // 服务端还有更早的消息时，窗口必须停在 0：补回来的块要真的挂进 DOM，
+    // scrollHeight 才会变高，上翻才能接着拉上一页。这里若把它前移，刚取回的
+    // 块又被切掉，于是永远停在"本地还能再展开"上，服务端第三页再也拉不到。
+    if (
+      historyRef.current.start === 0 &&
+      historyRef.current.total <= HISTORY_BATCH &&
+      blocks.length > HISTORY_BATCH &&
+      pinnedRef.current &&
+      !useStore.getState().historyAbove
+    ) {
       historyRef.current.start = blocks.length - HISTORY_BATCH;
     }
     // 服务端补回更早消息时不要前移窗口：那些块必须真的挂进 DOM，
@@ -123,8 +165,9 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
           setHistoryVersion((v) => v + 1);
         } else if (useStore.getState().historyAbove) {
           // 本地窗口已经展开到头，更早的消息还在服务端 —— 首屏只拉了尾部一页。
-          // 拉回来的消息会拼到前面，ScrollEffect 的锚定逻辑接着把视口按住。
-          prependAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
+          // 拉回来的消息会拼到前面，等 messages 落地后由下面的 effect 把视口按住。
+          // 这里不能预先设 prependAnchorRef：这条路上没有任何一次 historyVersion
+          // 变化来清它，设了就再也进不了这个分支（拉不到更早的消息）。
           void useStore.getState().loadEarlier();
         }
       }
@@ -145,6 +188,11 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
 
   // 前置历史会把 scrollHeight 推高；把同样的差值补回 scrollTop，视口里原来那条消息
   // 就不动。滚动容器关闭原生锚定，否则浏览器会先补一次、这里再补一次，反而跳走。
+  //
+  // messages 也在依赖里：从服务端补回更早的一页时，变的是消息列表而不是
+  // historyVersion（那个只管本地窗口展开）。少了它，锚点设上之后没有任何一次
+  // 渲染会把它清掉，滚动监听里的 !prependAnchorRef.current 就永远为假 ——
+  // 用户停在顶部再也拉不到更早的消息。
   useLayoutEffect(() => {
     const anchor = prependAnchorRef.current;
     if (!anchor) return;
@@ -153,11 +201,14 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
     if (!el) return;
     el.scrollTop = anchor.top + (el.scrollHeight - anchor.height);
     lastScrollTopRef.current = el.scrollTop;
-  }, [historyVersion]);
+  }, [historyVersion, messages]);
 
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el || !pinnedRef.current || hold) return;
+    // 上翻补页期间不能跟着滚到底：那是用户在往上看，把视口拽回底部等于
+    // 每补一页就把他扔回最下面，第三页也永远轮不到。
+    if (prependAnchorRef.current) return;
     el.scrollTop = el.scrollHeight;
   }, [messages, pinned, hold]);
 
@@ -212,7 +263,7 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
   }
 
   return (
-    <section ref={colRef} data-wallpaper-zone="b" className="zone-b-light wallpapered flex min-w-0 flex-1 flex-col">
+    <section ref={colRef} data-wallpaper-zone="b" className="zone-b-light wallpapered relative flex min-w-0 flex-1 flex-col">
       {/* 桌面壳：这条会话列的标题、状态和谱系按钮都送上顶栏，落到 B 区那颗槽位里，
           与 C 区的功能标题站在同一水平。portal 在下面描述，这里只负责挂载。 */}
       {desktop ? <ChatTitleBar /> : null}
@@ -264,17 +315,42 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
         ) : null}
       </div>
 
-      {tasks.length ? <TaskStrip tasks={tasks} running={running} sessionID={currentID} /> : null}
+      {tasks.length ? (
+        <TaskStrip tasks={tasks} running={running} todoBusy={todoBusy} activeStep={activeStep} sessionID={currentID} />
+      ) : null}
 
       {/* 消息列不再居中收窄：你/机器人的气泡本来就该贴着各自的左右边，收窄到 860 会让两边
           各空出一条谁也用不上的走廊。只留一个很宽的上限，免得超宽屏上一行拉到读不动 */}
-      <div className="relative min-h-0 flex-1">
+      <div className={cn("relative min-h-0 flex-1", composerFloating && "overflow-visible")}>
         <div ref={scrollerRef} className="h-full overflow-y-auto px-3 py-2 sm:px-4" style={{ overflowAnchor: "none" }}>
           {/* 空会话的引导：绝对定位铺满可视区才能真居中，又不占滚动高度。
               第一条消息落地（blocks 非空）或回合开跑就让它退场。切换会话的加载窗口里
               （sessionLoading）也不画——否则长会话全文还在路上时，这颗图标会先闪一下。 */}
           {!blocks.length && !running && !sessionLoading ? (
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-4 px-6 pb-[12vh] text-center">
+            <div
+              className={cn(
+                "pointer-events-none absolute inset-x-0 flex flex-col items-center gap-4 px-6 text-center",
+                // 浮动态：整块贴着输入卡的锚线往上一格，从 bottom 往上长。用 bottom 而不是
+                // 居中的底部留白，是因为图标和标语要随输入框长高往上让，长到很高时也只会
+                // 顶到上沿、不会压住卡片；没有输入卡时照旧在可视区正中。
+                composerFloating ? "justify-end" : "justify-center",
+              )}
+              style={
+                composerFloating
+                  ? {
+                      // 输入卡顶边钉在 --composer-float-top（与 globals.css 的
+                      // .composer-strip--float 同一条锚线）；欢迎块整体贴在它上方一格：
+                      // 图标与标语从底色往上排，标语底边离卡片顶边正好 --composer-float-gap。
+                      // 0.9375rem 是标语行盒下方的留白（这一层的 py-2 与行盒的 3px），
+                      // bottom 量到的是这一层的外沿，不减掉间距会白白多出 15px。
+                      // 这样输入框落在标语下方、看得见的地方，卡片长高时标语跟着上移，
+                      // 不会反过来把输入框往下推。
+                      bottom: "calc(100% - var(--composer-float-top, calc(50% - 5.5rem)) + var(--composer-float-gap, 1.5rem) - 0.9375rem)",
+                      top: "auto",
+                    }
+                  : { top: 0, bottom: "12vh" }
+              }
+            >
               <div className="anim-rise relative">
                 <div aria-hidden className="absolute -inset-5 rounded-full bg-accent-soft blur-2xl" />
                 <img src="/icon.svg" alt="Copher" className="relative h-16 w-16 rounded-2xl border border-line shadow-raise" />
@@ -321,10 +397,14 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
         ) : null}
       </div>
 
-      <PermissionStack />
-      {running ? <RunningHint /> : null}
-      <CompactionHint />
-      <Composer />
+      {/* 浮动态下输入条脱离文档流、相对这一列绝对定位，容器因此在那一刻塌成 0 高：
+          底部不留空，滚动区白拿到一整屏。定位上下文是 ship 的那层 relative。 */}
+      <div ref={composerStackRef} className="shrink-0">
+        <PermissionStack />
+        {running ? <RunningHint /> : null}
+        <CompactionHint />
+        <Composer onFloatingChange={setComposerFloating} />
+      </div>
       <div className="md:hidden">
         <UsageBar />
       </div>
@@ -715,7 +795,51 @@ function SidebarToggle() {
   );
 }
 
-function TaskStrip({ tasks, running, sessionID }: { tasks: TaskItem[]; running: boolean; sessionID: string | null }) {  const t = useStore((s) => s.t);
+// activeTodoCall 回答清单面板的两件事：这一回合的 todo 工具是不是还在跑，和它
+// 要改的是哪一步。两者都只在这次调用还没有结果时成立——它一返回，权威的
+// task.updated 事件就到了，面板该按事实画。
+//
+// 用整个消息列表而不是只扫最后一个 assistant 步骤，因为一次模型步骤里可以连着发出
+// 好几个调用，而这里要看的是"此刻还有没有 todo 在途"。
+function activeTodoCall(messages: Message[]): { todoBusy: boolean; activeStep: string | null } {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user") break;
+    const parts = m.parts || [];
+    for (let j = parts.length - 1; j >= 0; j--) {
+      const tool = parts[j]?.tool;
+      if (!tool || tool.name !== "todo" || !liveTool(tool.state)) continue;
+      return { todoBusy: true, activeStep: pendingTaskID(tool.rawInput || tool.input) };
+    }
+  }
+  return { todoBusy: false, activeStep: null };
+}
+
+// pendingTaskID 从 todo 调用的入参里读 taskId。入参还是半截 JSON 时读不到，返回
+// null 即可：调用在途本身就够让清单转圈了，这里只负责把圈画到对的那一行上。
+function pendingTaskID(raw: unknown): string | null {
+  const text = typeof raw === "string" ? raw : raw ? JSON.stringify(raw) : "";
+  if (!text) return null;
+  const m = /"taskId"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text);
+  return m ? m[1] : null;
+}
+
+function TaskStrip({
+  tasks,
+  running,
+  todoBusy,
+  activeStep,
+  sessionID,
+}: {
+  tasks: TaskItem[];
+  running: boolean;
+  // 这一回合的 todo 调用是否在途：在途就说明清单马上要变（一次更新带一批），
+  // 提前把相关的步骤画成进行中，而不是等 event 回来才有人转圈。
+  todoBusy: boolean;
+  activeStep: string | null;
+  sessionID: string | null;
+}) {
+  const t = useStore((s) => s.t);
   const panel = useStore((s) => s.panel);
   const setPanel = useStore((s) => s.setPanel);
   const done = tasks.filter((x) => x.status === "done").length;
@@ -734,12 +858,27 @@ function TaskStrip({ tasks, running, sessionID }: { tasks: TaskItem[]; running: 
       manualRef.current = { sid: sessionID, value: !v };
       return !v;
     });
-  // A step that says "in progress" inside a session that is not running is a
-  // relic of the turn that ended — an interrupt, a killed process, a gateway
-  // refusal. Spinning on it would promise work nobody is doing, so it shows the
-  // static "paused" loader (warn) instead of the pending circle: still marked
-  // in-progress, just not actively running right now.
-  const icon = (s: string) => (s === "in_progress" && !running ? TASK_ICON.paused : TASK_ICON[s] || TASK_ICON.pending);
+  // A step is being worked on right now when the session is running, when the todo
+  // tool itself is in flight, or when it is the step that call is about to move.
+  //
+  // All of that is a repair. A session's status is set to running after the run has
+  // already started (actor.go startRun), so the first tool calls of a turn arrive
+  // while the session still reads idle: reporting those steps as "paused" said
+  // nobody was working on the step we could see being worked on. A todo update also
+  // touches several steps at once (one call marks the finished one done and the next
+  // one in progress), and the spinner has to be on the new step the moment that call
+  // starts, not when it returns. At the other end, session.idle is emitted before
+  // the turn's leftover steps are closed (finishRun → settleTasks), so "idle + one
+  // step in progress" is a window every turn passes through: it used to show a
+  // spinner there, then a pause icon, then "done" — three states for one finished
+  // turn. With the step of an in-flight todo call counted as working, that window
+  // keeps its spinner until the close actually lands.
+  //
+  // An in_progress step left in an idle session with no call in flight is neither of
+  // those: it is a relic of an interrupt, a killed process, a gateway refusal. It
+  // shows the static "paused" loader (warn) instead of a spinner nobody will stop.
+  const working = running || todoBusy || (activeStep !== null && tasks.some((x) => x.id === activeStep));
+  const icon = (s: string) => (s === "in_progress" && !working ? TASK_ICON.paused : TASK_ICON[s] || TASK_ICON.pending);
   return (
     <div className="border-b border-line bg-zone-b px-3.5 py-1.5">
       <div className="flex w-full items-center gap-1.5 text-[11.5px] text-muted">

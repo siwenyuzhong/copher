@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -548,6 +549,40 @@ func TestWakeWatchdogGroupsOnlyWakeTasks(t *testing.T) {
 	}
 	if len(report.Failed) != 1 || report.Failed[0].ID != failed.ID {
 		t.Fatalf("failed wake tasks = %+v", report.Failed)
+	}
+}
+
+// A background skill's result has no session of its own in ambient, so it can
+// only reach the desktop notice through the watchdog report. Without this it
+// arrived as an in-transcript notice nobody was looking at.
+func TestNoticeReachesWatchdog(t *testing.T) {
+	e := newAmbientTestEnv(t)
+	m, err := New(Deps{StateDir: e.stateDir, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	m.RecordNotice("后台技能 watch-task 已完成：watch-task", "看看任务跑得怎么样", "**结论**\n\n## 两个任务在跑\n- 一个卡在审批", false)
+	m.RecordNotice("后台技能 watch-task 失败：watch-task", "看看任务", "连不上服务器", true)
+
+	report := m.WakeWatchdog()
+	if len(report.Completed) != 1 {
+		t.Fatalf("completed = %+v", report.Completed)
+	}
+	got := report.Completed[0]
+	if got.Mode != NoticeMode {
+		t.Fatalf("mode = %q, want %q", got.Mode, NoticeMode)
+	}
+	if got.Result == "" || got.ResultBrief == "" {
+		t.Fatalf("the notice carries no result for the card: %+v", got)
+	}
+	// 卡片只有两行，markdown 标记不能原样进去。
+	if strings.Contains(got.ResultBrief, "**") || strings.Contains(got.ResultBrief, "##") {
+		t.Fatalf("brief still carries markdown: %q", got.ResultBrief)
+	}
+	if len(report.Failed) != 1 || report.Failed[0].Mode != NoticeMode {
+		t.Fatalf("failed = %+v", report.Failed)
 	}
 }
 
