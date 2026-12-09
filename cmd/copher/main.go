@@ -513,6 +513,14 @@ func serve(args []string) error {
 	// And the private working trees a delegated session was holding when the last
 	// server for this workspace ended go the same way.
 	a.SweepWorktrees()
+	// A process that died mid-turn left its sessions — including the children
+	// nobody will ever open again — saying "running". Nothing else closes those
+	// records, so this sweep does, before the port starts answering.
+	if n, err := a.Sessions.ReapZombies(ctx); err != nil {
+		a.Log.Warn("could not reclaim abandoned turns", "err", err)
+	} else if n > 0 {
+		a.Log.Info("reclaimed abandoned turns", "sessions", n)
+	}
 	select {
 	case <-ctx.Done():
 	case err := <-errCh:

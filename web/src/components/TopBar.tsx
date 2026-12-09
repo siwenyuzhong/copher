@@ -1,10 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ListChecks, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Bot, ListChecks, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { cn } from "./ui";
 import { useStore } from "@/store/useStore";
-import { isDesktopNative } from "@/lib/desktop";
+import { isDesktop, isDesktopNative } from "@/lib/desktop";
 
 // 顶栏。功能区入口全部搬进 Sidebar 的「更多」之后，顶栏右边那一排（含开合功能区的
 // 「任务」图标）整排撤掉：同一份入口只留一处。
@@ -19,12 +19,36 @@ export function TopBar() {
   const t = useStore((s) => s.t);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const setSidebarOpen = useStore((s) => s.setSidebarOpen);
+  const setPanel = useStore((s) => s.setPanel);
+  const welcomePersistent = useStore((s) => s.welcomePersistent);
   const permissions = useStore((s) => s.permissions);
   const panelSlot = useStore((s) => s.topbarSlots.panel);
+  // 工作群模式下 A 区右端多出一列群内容，它的标题也上提到顶栏（见下面那颗槽位）。
+  const workgroupMode = useStore((s) => s.panel === "workgroup");
   // 桌面壳判定放在 state 里：服务端预渲染时读不到 __TAURI__，两边首帧不一样会让
   // hydration 对不上。挂载后再定，槽位随之出现。
   const [desktop, setDesktop] = useState(false);
   useEffect(() => setDesktop(isDesktopNative()), []);
+  // 浏览器里给一颗全屏开关：整页进/出全屏（Fullscreen API）。桌面壳的窗口全屏是系统
+  // 那套，手机壳没有这块屏幕可退，两边都不画。事件监听是为了在用户按 Esc / F11 退出
+  // 全屏时把图标状态跟回来，不至于还显示着「退出全屏」。
+  const [browser, setBrowser] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    setBrowser(!isDesktop());
+    const sync = () => setFullscreen(Boolean(document.fullscreenElement));
+    sync();
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+  const toggleFullscreen = useCallback(() => {
+    try {
+      if (document.fullscreenElement) void document.exitFullscreen();
+      else void document.documentElement.requestFullscreen();
+    } catch {
+      /* 浏览器不允许（缺手势或嵌在 iframe 里）时什么都不做，不弹错 */
+    }
+  }, []);
   // 槽位的 ref 必须稳定：写成 inline 箭头函数时，TopBar 每渲染一次就是新函数，
   // React 会先拿 null 调旧 ref、再拿元素调新 ref。setTopbarSlot 一更新 store，
   // portal 进来的标题在那一瞬看到 slot=null 就卸载，标题只剩状态标签。
@@ -69,6 +93,37 @@ export function TopBar() {
         </div>
       )}
 
+      {/* 工作群模式的群列槽位：群列标题从列内整条 40px 的标题带上提到这里，和 B 区的
+          会话标题站在同一水平线上，群列内容于是从顶栏下沿直接开始（用户要的「把
+          Bot工作群 移到顶部显示」）。位置与宽度都在 globals.css 的 .topbar-group-slot
+          里按 --sidebar-w / --workgroup-col-w 写：槽位左缘 = A 区右缘 - 群列宽，
+          顶栏那条灰带于是正好铺过群列头顶，与下面群列的 A 区色连成一片。 */}
+      {desktop && workgroupMode ? (
+        // 这颗槽位是绝对定位、盖在顶栏上的，它自己不带 data-tauri-drag-region 就
+        // 会把底下顶栏的拖动区整块遮掉——工作群模式一下窗口就拖不动了。属性必须
+        // 挂在这颗元素上（Tauri 只认事件命中的那个元素，子元素同样会挡住）。
+        <div className="topbar-group-slot relative z-10 flex items-center gap-2">
+          {/* 拖动区只铺在图标与标题这一段。整条槽位都挂 data-tauri-drag-region 时，
+              右端那颗关闭钮也落在拖动区里，Tauri 把 mouse-down 当窗口拖动吞掉，
+              按钮于是看着在、点不动。把属性收进这段纯展示内容，按钮才能收到点击。 */}
+          <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2">
+            <Bot size={15} className="shrink-0 text-accent" />
+            <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg">{t("nav.workgroup")}</span>
+          </div>
+          {/* 「关掉这个面板」那颗钮。工作群模式把 C 区让给了对话框，PanelHost 不渲染，
+              钮也就跟着消失，用户切进来找不到出路。放在群列槽位右端：它就在 C 区旁边，
+              宽度归群列，不会被顶栏的弹性分配挤走。 */}
+          <button
+            onClick={() => setPanel(welcomePersistent ? "welcome" : null)}
+            className="shrink-0 rounded-lg p-1 text-faint transition-colors hover:bg-raised hover:text-fg"
+            title={t("panel.close")}
+            aria-label={t("panel.close")}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      ) : null}
+
       {/* B 区槽位：宽度就在 globals.css 的 .topbar-chat-slot 里按下面那列写进
           --chat-col-w 的宽度算，这里不再下发 inline width —— inline style 上的宽度
           会盖掉样式表里那条带内距的 calc()，右侧于是差出一截，标题长的时候状态
@@ -90,6 +145,17 @@ export function TopBar() {
           靠 flex 分宽。C 区槽位排到它们后面自然被挤出这一行，不跟着收缩，省下这一截
           给标题与状态标签，B 区在窄窗口里也不会把「运行中」截成半边。 */}
       <span className="min-w-0 flex-1" aria-hidden />
+
+      {browser ? (
+        <button
+          onClick={toggleFullscreen}
+          className="shrink-0 rounded-lg p-1.5 text-faint transition-colors hover:bg-raised hover:text-fg"
+          aria-label={fullscreen ? t("preview.exitFullscreen") : t("preview.fullscreen")}
+          title={fullscreen ? t("preview.exitFullscreen") : t("preview.fullscreen")}
+        >
+          {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+        </button>
+      ) : null}
 
       {permissions.length ? (
         <span className="flex shrink-0 items-center gap-1 rounded-md border border-warn/40 bg-err-soft px-1.5 py-0.5 text-[10.5px] text-warn">

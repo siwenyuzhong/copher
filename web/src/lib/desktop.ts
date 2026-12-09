@@ -87,6 +87,24 @@ export function chooseWorkspace(): Promise<void> {
 // http://127.0.0.1:<port> 这个远端 origin 上，壳只放行 capabilities 里点名的命令，
 // 而给远端页面开一条读本机路径的通道不划算。Rust 那边自己弹框，结果从
 // workspace_picker_event 发回来；取消视为 null，调用方安静收场。
+// 壳侧 workspace_picker_event 的载荷：成功是目录字符串，取消/出错是 Err。
+// 用 unknown 收：这个值来自壳的 IPC，编译期看不见，运行时要接受任何形状。
+type PickerPayload = unknown;
+
+// 把事件载荷收成一个真目录：取消（"cancelled" / {kind:"Err"}）、读不到、空串都回
+// null，绝不让非字符串往下传 —— 调用方会对它 trim()。
+export function pickedDir(payload: PickerPayload): string | null {
+  if (typeof payload === "string") {
+    const dir = payload.trim();
+    return dir === "" || dir === "cancelled" ? null : dir;
+  }
+  if (payload && typeof payload === "object" && (payload as { kind?: string }).kind === "Ok") {
+    const message = (payload as { message?: unknown }).message;
+    return typeof message === "string" && message.trim() !== "" ? message.trim() : null;
+  }
+  return null;
+}
+
 export function pickFolder(): Promise<string | null> {
   const tauri = (window as any).__TAURI__;
   const call = invoke();
@@ -110,15 +128,13 @@ export function pickFolder(): Promise<string | null> {
       if (poll) clearInterval(poll);
       poll = null;
     };
-    void listen("workspace_picker_event", (e: { payload: string }) => {
-      const payload = e?.payload;
-      if (payload === "cancelled") {
-        stopPoll();
-        finish(null);
-      } else {
-        stopPoll();
-        finish(payload);
-      }
+    // 壳侧发的是 Result<String, String>，取消与出错都走 Err。Tauri 把 Err 变成
+    // `{ kind: "Err", message }` 这个对象交到 listener 手里 —— 旧代码只认字符串
+    // "cancelled"，于是取消时把一个对象当目录往下传，addWorkspace 里 dir.trim()
+    // 直接抛 TypeError。两种形状都在这里收成「路径字符串或 null」。
+    void listen("workspace_picker_event", (e: { payload: unknown }) => {
+      stopPoll();
+      finish(pickedDir(e?.payload));
     }).then((off: () => void) => {
       unlisten = off;
       // 监听器就绪之前的取消事件会丢，所以先等 listen 返回再发命令。
@@ -127,8 +143,8 @@ export function pickFolder(): Promise<string | null> {
       poll = setInterval(async () => {
         try {
           const { api } = await import("@/lib/api");
-          const body = await api<{ content?: string }>("/api/fs/pick-result");
-          const dir = body.content?.trim();
+          const body = await api<{ content?: unknown }>("/api/fs/pick-result");
+          const dir = pickedDir(typeof body.content === "string" ? body.content : null);
           if (dir && Date.now() - started < 60000) {
             stopPoll();
             finish(dir);
@@ -447,6 +463,13 @@ export function signalTasksRefresh(): void {
   const emit = (window as any).__TAURI__?.event?.emit;
   if (typeof emit !== "function") return;
   void emit("ambient://tasks", "refresh").catch(() => {});
+}
+
+// 删除一条任务后告诉桌面壳：这条已经不在历史里，别再从待弹队列里把它弹出来。
+export function signalTaskDeleted(taskID: string): void {
+  const emit = (window as any).__TAURI__?.event?.emit;
+  if (typeof emit !== "function") return;
+  void emit("ambient://task-deleted", taskID).catch(() => {});
 }
 
 export function onAmbientNotice(cb: (payload: { title?: string; body?: string }) => void): (() => void) | null {

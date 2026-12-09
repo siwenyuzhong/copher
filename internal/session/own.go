@@ -289,6 +289,28 @@ func (a *Actor) applyObserved(ev core.Event) {
 			a.msgHashes[m.ID] = hash
 		}
 		a.mu.Unlock()
+	case core.EvMessageDeleted:
+		var payload struct {
+			MessageID string `json:"messageID"`
+		}
+		if !decodeInto(ev.Data, &payload) || payload.MessageID == "" {
+			return
+		}
+		a.mu.Lock()
+		if !a.closed {
+			out := a.messages[:0]
+			for _, m := range a.messages {
+				if m != nil && m.ID == payload.MessageID {
+					continue
+				}
+				out = append(out, m)
+			}
+			a.messages = out
+			delete(a.msgHashes, payload.MessageID)
+			delete(a.persistDirty, payload.MessageID)
+			delete(a.persistAt, payload.MessageID)
+		}
+		a.mu.Unlock()
 	case core.EvSessionUpdated:
 		var s core.Session
 		if !decodeInto(ev.Data, &s) || s.ID == "" {

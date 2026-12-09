@@ -2,6 +2,7 @@
 
 import { Archive, Check, ChevronRight, Circle, Loader, MoreHorizontal, Pencil, Pin, PinOff, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { ConfirmPopover } from "./ConfirmPopover";
 import { cn, Spin } from "./ui";
 import { fmtWhen } from "@/lib/format";
 import { useStore } from "@/store/useStore";
@@ -254,34 +255,19 @@ export function SessionRow({
         </div>
       ) : null}
 
-      {/* 删除确认单独一层：菜单条是横排的图标，塞不下确认这句话。
-          它仍贴着菜单出现，且在菜单往上翻时一起翻，否则会被滚动容器裁掉。
-          底色用实心的菜单表面（surface）而不是 bg-err-soft：那一档很浅、几乎是透明的，
-          叠在侧栏的任务标题上会连下面的字一起看见，确认框像没画出来。危险只由边框
-          和那颗红色删除按钮去说。 */}
+      {/* 删除确认 Portal 到 body：inline absolute 浮层会被侧栏滚动容器的
+          overflow-y-auto 裁掉，z-index 再大也越不过外层的 stacking context。
+          现在它固定定位悬在整个应用之上，点确认时不会被任务行挡住。 */}
       {menuOpen && confirming ? (
-        <div
-          className={cn(
-            "anim-rise absolute right-1 z-30 w-40 rounded-md border border-err/50 bg-surface p-1.5 shadow-pop",
-            menuUp ? "bottom-full mb-[34px]" : "top-full mt-[34px]",
-          )}
-        >
-          <p className="mb-1.5 text-[11px] leading-snug text-fg">{t("session.confirmDeleteShort")}</p>
-          <div className="flex justify-end gap-1">
-            <button
-              onClick={() => onToggleConfirm(null)}
-              className="rounded px-1.5 py-0.5 text-[11px] text-muted hover:bg-raised"
-            >
-              {t("common.cancel")}
-            </button>
-            <button
-              onClick={() => onDelete(s.id)}
-              className="rounded bg-err px-1.5 py-0.5 text-[11px] text-white hover:opacity-90"
-            >
-              {t("common.delete")}
-            </button>
-          </div>
-        </div>
+        <ConfirmPopover
+          anchorRef={rowRef}
+          message={<p className="text-[11.5px] leading-snug text-fg">{t("session.confirmDeleteShort")}</p>}
+          onCancel={() => onToggleConfirm(null)}
+          onConfirm={() => onDelete(s.id)}
+          cancelLabel={t("common.cancel")}
+          deleteLabel={t("common.delete")}
+          width={176}
+        />
       ) : null}
     </div>
   );

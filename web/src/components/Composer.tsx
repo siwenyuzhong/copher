@@ -6,6 +6,7 @@ import { cn, inputCls, Pill, Spin } from "./ui";
 import { UsageBar } from "./UsageBar";
 import { api } from "@/lib/api";
 import { chooseWorkspace, isDesktopNative } from "@/lib/desktop";
+import { buildMentionBrief, groupDialogFor, mentionHandle, mentionedMembers, type MemberRole } from "@/lib/workgroup";
 import { gatewayModelSources } from "@/components/freetokens/api";
 import { useStore } from "@/store/useStore";
 import type { AttachmentDraft, SkillInfo } from "@/lib/types";
@@ -49,8 +50,10 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   const drafting = useStore((s) => s.drafting);
   const draft = useStore((s) => s.draft);
   const patchDraft = useStore((s) => s.patchDraft);
+  const chooseDraftWorkspace = useStore((s) => s.chooseDraftWorkspace);
   const models = useStore((s) => s.models);
   const sendPrompt = useStore((s) => s.sendPrompt);
+  const currentID = useStore((s) => s.currentID);
   const cancelQueued = useStore((s) => s.cancelQueued);
   const patchSession = useStore((s) => s.patchSession);
   const interrupt = useStore((s) => s.interrupt);
@@ -59,6 +62,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   const inbox = useStore((s) => s.inbox);
   const background = useStore((s) => s.background);
   const workdir = useStore((s) => s.workdir);
+  const scratchWorkspace = useStore((s) => s.scratchWorkspace);
   const project = useStore((s) => s.project);
   const serverUp = useStore((s) => s.serverUp);
   const toast = useStore((s) => s.toast);
@@ -71,7 +75,15 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   // /api/config 带回的新的。浏览器里没这条路，所以不给入口。
   const [desktop, setDesktop] = useState(false);
   useEffect(() => setDesktop(isDesktopNative()), []);
+  // 草稿换的是这条任务的目录，不是整个 serve 的目录：换 sidecar 会把当前工作区、
+  // 侧栏分组和所有在跑的会话一起搬走，而用户只是想让这一条任务写进别处。
   const changeWorkspace = () => {
+    if (drafting) {
+      void chooseDraftWorkspace().catch((e: unknown) =>
+        toast(String((e as Error)?.message || e), "error"),
+      );
+      return;
+    }
     void chooseWorkspace().catch((e: unknown) =>
       toast(String((e as Error)?.message || e), "error"),
     );
@@ -84,7 +96,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   const [attachments, setAttachments] = useState<AttachmentDraft[]>([]);
   // 悬浮预览：鼠标停在图片附件缩略图上时，在它上方弹一张大图。存的是图片 data URL，
   // 移出缩略图（或发送/清空附件）即消失。base64 已在草稿里，不必走 objectURL。
-  const [hoverImage, setHoverImage] = useState<{ src: string; name: string } | null>(null);
+  const [hoverImage, setHoverImage] = useState<{ src: string; name: string; rect: DOMRect } | null>(null);
   const [delivery, setDelivery] = useState<"queue" | "steer">("queue");
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
@@ -151,9 +163,34 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
       .catch(() => {});
   }, [mention, skillList, filteredSkills]);
 
+  // 群里的人也能 @：成员和技能共用一个弹层，成员排在最前面——用户打 @ 时
+  // 最想先看到的是同事，而不是一串技能。不是群任务时这一组就是空的。
+  const mentionMembers = useMemo(() => {
+    const q = (mention?.query || "").toLowerCase();
+    const members = groupDialogFor(currentID)?.members ?? [];
+    return members
+      .map((m) => ({ m, handle: mentionHandle(m.name) || mentionHandle(m.botId) }))
+      .filter((x) => !!x.handle && (!q || x.handle.toLowerCase().includes(q) || x.m.name.toLowerCase().includes(q)));
+  }, [mention, currentID]);
+
   // 键盘只在真有候选时接管回车；没候选时回车照旧发送，那才是人想做的事。
-  const mentionOpen = !!mention && !!skillList && filteredSkills.length > 0;
+  const mentionOpen = !!mention && !!skillList && filteredSkills.length + mentionMembers.length > 0;
   const mentionRowOpen = !!mention && skillList !== null;
+
+  // pickMember 把人名插进正文。插的是 @名字（去掉了空格），和发送时
+  // mentionedMembers 对得上的就是这一种写法。
+  function pickMember(m: MemberRole, handle: string) {
+    if (!mention) return;
+    const caret = areaRef.current?.selectionStart ?? mention.start + mention.query.length + 1;
+    const next = text.slice(0, mention.start) + `@${handle} ` + text.slice(caret);
+    setText(next);
+    setMention(null);
+    const at = mention.start + handle.length + 2;
+    requestAnimationFrame(() => {
+      areaRef.current?.focus();
+      areaRef.current?.setSelectionRange(at, at);
+    });
+  }
 
   function pickSkill(s: SkillInfo) {
     if (!mention) return;
@@ -249,6 +286,13 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   // foreign 已经含住"有 current"，但类型上看不出这层关系，所以这里再判一次才收窄。
   // 草稿带着目标目录（在别的工作区的「+」上开的）时也要报那个目录，不能报 serve 的。
   const shownDir = current && foreign ? current.location : (!current && draft.location) || workdir;
+  // 不带 location 开的草稿（包括侧栏那个「新任务」）还没有自己的目录：旧代码在这里报
+  // serve -dir，用户看到的就是"默认目录已经选好了"，而它其实只是后端此刻的 cwd。
+  // 草稿态只报目标目录，没有就说没有，提醒人去加一个工作区。
+  const noWorkspace = !current && !draft.location;
+  // 草稿落在系统临时目录（后端没接到目录时自己也会落这里）：话写得进去，但那个目录
+  // 不是用户挑的，所以状态点用警告色而不是绿色，鼠标悬停也把"用系统临时目录"说出来。
+  const onScratch = !current && !!draft.location && !!scratchWorkspace && draft.location === scratchWorkspace;
 
   const running = current?.status === "running" || current?.status === "waiting";
   const runningBackground = background.some((task) => task.state === "running");
@@ -340,12 +384,27 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
       const quoted = (cut ? quote.text.slice(0, 8000) : quote.text).split("\n").map((l) => `> ${l}`).join("\n");
       payload = `> ${t("composer.quoteOf", { name: quote.name })}\n${quoted}${cut ? `\n> ${t("composer.quoteTruncated")}` : ""}\n\n${body}`;
     }
+    // 群任务：建任务时只发了那句开工语，分工说明（成员、角色、工作区、输出要求）
+    // 存在本地存档里，由 Composer 交给主 agent 一次。
+    //
+    // 它不进 payload：payload 就是用户的气泡，把工作目录和角色表拼在「查看天气」前面，
+    // 用户看到的是自己说了一段系统提示词。上下文单独带下去，后端存成一条合成消息，
+    // 只有模型看得到。
+    const groupBrief = groupDialogFor(currentID)?.brief;
+    // @ 点名：群里有人被 @ 到，就只派他干活。点名说明和分工说明走同一条通道
+    // （context），都不进用户气泡——用户写的是「@OpenCode 看看天气」。
+    let context = groupBrief;
+    const dialog = groupDialogFor(currentID);
+    if (dialog) {
+      const picked = mentionedMembers(body, dialog.members);
+      if (picked.length) {
+        const extra = buildMentionBrief(picked);
+        context = context ? `${context}\n\n${extra}` : extra;
+      }
+    }
     setText("");
-    setAttachments([]);
-    setHoverImage(null);
-    setMention(null);
     try {
-      const sent = await sendPrompt(payload, atts, running ? delivery : undefined);
+      const sent = await sendPrompt(payload, atts, running ? delivery : undefined, context);
       // 没发出去（草稿落库失败、服务重启中）就把正文和附件放回输入框：清空只是乐观显示，
       // 不该变成"你这遍白打了"。引用同理，发出去了才摘掉。
       if (!sent) {
@@ -480,7 +539,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
                   src={`data:${a.mime};base64,${a.data}`}
                   alt={a.name}
                   title={t("composer.hoverPreview")}
-                  onMouseEnter={() => setHoverImage({ src: `data:${a.mime};base64,${a.data}`, name: a.name })}
+                  onMouseEnter={(e) => setHoverImage({ src: `data:${a.mime};base64,${a.data}`, name: a.name, rect: e.currentTarget.getBoundingClientRect() })}
                   onMouseLeave={() => setHoverImage(null)}
                   className="h-7 w-7 shrink-0 cursor-zoom-in rounded-[5px] border border-line object-cover"
                 />
@@ -499,26 +558,46 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
         </div>
       ) : null}
 
-      {/* 图片附件悬浮预览：贴在缩略图上方，最多占到视口 60%，看好就移开鼠标。
-          z-50 盖住输入框与消息区，但低于问卷弹窗（同样是 z-50，此处只在输入框内出现）。 */}
+      {/* 图片附件悬浮预览：贴着缩略图右侧展开，整张图完整可见。
+          用 fixed 挂到视口而不是 absolute 挂在输入条里：新建任务的输入条是
+          absolute + z-10，它的层叠上下文会把 z-50 的预览压在顶栏下面，高图
+          的上半截就被遮掉了。位置由缩略图的屏幕坐标算出，并夹在视口内。 */}
       {hoverImage ? (
-        <div className="pointer-events-none absolute bottom-full left-3 z-50 mb-2 max-w-[min(90vw,520px)] rounded-[10px] border border-line bg-surface p-2 shadow-pop">
+        <div
+          className="image-hover-preview pointer-events-none fixed z-[100] max-w-[min(90vw,520px)] rounded-[10px] border border-line bg-surface p-2 shadow-pop"
+          style={{
+            left: Math.max(8, Math.min(hoverImage.rect.right + 8, window.innerWidth - 8 - 520)),
+            top: Math.max(8, Math.min(hoverImage.rect.top - 8, window.innerHeight - 8 - 160)),
+          }}
+        >
           <div className="mb-1.5 truncate font-mono text-[11px] text-muted">{hoverImage.name}</div>
-          <img src={hoverImage.src} alt={hoverImage.name} className="max-h-[60vh] max-w-full rounded-md object-contain" />
+          <img src={hoverImage.src} alt={hoverImage.name} className="max-h-[80vh] max-w-full rounded-md object-contain" />
         </div>
       ) : null}
 
       {running ? (
         <div className="mb-1.5 flex items-center gap-2 text-[11px] text-faint">
           <span>{lang === "zh" ? "本轮进行中，新消息如何送达：" : "Turn running — deliver new input as:"}</span>
-          <div className="flex overflow-hidden rounded-md border border-line">
+          {/* 排队 / 插话：两格等宽的滑动开关。选中格的高亮底片是绝对定位的一块，
+              切换时靠 transition-transform 滑过去（不改底色），两格文字同时变色。
+              原先两格各自换底色，读起来像两个独立按钮，不像一个开关。 */}
+          <div className="relative flex overflow-hidden rounded-md border border-line bg-surface" role="tablist">
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-accent-soft transition-transform duration-200 ease-out motion-reduce:transition-none",
+                delivery === "steer" ? "translate-x-full" : "translate-x-0",
+              )}
+            />
             {(["queue", "steer"] as const).map((d) => (
               <button
                 key={d}
                 onClick={() => setDelivery(d)}
+                role="tab"
+                aria-selected={delivery === d}
                 className={cn(
-                  "px-2 py-0.5 transition-colors",
-                  delivery === d ? "bg-accent-soft text-accent" : "bg-surface text-muted hover:text-fg",
+                  "relative z-10 w-12 py-0.5 transition-colors duration-200",
+                  delivery === d ? "text-accent" : "text-muted hover:text-fg",
                 )}
               >
                 {t(d === "queue" ? "composer.queue" : "composer.steer")}
@@ -647,8 +726,22 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
                 <Spin><Loader size={12} /></Spin>
                 {t("panel.loading")}
               </div>
-            ) : filteredSkills.length ? (
+            ) : filteredSkills.length || mentionMembers.length ? (
               <div className="max-h-[236px] overflow-y-auto py-1">
+                {mentionMembers.map(({ m, handle }) => (
+                  <button
+                    key={`m-${m.botId}`}
+                    title={t("composer.mentionMember", { name: m.name })}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      pickMember(m, handle);
+                    }}
+                    className="flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-raised"
+                  >
+                    <span className="shrink-0 font-mono text-[12px] text-accent">@{handle}</span>
+                    <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted">{m.name}</span>
+                  </button>
+                ))}
                 {filteredSkills.map((s, i) => {
                   const id = s.id || s.name;
                   return (
@@ -721,6 +814,8 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
             ref={areaRef}
             rows={1}
             value={text}
+            readOnly={noWorkspace}
+            aria-disabled={noWorkspace}
             onFocus={() => {
               // 软键盘弹出后把输入区顶进可视范围：Android WebView 里 resizes-content
               // 会收缩布局视口，但输入区若贴着底部仍可能被盖住，这里主动滚一下。
@@ -732,7 +827,15 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
               setText(e.target.value);
               syncMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
             }}
-            onClick={(e) => syncMention(text, e.currentTarget.selectionStart ?? text.length)}
+            onClick={(e) => {
+              // 没工作区时输入框只读：填了字也发不出去，点一下应当去选工作区，
+              // 而不是给一个能敲却没有出处的框。
+              if (noWorkspace) {
+                changeWorkspace();
+                return;
+              }
+              syncMention(text, e.currentTarget.selectionStart ?? text.length);
+            }}
             onKeyUp={(e) => {
               // 方向键/Home/End 之后光标换了位置，@token 可能已经离开或进入。
               if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
@@ -764,23 +867,31 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
                 setMention(null);
                 return;
               }
-              // 弹层开着时，上下键和回车属于选择，不属于输入或发送。
+              // 弹层开着时，上下键和回车属于选择，不属于输入或发送。人数与技能
+              // 共用一条下标序列：成员在前，技能在后。
+              const optionCount = mentionMembers.length + filteredSkills.length;
               if (mentionOpen) {
                 if (e.key === "ArrowDown") {
                   e.preventDefault();
-                  setMentionIndex((i) => (i + 1) % filteredSkills.length);
+                  setMentionIndex((i) => (i + 1) % optionCount);
                   return;
                 }
                 if (e.key === "ArrowUp") {
                   e.preventDefault();
-                  setMentionIndex((i) => (i - 1 + filteredSkills.length) % filteredSkills.length);
+                  setMentionIndex((i) => (i - 1 + optionCount) % optionCount);
                   return;
                 }
                 // Shift+Enter 还是换行：那颗键的分工在这套输入框里一直是"换行"
                 if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
                   if (composingRef.current || e.nativeEvent.isComposing) return;
                   e.preventDefault();
-                  pickSkill(filteredSkills[Math.min(mentionIndex, filteredSkills.length - 1)]);
+                  const at = Math.min(mentionIndex, optionCount - 1);
+                  if (at < mentionMembers.length) {
+                    const { m, handle } = mentionMembers[at];
+                    pickMember(m, handle);
+                  } else {
+                    pickSkill(filteredSkills[at - mentionMembers.length]);
+                  }
                   return;
                 }
               }
@@ -813,22 +924,39 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
             <span
               role={desktop ? "button" : undefined}
               onClick={desktop ? changeWorkspace : undefined}
-              title={foreign ? `${t("composer.foreignWorkspace")} · ${shownDir}` : desktop ? t("nav.changeWorkspace") : shownDir}
+              title={
+                noWorkspace
+                  ? t("composer.pickWorkspace")
+                  : foreign
+                    ? `${t("composer.foreignWorkspace")} · ${shownDir}`
+                    : desktop
+                      ? `${onScratch ? t("composer.scratchWorkspace") + " · " : ""}${t("nav.changeWorkspace")}`
+                      : onScratch
+                        ? t("composer.scratchWorkspace")
+                        : shownDir
+              }
               className={cn(
                 // 手机只操作电脑，不需要（也没有）在本机换工作目录：窄屏彻底隐藏这个
                 // "选择工作区"的位置，桌面宽度仍保留状态点与点击换目录入口。
-                "hidden min-w-0 max-w-[260px] items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px] md:flex",
-                !serverUp ? "border-err/40 text-err" : foreign ? "border-warn/40 text-warn" : "border-line text-faint",
+                // 草稿还没选工作区时整行就是那个入口本身，窄屏也得露出来 —— 否则点不到它、
+                // 输入框又是只读的，手机上这条路就断了。
+                "min-w-0 max-w-[260px] items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px]",
+                noWorkspace ? "flex" : "hidden md:flex",
+                !serverUp ? "border-err/40 text-err" : noWorkspace ? "border-dashed border-err/40 text-err" : foreign || onScratch ? "border-warn/40 text-warn" : "border-line text-faint",
                 desktop && "cursor-pointer transition-colors hover:border-line-strong hover:text-fg",
               )}
             >
               <span
                 className={cn(
                   "h-1.5 w-1.5 rounded-full",
-                  !serverUp ? "bg-err" : foreign ? "bg-warn" : running ? "bg-accent animate-pulse" : "bg-ok",
+                  !serverUp ? "bg-err" : noWorkspace ? "bg-err" : foreign || onScratch ? "bg-warn" : running ? "bg-accent animate-pulse" : "bg-ok",
                 )}
               />
-              <span className="min-w-0 truncate font-mono">{shownDir.split("/").filter(Boolean).slice(-2).join("/") || "/"}</span>
+              <span className={cn("min-w-0 truncate", !noWorkspace && "font-mono")}>
+                {noWorkspace
+                  ? t("composer.pickWorkspace")
+                  : shownDir.split("/").filter(Boolean).slice(-2).join("/") || "/"}
+              </span>
             </span>
             <button
               type="button"
@@ -869,7 +997,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
             ) : null}
             <button
               onClick={() => void submit()}
-              disabled={!text.trim() || busy || (!current && !drafting)}
+              disabled={!text.trim() || busy || (!current && !drafting) || noWorkspace}
               className="flex h-8 shrink-0 items-center justify-center rounded-lg bg-accent px-3 text-[12.5px] font-medium text-[#fff] transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-faint disabled:text-[#fff]"
             >
               {t("composer.send")}

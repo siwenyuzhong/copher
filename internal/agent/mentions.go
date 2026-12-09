@@ -262,13 +262,26 @@ func (e *Engine) spawnBackgroundSkill(h core.Host, s skills.Skill, body, agent, 
 		defer cancel()
 		// OnDelta stays nil: the child's live lines belong to its own
 		// transcript, not to the watching parent.
-		res, err := e.spawn(bctx, parent, agent, prompt, core.SpawnOptions{})
+		// 后台技能是一条独立的执行线，不是当前会话的下级：它去别处看进度，不该
+		// 继承调用方的深度预算。调用方（例如已经派到一层下级的 general）预算已
+		// 用尽时，沿用 parent.Depth 会让这条线在动手前就被 depth limit 拒绝，
+		// 于是通知卡立刻弹「失败」、却没有报告——正是 watch-task 要避免的情形。
+		res, err := e.spawn(bctx, parent, agent, prompt, core.SpawnOptions{FreshLine: true})
 		level, title := "info", note+" 已完成"
 		text := strings.TrimSpace(res.Text)
+		// 子会话若把派给它的指令原文当结果吐回来（失败时常见），那不是报告：它
+		// 会把整段技能正文塞进通知卡片和任务中心。剔掉这段回声，剩下的正文才
+		// 是人要看的结果；什么都没剩下就按真正的错误记一笔。
+		text = stripPromptEcho(text, prompt)
 		if err != nil && text == "" {
 			level, title, text = "error", note+" 失败", err.Error()
 		} else if err != nil {
-			level, title = "error", note+" 未正常完成"
+			// 报告已经写出来了，收尾那步的错只写在附注里。子会话末尾撞上深度上限
+			// （它还想再派一层下级）时错的正是"这一层没派成"，人要看的是报告本身；
+			// 把它当成整次失败，通知卡会先报一遍错、再报一遍成功，同一个任务两次结论。
+			if !onlyTrailingStops(err) {
+				level, title = "error", note+" 未正常完成"
+			}
 			text += "\n\n（注：" + err.Error() + "）"
 		}
 		h.Emit(core.EvNotice, map[string]any{
@@ -284,6 +297,41 @@ func (e *Engine) spawnBackgroundSkill(h core.Host, s skills.Skill, body, agent, 
 			e.noticeSink(title+"："+s.Name, userText, text, level == "error")
 		}
 	}()
+}
+
+// stripPromptEcho removes a verbatim copy of the instructions we handed the
+// child from the text it returned. A model that fails before it starts the actual
+// work sometimes repeats its prompt (or quotes most of it) instead of answering;
+// filing that as the report makes the desktop card show pages of skill markdown.
+// Only a verbatim copy is dropped — an ordinary answer that happens to quote one
+// line of the request is left alone.
+func stripPromptEcho(text, prompt string) string {
+	if text == "" || prompt == "" {
+		return text
+	}
+	if i := strings.Index(text, prompt); i >= 0 {
+		out := text[:i] + text[i+len(prompt):]
+		if trimmed := strings.TrimSpace(out); trimmed != "" {
+			return trimmed
+		}
+		return ""
+	}
+	return text
+}
+
+// onlyTrailingStops names the errors that stop a child's last step without
+// invalidating what it already wrote: a turn that ran into its step limit, a
+// run the user interrupted, and a delegation the depth budget refused. They are
+// appended to the report as a footnote; a failure with nothing to show still is
+// a failure.
+func onlyTrailingStops(err error) bool {
+	msg := err.Error()
+	for _, s := range []string{"step limit", "depth limit", "context canceled", "interrupted"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // clipNotice keeps a notice body to about four kibibytes, so a runaway report

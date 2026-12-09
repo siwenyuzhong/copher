@@ -102,10 +102,14 @@ func ModeValid(s string) bool {
 // store before being published, and the store applies a projection for
 // session.updated / message.updated.
 const (
-	EvSessionCreated      = "session.created"
-	EvSessionUpdated      = "session.updated"
-	EvSessionDeleted      = "session.deleted"
-	EvMessageUpdated      = "message.updated"
+	EvSessionCreated = "session.created"
+	EvSessionUpdated = "session.updated"
+	EvSessionDeleted = "session.deleted"
+	EvMessageUpdated = "message.updated"
+	// EvMessageDeleted removes a message from the materialized transcript and from
+	// every client that has it. It is durable: a withdrawn message must not come
+	// back on restart, and must not reach the model on the next turn.
+	EvMessageDeleted      = "message.deleted"
 	EvTurnStarted         = "turn.started"
 	EvTurnFinished        = "turn.finished"
 	EvTurnFailed          = "turn.failed"
@@ -209,6 +213,11 @@ type SpawnOptions struct {
 	// has to be delegated to a model whose catalog entry says it receives them,
 	// whichever model that conversation happens to be using.
 	Model string
+	// FreshLine detaches the child from the caller's subagent chain: it is a new
+	// top-level line (depth 0) rather than one level deeper. Background skills
+	// such as @watch-task use it: they watch work elsewhere on their own line
+	// and must not inherit a depth budget the caller has already spent.
+	FreshLine bool
 }
 
 // SpawnResult is what a finished subagent hands back.
@@ -233,6 +242,7 @@ type SubagentTask struct {
 	Prompt  string       `json:"prompt"`
 	Attach  []Attachment `json:"attach,omitempty"`
 	Isolate bool         `json:"isolate,omitempty"`
+	Model   string       `json:"model,omitempty"`
 }
 
 // SpawnOutcome is one task's result, error included: a fan-out that fails halfway
@@ -511,6 +521,13 @@ type Prompt struct {
 	Text        string       `json:"text"`
 	Attachments []Attachment `json:"attachments,omitempty"`
 	Delivery    string       `json:"delivery,omitempty"` // queue | steer
+	// Context is background the turn needs but the person did not type: the
+	// workgroup brief (workdir, who plays which role) is the one that exists
+	// today. It is filed as a synthetic message rather than prepended to Text —
+	// Text is the bubble the transcript shows, and a role table pasted in front
+	// of "查看天气" reads as the person having typed a system prompt. Empty for
+	// an ordinary prompt.
+	Context string `json:"context,omitempty"`
 	// ArrivedAt is when a steer was handed to the running turn, which is what
 	// makes limits.steerForceAfter measurable: the wait a person experiences
 	// starts at their keystroke, not at the step that finally reads it. A prompt

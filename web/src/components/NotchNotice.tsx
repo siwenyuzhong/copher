@@ -54,7 +54,7 @@ export function NotchNotice() {
 
   const refreshCount = useCallback(async () => {
     try {
-      const res = await api<WakeWatchdogReport>("/api/ambient/wakewatchdog");
+      const res = await api<WakeWatchdogReport>("/api/ambient/wakewatchdog?done=1");
       setCount((res.completed || []).length + (res.failed || []).length);
     } catch {
       // 计数拿不到不影响这条通知本身，继续显示最新摘要。

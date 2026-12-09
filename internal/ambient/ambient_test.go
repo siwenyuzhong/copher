@@ -540,7 +540,7 @@ func TestWakeWatchdogGroupsOnlyWakeTasks(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Close() })
 
-	report := m.WakeWatchdog()
+	report := m.WakeWatchdog("")
 	if len(report.Running) != 1 || report.Running[0].ID != running.ID {
 		t.Fatalf("running wake tasks = %+v", report.Running)
 	}
@@ -566,7 +566,7 @@ func TestNoticeReachesWatchdog(t *testing.T) {
 	m.RecordNotice("后台技能 watch-task 已完成：watch-task", "看看任务跑得怎么样", "**结论**\n\n## 两个任务在跑\n- 一个卡在审批", false)
 	m.RecordNotice("后台技能 watch-task 失败：watch-task", "看看任务", "连不上服务器", true)
 
-	report := m.WakeWatchdog()
+	report := m.WakeWatchdog("")
 	if len(report.Completed) != 1 {
 		t.Fatalf("completed = %+v", report.Completed)
 	}
@@ -583,6 +583,114 @@ func TestNoticeReachesWatchdog(t *testing.T) {
 	}
 	if len(report.Failed) != 1 || report.Failed[0].Mode != NoticeMode {
 		t.Fatalf("failed = %+v", report.Failed)
+	}
+}
+
+// The notice card counts "N 项" for this round, and the task centre it opens has
+// to be that same round: a finished task created before the newest running one
+// belongs to an earlier round and stays out of both.
+func TestScopeToBatchKeepsOneRound(t *testing.T) {
+	e := newAmbientTestEnv(t)
+	now := time.Now().UTC()
+	old := ambientFixtureTask("ses_old", core.StateDone)
+	old.CreatedAt, old.UpdatedAt = now.Add(-2*time.Hour), now.Add(-2*time.Hour)
+	running := ambientFixtureTask("ses_running", core.StatusRunning)
+	running.CreatedAt, running.UpdatedAt = now, now
+	newer := ambientFixtureTask("ses_newer", core.StateDone)
+	newer.CreatedAt, newer.UpdatedAt = now.Add(time.Minute), now.Add(time.Minute)
+	writeAmbientState(t, e.stateDir, old, running, newer)
+	m, err := New(Deps{StateDir: e.stateDir, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	if got := m.WakeWatchdog(""); len(got.Completed) != 2 {
+		t.Fatalf("full report should still hold both finished tasks: %+v", got.Completed)
+	}
+	batch := m.ScopeToBatch()
+	if len(batch.Running) != 1 || batch.Running[0].ID != running.ID {
+		t.Fatalf("running = %+v", batch.Running)
+	}
+	if len(batch.Completed) != 1 || batch.Completed[0].ID != newer.ID {
+		t.Fatalf("completed in this round = %+v, want only %s", batch.Completed, newer.ID)
+	}
+}
+
+// Nothing is running: the whole list is the round the card just described.
+func TestScopeToBatchWithoutRunningKeepsEverything(t *testing.T) {
+	e := newAmbientTestEnv(t)
+	done := ambientFixtureTask("ses_done", core.StateDone)
+	failed := ambientFixtureTask("ses_failed", core.StateError)
+	writeAmbientState(t, e.stateDir, done, failed)
+	m, err := New(Deps{StateDir: e.stateDir, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	batch := m.ScopeToBatch()
+	if len(batch.Completed) != 1 || len(batch.Failed) != 1 {
+		t.Fatalf("batch without running tasks = %+v", batch)
+	}
+}
+
+// The task centre lists the whole history: a finished task does not disappear
+// because some other task happens to be running, and a deleted one is gone from
+// the report it lists from.
+func TestAllDoneKeepsHistoryWhileAnotherTaskRuns(t *testing.T) {
+	e := newAmbientTestEnv(t)
+	now := time.Now().UTC()
+	old := ambientFixtureTask("ses_old", core.StateDone)
+	old.CreatedAt, old.UpdatedAt = now.Add(-2*time.Hour), now.Add(-2*time.Hour)
+	gone := ambientFixtureTask("ses_gone", core.StateError)
+	gone.CreatedAt, gone.UpdatedAt = now.Add(-time.Hour), now.Add(-time.Hour)
+	running := ambientFixtureTask("ses_running", core.StatusRunning)
+	running.CreatedAt, running.UpdatedAt = now, now
+	writeAmbientState(t, e.stateDir, old, gone, running)
+	m, err := New(Deps{StateDir: e.stateDir, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	all := m.AllDone()
+	if len(all.Completed) != 1 || all.Completed[0].ID != old.ID {
+		t.Fatalf("completed history = %+v, want %s", all.Completed, old.ID)
+	}
+	if len(all.Failed) != 1 || all.Failed[0].ID != gone.ID {
+		t.Fatalf("failed history = %+v, want %s", all.Failed, gone.ID)
+	}
+	if len(all.Running) != 0 {
+		t.Fatalf("a history listing carries no running tasks: %+v", all.Running)
+	}
+	if err := m.DeleteTask(gone.ID); err != nil {
+		t.Fatalf("DeleteTask: %v", err)
+	}
+	if got := m.AllDone(); len(got.Failed) != 0 || len(got.Completed) != 1 {
+		t.Fatalf("deleted task still listed: %+v", got)
+	}
+}
+
+// A shell watching with the wake mode off only gets notices: an hours-old wake
+// task is not news, and popping it up on launch named the wrong thing.
+func TestWakeWatchdogScopedToNotices(t *testing.T) {
+	e := newAmbientTestEnv(t)
+	wake := ambientFixtureTask("ses_wake", core.StateError)
+	notice := ambientFixtureTask("ses_notice", core.StateError)
+	notice.Mode = NoticeMode
+	writeAmbientState(t, e.stateDir, wake, notice)
+	m, err := New(Deps{StateDir: e.stateDir, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	if got := m.WakeWatchdog(ScopeNotice); len(got.Failed) != 1 || got.Failed[0].ID != notice.ID {
+		t.Fatalf("notice scope = %+v, want only %s", got.Failed, notice.ID)
+	}
+	if got := m.WakeWatchdog(""); len(got.Failed) != 2 {
+		t.Fatalf("unscoped report = %+v, want both", got.Failed)
 	}
 }
 

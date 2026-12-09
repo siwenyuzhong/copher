@@ -21,7 +21,7 @@ import type {
   Waiting,
 } from "@/lib/types";
 
-export type Panel = null | "models" | "skills" | "tools" | "mcp" | "jobs" | "sentry" | "audit" | "files" | "vcs" | "terminal" | "remote" | "freetokens" | "settings" | "chain" | "preview" | "welcome" | "tree" | "flow" | "browser";
+export type Panel = null | "models" | "skills" | "tools" | "mcp" | "jobs" | "sentry" | "workgroup" | "audit" | "files" | "vcs" | "terminal" | "remote" | "freetokens" | "settings" | "chain" | "preview" | "welcome" | "tree" | "flow" | "browser";
 
 // 五套主题：深浅两色是界面自己长出来的，Monokai 是从编辑器里带来的那一套（底色 #272822、
 // 粉关键字黄字符串紫数字），米色是 #e8e4d9 那张暖亚麻纸配蓝黑墨水，粉色是 #fdf2f7 樱花纸
@@ -114,6 +114,10 @@ interface AppState {
   serverUp: boolean;
   version: string;
   workdir: string;
+  // 没选工作区的新任务会落在哪个目录：服务端把 os.TempDir 下的 copher-sessions 报上来，
+  // 于是 /tmp 与 Windows 的 %TEMP% 是同一个答案，前端不用按平台猜。空串表示服务端没报
+  // （老版本），此时草稿仍开在"没选工作区"上，等用户自己加一个。
+  scratchWorkspace: string;
   project: string;
   bootError: string;
   // 远程连接地址：手机端连的 copher serve 地址。桌面端为空（同源相对路径）。
@@ -180,6 +184,8 @@ interface AppState {
   sidebarWidth: number;
   // C 列（含欢迎页）的宽度，桌面端可拖左边缘调整；持久化到 localStorage。
   panelWidth: number;
+  // Bot群工作模式下群列（A 区右侧那一列）的宽度，两侧都可拖；持久化到 localStorage。
+  workgroupColWidth: number;
   // 字体覆盖：空串=跟随内置栈。UI 字体喂 --font-sans-stack（菜单/标题/正文/输入框），
   // 代码字体喂 --font-mono-stack（代码块/文件预览/工具输出/终端）。
   fontUI: string;
@@ -237,6 +243,9 @@ interface AppState {
   // 这里存的只是「刚在对话框里选过」的目录。选中后的提示语放在 Sidebar 自己的 useState 里，
   // 不跟 "选到时本组件早就卸载了" 的卸载时序和全局提示档期打架。
   pickWorkspaceDir: () => Promise<string | null>;
+  // 桌面版特有的「换目录」：壳弹原生目录框，选中的目录钉进草稿（并登记成一个分类）。
+  // 返回 null 表示取消或不在壳里 —— 两条路调用方都不用分别处理。
+  chooseDraftWorkspace: () => Promise<string | null>;
   // 手机端视图：当前停在哪个屏——"待办"（跨会话的审批与表单汇总，一屏全览）或
   // "任务"（会话列表与单会话对话）。桌面宽度不读这个字段，桌面布局原样不动。
   mobileTab: "home" | "tasks" | "settings";
@@ -277,13 +286,14 @@ interface AppState {
   // 把服务端更早的消息拼到当前列表前面。滚到顶时调，加载中/已到顶时直接返回。
   loadEarlier: () => Promise<void>;
   beginDraft: (location?: string) => void;
-  patchDraft: (p: Partial<{ agent: string; model: string; mode: string }>) => void;
+  // location 也在这里改：草稿开在系统临时目录上，换工作区就是在发送前换这条任务的目录。
+  patchDraft: (p: Partial<{ agent: string; model: string; mode: string; location: string }>) => void;
   patchSession: (id: string, body: Record<string, unknown>) => Promise<void>;
   deleteSession: (id: string) => Promise<void>;
   deleteSessions: (ids: string[]) => Promise<void>;
   forkSession: (id: string, messageID?: string, title?: string) => Promise<void>;
   setView: (id: string, flags: { pinned?: boolean; archived?: boolean }) => Promise<void>;
-  sendPrompt: (text: string, attachments?: any[], delivery?: string) => Promise<boolean>;
+  sendPrompt: (text: string, attachments?: any[], delivery?: string, context?: string) => Promise<boolean>;
   cancelQueued: (promptID: string) => Promise<void>;
   interrupt: () => Promise<void>;
   forceSteer: () => Promise<void>;
@@ -326,6 +336,8 @@ interface AppState {
   openAuditHost: (host: string) => void;
   setAuditHost: (host: string | null) => void;
   setQuote: (q: { name: string; text: string } | null) => void;
+  // 撤回一条消息：后端真的删除，后续模型上下文与重启后都不再包含它。
+  withdrawMessage: (sessionID: string, messageID: string) => Promise<void>;
   syncPrefs: () => void;
   setTheme: (v: Theme) => void;
   setLang: (v: string) => void;
@@ -337,6 +349,7 @@ interface AppState {
   setWelcomePersistent: (v: boolean) => void;
   setSidebarWidth: (w: number) => void;
   setPanelWidth: (w: number) => void;
+  setWorkgroupColWidth: (w: number) => void;
   setFontUI: (v: string) => void;
   setFontCode: (v: string) => void;
   setSidebarOpen: (open: boolean) => void;
@@ -537,12 +550,19 @@ const FLOW_AUTO_KEY = "copher_flow_auto";
 const WALLPAPER_KEY = "copher_wallpaper_v2";
 const WELCOME_PERSISTENT_KEY = "copher_welcome_persistent";
 const SIDEBAR_WIDTH_KEY = "copher_sidebar_width";
+const WORKGROUP_COL_WIDTH_KEY = "copher_workgroup_col_width";
 const PANEL_WIDTH_KEY = "copher_panel_width";
 // A 列（左侧任务栏）的拖动范围与默认宽度：260 是它一直以来的定宽，往下留到 208
 // 还能放下「工作区」那几个字的分类头，往上不比旧版窄屏断点更宽，免得对话列被挤没。
 export const SIDEBAR_WIDTH_MIN = 208;
 export const SIDEBAR_WIDTH_MAX = 420;
 export const SIDEBAR_WIDTH_DEFAULT = 260;
+// 工作群模式下并排在 A 区右侧的那一列（群成员 / 群任务 / 内置 Bot）的宽度：两侧都能拖，
+// 默认 320 是它一直以来的定宽；往下留到 260 仍放得下 Bot 名 + 能力徽标一行，
+// 往上到 560 再多就把对话列挤没了。
+export const WORKGROUP_COL_WIDTH_MIN = 260;
+export const WORKGROUP_COL_WIDTH_MAX = 560;
+export const WORKGROUP_COL_WIDTH_DEFAULT = 320;
 // C 列宽度拖动范围：太窄面板读不了，太宽挤压对话列。
 export const PANEL_WIDTH_MIN = 280;
 export const PANEL_WIDTH_MAX = 760;
@@ -556,6 +576,28 @@ const DEFAULT_WALLPAPER: Record<WallpaperZone, WallpaperConfig> = {
   b: { image: null, clarity: 35, position: [50, 50] },
   c: { image: null, clarity: 35, position: [50, 50] },
 };
+
+// 壁纸写盘去抖：图片是 base64 data URL，三区合起来可能好几 MB，JSON.stringify +
+// localStorage.setItem 在主线程上同步执行。清晰度滑块每拖一个像素就写一次的话，
+// 每次都要把这几 MB 重新序列化一遍，掉帧、百分比跟不上手。这里把写盘延迟到
+// 停止拖动之后；store 本身照旧立即更新，百分比与壁纸仍然逐帧跟手。
+let wallpaperSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function writeWallpaper() {
+  try {
+    localStorage.setItem(WALLPAPER_KEY, JSON.stringify(useStore.getState().wallpaper));
+  } catch {
+    // 图片 data URL 较大，私密模式/配额满时写不进去：这一会话里仍生效，不打断用户
+  }
+}
+
+// 窗口在去抖窗口内被关掉时，定时器来不及跑；pagehide 上把待写的一份补上。
+function flushWallpaper() {
+  if (!wallpaperSaveTimer) return;
+  clearTimeout(wallpaperSaveTimer);
+  wallpaperSaveTimer = null;
+  writeWallpaper();
+}
 
 function readWallpaper(): Record<WallpaperZone, WallpaperConfig> {
   const raw = readJSON<unknown>(WALLPAPER_KEY, null);
@@ -735,6 +777,7 @@ export const useStore = create<AppState>((set, get) => {
     let lastSeq = st.lastSeq;
     let jobsRev = st.jobsRev;
     let autoPreview: string | null = null;
+    let autoBrowser = false;
     const notices: { level: string; text: string }[] = [];
 
     for (const ev of batch) {
@@ -763,8 +806,24 @@ export const useStore = create<AppState>((set, get) => {
           messages = reduceEvent(messages, ev);
           break;
         }
+        case "message.deleted": {
+          // 撤回是删除，不是隐藏：回放历史事件和实时流都要把这条从消息列表摘掉，
+          // 否则旧的 message.updated 会在删除之后又把它加回来。
+          messages = reduceEvent(messages, ev);
+          break;
+        }
         case "tool.delta": {
           messages = reduceEvent(messages, ev);
+          // AI 一调 browser 就把右侧切到浏览器面板，让人当场看到它正在操作的页面。
+          // 按调用去重（换会话时 previewedCalls 统一清空），同一调用只顶开一次；
+          // 用 d.tool 而非 part 里的名字，流式第一帧就有，不用等到 done。
+          if (d.tool === "browser" && d.messageID && d.partID) {
+            const mark = `browser:${d.messageID}:${d.partID}`;
+            if (!previewedCalls.has(mark)) {
+              previewedCalls.add(mark);
+              autoBrowser = true;
+            }
+          }
           if (d.state === "done" && d.messageID && d.partID) {
             const msg = messages.find((m) => m.id === d.messageID);
             const part = (msg?.parts || []).find((p) => p && p.id === d.partID);
@@ -888,6 +947,13 @@ export const useStore = create<AppState>((set, get) => {
           // 一次事件可能带一条（todo 工具的单次调用），也可能带一批（回合结束时把
           // 遗留的进行中步骤一并收尾）。两种都按"逐条 upsert"处理，客户端不需要知道
           // 自己收到的是哪一种。
+          //
+          // 删除走的是同一个事件名但带 action=delete：逐条 upsert 的约定下，一条不再
+          // 被提及的步骤不会自己消失，必须显式说"这条没了"。
+          if (d.action === "delete" && typeof d.taskID === "string") {
+            tasks = tasks.filter((t) => t.id !== d.taskID);
+            break;
+          }
           const one = d.task as TaskItem | undefined;
           const many = Array.isArray(d.tasks) ? (d.tasks as TaskItem[]) : [];
           for (const t of one ? [one, ...many] : many) {
@@ -1027,6 +1093,8 @@ export const useStore = create<AppState>((set, get) => {
       // 刚落盘的文件有扩展名，kindOf 自己判得出来；留着上一份的类型提示只会盖住它。
       patch.previewMime = null;
     }
+    // 同一批里既写了文件又调了浏览器时，浏览器是"正在发生"的那件事，优先显示它。
+    if (autoBrowser) patch.panel = "browser";
     set(patch as Partial<AppState>);
 
     for (const n of notices) get().toast(n.text, n.level === "warn" || n.level === "error" ? "error" : "info");
@@ -1266,6 +1334,7 @@ export const useStore = create<AppState>((set, get) => {
     serverUp: true,
     version: "",
     workdir: "",
+    scratchWorkspace: "",
     workspaces: [],
     project: "",
     bootError: "",
@@ -1309,6 +1378,7 @@ export const useStore = create<AppState>((set, get) => {
     welcomePersistent: false,
     sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
     panelWidth: PANEL_WIDTH_DEFAULT,
+    workgroupColWidth: WORKGROUP_COL_WIDTH_DEFAULT,
     fontUI: "",
     fontCode: "",
     panel: null,
@@ -1366,6 +1436,7 @@ export const useStore = create<AppState>((set, get) => {
           defaultAgent: agents.default || "",
           configModel: config.model || "",
           workdir: config.workdir || "",
+          scratchWorkspace: config.scratchWorkspace || "",
           project: config.project || "",
           sessions: all,
           views: Object.fromEntries((views.views || []).map((v) => [v.sessionID, v])),
@@ -1689,7 +1760,8 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     // 「新建会话」不落库，只开本地草稿。带 location 时草稿钉在那个工作区（侧栏哪个组的
-    // 「+」被点，就落哪个目录）；不带则首次发送时按后端此刻的 serve -dir 落。
+    // 「+」被点，就落哪个目录）；不带则落在服务端报来的临时目录，也就是后端首次发送时
+    // 真会用的那个 —— 显示"还没选工作区"再让人补一步，等于把后端的默认值藏起来。
     beginDraft(location) {
       closeStream();
       const { defaultAgent, configModel, models } = get();
@@ -1702,7 +1774,12 @@ export const useStore = create<AppState>((set, get) => {
       const model = configModel || first?.ref || "";
       set({
         drafting: true,
-        draft: { agent: defaultAgent || "", model, mode: "default", location: location || "" },
+        draft: {
+          agent: defaultAgent || "",
+          model,
+          mode: "default",
+          location: location || get().scratchWorkspace || "",
+        },
         currentID: null,
         current: null,
         messages: [],
@@ -1772,6 +1849,10 @@ export const useStore = create<AppState>((set, get) => {
 
     // 分类头上那颗删除按钮走这里：逐条 DELETE 与单删同一条路，但状态只落一次、
     // 口播只报一条总数——几十条任务各弹一句"任务已删除"会把提示区淹掉。
+    //
+    // 每条删成功就先把这一条从列表里拿掉：以前是攒到全部删完才 set 一次，几十条的
+    // 分类（COPHER 那种四十多条的）在删的过程中界面上一条都不动，看着就是"点了没反应"，
+    // 用户以为坏了就再点一次。逐条更新让每一下删除都立刻看得见。
     async deleteSessions(ids) {
       const gone = new Set<string>();
       for (const id of ids) {
@@ -1779,14 +1860,14 @@ export const useStore = create<AppState>((set, get) => {
           await api(`/api/sessions/${id}`, { method: "DELETE" });
           markDeleted(id);
           gone.add(id);
+          const views = { ...get().views };
+          delete views[id];
+          set({ sessions: get().sessions.filter((s) => s.id !== id), views });
         } catch (e: any) {
           get().toast(String(e?.message || e), "error");
         }
       }
       if (!gone.size) return;
-      const views = { ...get().views };
-      for (const id of gone) delete views[id];
-      set({ sessions: get().sessions.filter((s) => !gone.has(s.id)), views });
       const cur = get().currentID;
       if (cur && gone.has(cur)) {
         closeStream();
@@ -1840,7 +1921,7 @@ export const useStore = create<AppState>((set, get) => {
 
     // 返回"这条消息发出去了没有"：正文和附件是用户唯一输过的东西，发送失败时调用方要
     // 把它们放回输入框，而不是让一次网络抖动吞掉整段草稿。
-    async sendPrompt(text, attachments, delivery) {
+    async sendPrompt(text, attachments, delivery, context) {
       let id = get().currentID;
       // 草稿在这里变成真会话：带了 location 就落在那个工作区（后端按目录推导 project），
       // 没带则按当前 serve -dir 落，即用户此刻所在的这个工作区。
@@ -1869,7 +1950,7 @@ export const useStore = create<AppState>((set, get) => {
       try {
         await api(`/api/sessions/${id}/prompt`, {
           method: "POST",
-          body: { text, attachments: attachments?.length ? attachments : undefined, delivery },
+          body: { text, attachments: attachments?.length ? attachments : undefined, delivery, context: context?.trim() ? context : undefined },
         });
       } catch (e: any) {
         if (e?.status === 409) get().toast("busy", "error");
@@ -2168,6 +2249,23 @@ export const useStore = create<AppState>((set, get) => {
       set({ quote: q });
     },
 
+    async withdrawMessage(sessionID, messageID) {
+      // 后端删除是真相：消息离开上下文与持久化投影。本地先摘掉气泡给出即时反馈，
+      // 失败则恢复；同时 SSE 会推来 message.deleted，让其它标签页也同步。
+      const before = get().messages;
+      set({ messages: before.filter((m) => m.id !== messageID) });
+      try {
+        await api(`/api/sessions/${sessionID}/messages/${encodeURIComponent(messageID)}`, {
+          method: "DELETE",
+        });
+      } catch (e: any) {
+        if (e?.status !== 401) {
+          set({ messages: before });
+          get().toast(String(e?.message || e), "error");
+        }
+      }
+    },
+
     // 只读不回写：用户没手动选过语言/主题时，不该替他把它钉死在存储里
     syncPrefs() {
       const splashOn = readJSON<boolean>(SPLASH_KEY, true);
@@ -2210,6 +2308,12 @@ export const useStore = create<AppState>((set, get) => {
           return typeof w === "number" && Number.isFinite(w)
             ? Math.max(PANEL_WIDTH_MIN, Math.min(PANEL_WIDTH_MAX, Math.round(w)))
             : PANEL_WIDTH_DEFAULT;
+        })(),
+        workgroupColWidth: (() => {
+          const w = readJSON<number>(WORKGROUP_COL_WIDTH_KEY, WORKGROUP_COL_WIDTH_DEFAULT);
+          return typeof w === "number" && Number.isFinite(w)
+            ? Math.max(WORKGROUP_COL_WIDTH_MIN, Math.min(WORKGROUP_COL_WIDTH_MAX, Math.round(w)))
+            : WORKGROUP_COL_WIDTH_DEFAULT;
         })(),
         fontUI,
         fontCode,
@@ -2267,12 +2371,15 @@ export const useStore = create<AppState>((set, get) => {
 
     setWallpaper(zone, patch) {
       const next = { ...get().wallpaper, [zone]: { ...get().wallpaper[zone], ...patch } };
+      // 立即更新内存态：UI 上的百分比、展示位置与壁纸都是读它渲染的，必须逐帧跟手。
       set({ wallpaper: next });
-      try {
-        localStorage.setItem(WALLPAPER_KEY, JSON.stringify(next));
-      } catch {
-        // 图片 data URL 较大，私密模式/配额满时写不进去：这一会话里仍生效，不打断用户
-      }
+      // 写盘去抖：拖动滑块时只在停手后落一次盘，避免每帧重新序列化几 MB 的 data URL。
+      if (wallpaperSaveTimer) clearTimeout(wallpaperSaveTimer);
+      // 写盘取最新的整份配置，而不是闭包里的 next（去抖窗口内可能又改了别的区）。
+      wallpaperSaveTimer = setTimeout(() => {
+        wallpaperSaveTimer = null;
+        writeWallpaper();
+      }, 250);
     },
 
     setWelcomePersistent(v) {
@@ -2304,6 +2411,16 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
 
+    setWorkgroupColWidth(w) {
+      const next = Math.max(WORKGROUP_COL_WIDTH_MIN, Math.min(WORKGROUP_COL_WIDTH_MAX, Math.round(w)));
+      set({ workgroupColWidth: next });
+      try {
+        localStorage.setItem(WORKGROUP_COL_WIDTH_KEY, JSON.stringify(next));
+      } catch {
+        // localStorage 不可用时仅本次会话生效
+      }
+    },
+
     setFontUI(v) {
       set({ fontUI: v });
       localStorage.setItem(FONT_UI_KEY, JSON.stringify(v));
@@ -2325,8 +2442,23 @@ export const useStore = create<AppState>((set, get) => {
       return pickFolder();
     },
 
+    // 新任务在选工作区之前就有地方落（系统临时目录），于是换目录不能走「换 serve -dir
+    // 并重启 sidecar」那条路 —— 那会把整个应用带去另一个目录。这里只换这条草稿的
+    // location：它的消息从此写进选中的目录，别的工作区不动。
+    async chooseDraftWorkspace() {
+      if (!isDesktop()) return null;
+      const dir = await pickFolder();
+      if (!dir) return null;
+      get().addWorkspace(dir);
+      if (get().drafting) get().patchDraft({ location: dir });
+      return dir;
+    },
+
     // 加的目录存 localStorage：不加不删就一直在，不受重启与换 serve 目录影响。
+    // 壳事件载荷的两种形状（目录 / Result 的 Err 对象）在 pickFolder 里已经收成
+    // 字符串或 null，这里再挡一次：非字符串进来只会得到 dir.trim is not a function。
     addWorkspace(dir) {
+      if (typeof dir !== "string") return;
       const path = dir.trim();
       if (!path) return;
       const next = [...new Set([...get().workspaces, path])];
@@ -2373,6 +2505,9 @@ export const useStore = create<AppState>((set, get) => {
     },
   };
 });
+
+// 壁纸写盘去抖的兜底：窗口关闭/刷新（含桌面壳退出）时把还没落盘的那一帧补上。
+if (typeof window !== "undefined") window.addEventListener("pagehide", flushWallpaper);
 
 // 侧栏要看到所有工作区的会话，而不只是 serve -dir 那一个：projectID=* 让不带 scope 的
 // master token 拿到全量（README 里 session-views / audit 也是这个约定）。

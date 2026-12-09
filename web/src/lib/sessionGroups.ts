@@ -53,19 +53,40 @@ export function buildSessionGroups(opts: {
   archivedLabel: string;
   ambientLabel?: string;
   currentLabel?: string;
+  // 群任务会话的 id：它们开在工作群区，A 区的任何分组（当前任务、唤醒模式、
+  // 目录分类）都不该再列一遍——同一个对话在两处各出现一次，用户分不清哪个是真的。
+  excludeIDs?: Set<string>;
+  // 「没选工作区」的任务落在服务端的系统临时目录里（见 store 的 scratchWorkspace）。
+  // 这类目录不参与组名推导：会话是按 projectID 摞在一起的，一条临时目录的会话会把
+  // 同项目其余几十条的公共祖卡拉到根上，分类名于是变成孤零零一个「/」。
+  scratchWorkspace?: string;
 }): ShownGroup[] {
   const { sessions, views, workdir, query, pinnedLabel, archivedLabel } = opts;
   const ambientLabel = opts.ambientLabel || "唤醒模式";
   const currentLabel = opts.currentLabel || "当前任务";
+  const exclude = opts.excludeIDs;
+  // 空壳会话不进侧栏：点「新对话」会在后端立刻建出一条会话，之后用户没发消息就走了，
+  // 它就永远停在「标题为空、没跑过任何回合」的样子。以前这种会话会顶着 ses_xxx 的 id
+  // 排在历史任务里，点开一片空白。判定要求两条同时成立——标题是空的**且**没有回合
+  // 记录——所以哪怕模型标题还没生成、但已经聊过一轮的会话（lastTurnOutcome 有值、
+  // usage 非零）照旧列出来，不会把真任务藏掉。
+  const isBlank = (s: Session) => {
+    if ((s.title || "").trim()) return false;
+    if (s.status === "running" || s.status === "waiting") return false;
+    if (s.lastTurnOutcome) return false;
+    const u = s.usage;
+    return !u || ((u.input || 0) === 0 && (u.output || 0) === 0 && (u.cacheRead || 0) === 0 && (u.cacheWrite || 0) === 0 && (u.cost || 0) === 0);
+  };
+  const base = (exclude?.size ? sessions.filter((s) => !exclude.has(s.id)) : sessions).filter((s) => !isBlank(s));
   const q = query.trim().toLowerCase();
   const filtered = q
-    ? sessions.filter(
+    ? base.filter(
         (s) =>
           (s.title || "").toLowerCase().includes(q) ||
           s.id.toLowerCase().includes(q) ||
           (s.model || "").toLowerCase().includes(q),
       )
-    : sessions;
+    : base;
 
   const current: Session[] = [];
   const pinned: Session[] = [];
@@ -91,6 +112,10 @@ export function buildSessionGroups(opts: {
       continue;
     }
     if (s.groupID?.startsWith("ambient:") || /^\[wake\]/.test(s.title || "")) {
+      // 老版本群任务是一条 wake 任务，标题被固定成 "[wake] 大家好，准备开工～" 或
+      // "[wake] # 团队任务：…"。这类会话在本地存档里已经没有 sessionID，只能按标题
+      // 认出来；它们归中部的工作群区，不进「唤醒模式」，否则同一个群在两处各列一遍。
+      if (/^\[wake\]\s*(大家好，准备开工|#\s*团队任务)/.test(s.title || "")) continue;
       ambient.push(s);
       continue;
     }
@@ -100,10 +125,18 @@ export function buildSessionGroups(opts: {
     else byProject.set(key, [s]);
   }
 
+  // 组名与组目录都只看「真工作区」：系统临时目录不参与，否则一条落在
+  // /var/folders 的会话会把同项目其它几十条的公共祖卡拉到根上。
+  const scratch = opts.scratchWorkspace || "";
+  // 整组都落在临时目录里时留空，让调用方退回 workdir/短 id：临时目录的末段
+  // 是一串随机字符，当项目名比不显示更糟。
+  const groupDirs = (list: Session[]): string[] =>
+    list.map((s) => s.location).filter((d) => !!d && d !== scratch);
+
   // 组名要让人看出是哪个项目，而 projectID 是一串哈希：优先用会话自带的目录，
   // 一个项目横跨几个子目录时命名到它们共同的祖先上。
   function nameOf(key: string, list: Session[]): { label: string; title: string } {
-    const ancestor = commonAncestor(list.map((s) => s.location));
+    const ancestor = commonAncestor(groupDirs(list));
     if (ancestor) return { label: baseName(ancestor) || ancestor, title: ancestor };
     if (workdir) return { label: baseName(workdir), title: workdir };
     return { label: shortRef(key) || key, title: key };
@@ -112,7 +145,7 @@ export function buildSessionGroups(opts: {
   const projects: ShownGroup[] = [];
   for (const [key, list] of byProject) {
     list.sort(byNewest);
-    const dir = commonAncestor(list.map((s) => s.location)) || workdir;
+    const dir = commonAncestor(groupDirs(list)) || workdir;
     projects.push({ key, list, dir, ...nameOf(key, list) });
   }
   // 组之间也按最新一条倒排，不然刚聊过的项目会卡在列表中间。

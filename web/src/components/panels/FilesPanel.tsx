@@ -10,6 +10,7 @@ import { rawURL, sidParam } from "@/lib/media";
 import { kindOf, usesRawBytes } from "@/lib/filekind";
 import { fmtBytes, langOfPath, relTime } from "@/lib/format";
 import { useStore } from "@/store/useStore";
+import { isDesktopNative } from "@/lib/desktop";
 import type { FsEntry, FsFile } from "@/lib/types";
 
 // 单次最多取这么多行：抽屉宽度有限，再多也只是让浏览器排版卡顿
@@ -32,6 +33,10 @@ export function FilesPanel() {
   // 甚至报一个与这条任务毫无关系的「no such file」。
   const location = useStore((s) => s.current?.location || s.draft.location || "");
   const workdir = useStore((s) => s.workdir);
+  // 桌面 C 列才铺满、才在半列里预览；手机端设置页是普通滚动区，样式退回原来的紧凑版。
+  // 放在 state 里，与服务端预渲染的“还没判定”那一帧保持一致（同 PanelHost）。
+  const [desktop, setDesktop] = useState(false);
+  useEffect(() => setDesktop(isDesktopNative()), []);
   const root = location || workdir || "";
   const [dir, setDir] = useState(root);
   const [filter, setFilter] = useState("");
@@ -91,9 +96,13 @@ export function FilesPanel() {
     }
   };
 
+  // 铺满只给桌面 C 列（PanelHost 那条定高宿主）：那里才有 C 区一半这块高度可量。
+  // 手机端的设置页是普通滚动区，列表仍是自己的 42vh，所以铺满的那几条类必须由
+  // desktop 开关放行，不能无条件写上 —— 否则同一个组件在手机上会得到 h-full
+  // 撑不开、flex-1 又顶着 auto 高度的一列，比原样更难看。
   return (
-    <div className="anim-fade space-y-2">
-      <div className={cn("flex items-center gap-1.5 rounded-[10px] border border-line bg-sunken px-1.5 py-1")}>
+    <div className={cn("anim-fade", desktop ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2")}>
+      <div className={cn("flex items-center gap-1.5 rounded-[10px] border border-line bg-sunken px-1.5 py-1", desktop && "shrink-0")}>
         <button
           onClick={goUp}
           disabled={!canUp}
@@ -114,7 +123,7 @@ export function FilesPanel() {
         </button>
       </div>
 
-      <div className="relative">
+      <div className={cn("relative", desktop && "shrink-0")}>
         <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
         <input
           value={filter}
@@ -134,19 +143,21 @@ export function FilesPanel() {
       </div>
 
       {list.loading ? (
-        <div className="flex items-center justify-center gap-2 py-8 text-[12px] text-faint">
+        <div className={cn("flex items-center justify-center gap-2 py-8 text-[12px] text-faint", desktop && "flex-1")}>
           <Spinner />
           {t("panel.loading")}
         </div>
       ) : list.error ? (
         <ErrorRow message={list.error} onRetry={list.reload} retryLabel={t("panel.retry")} />
       ) : shown.length === 0 ? (
-        <EmptyState
-          icon={entries.length ? <Search size={18} /> : <FolderOpen size={18} />}
-          text={entries.length ? t("panel.empty") : t("files.empty")}
-        />
+        <div className={cn("flex items-center justify-center", desktop && "flex-1")}>
+          <EmptyState
+            icon={entries.length ? <Search size={18} /> : <FolderOpen size={18} />}
+            text={entries.length ? t("panel.empty") : t("files.empty")}
+          />
+        </div>
       ) : (
-        <ul className="max-h-[42vh] space-y-px overflow-y-auto">
+        <ul className={cn("space-y-px overflow-y-auto", desktop ? "min-h-0 flex-1" : "max-h-[42vh]")}>
           {shown.map((e) => (
             <li key={e.path}>
               <button
@@ -185,6 +196,7 @@ export function FilesPanel() {
           loading={preview.loading}
           onRetry={preview.reload}
           onClose={() => setFile(null)}
+          desktop={desktop}
         />
       ) : null}
     </div>
@@ -198,6 +210,7 @@ function EntryPreview({
   loading,
   onRetry,
   onClose,
+  desktop,
 }: {
   entry: FsEntry;
   data: FsFile | null;
@@ -205,6 +218,8 @@ function EntryPreview({
   loading: boolean;
   onRetry: () => void;
   onClose: () => void;
+  // 桌面 C 列里占半列高；手机端仍是随内容走的卡片
+  desktop: boolean;
 }) {
   const t = useStore((s) => s.t);
   const [copied, setCopied] = useState(false);
@@ -279,7 +294,9 @@ function EntryPreview({
     </div>
   );
 
-  // 全屏时 fill 交给遮罩那一列：每一种格式都按 full/fill 铺满，不再只有 markdown 撑得起来
+  // 全屏时 fill 交给遮罩那一列；半列预览里也铺满那一半 —— 不传就是 52vh，比容器
+  // 高或矮都会在卡片里露出一截空白，或让正文自己再裹一层滚动条。手机端那份卡片
+  // 没有确定高度，fill 只会把 auto 高度撑成 0，所以只在桌面打开。
   const body = (
     <FileRender
       path={entry.path}
@@ -288,7 +305,7 @@ function EntryPreview({
       error={error}
       onRetry={onRetry}
       full={full}
-      fill={full}
+      fill={full || desktop}
     />
   );
 
@@ -305,9 +322,21 @@ function EntryPreview({
   }
 
   return (
-    <div className="anim-rise space-y-2 rounded-panel border border-line bg-surface px-2.5 py-2">
-      {head}
-      {meta}
+    // 预览钉在列表下方、占 C 区一半：h-1/2 量的是宿主的定高列，列表那一侧是 flex-1，
+    // 于是两边各得一半。shrink-0 落在那几行文字上，正文（FileRender 的 fill）吃掉
+    // 余下全部，不再按 52vh 截成一小块。手机端的容器没有确定高度，保持原样。
+    <div
+      className={cn(
+        "anim-rise rounded-panel border border-line bg-surface px-2.5 py-2",
+        desktop
+          ? "flex h-1/2 min-h-0 shrink-0 flex-col gap-1.5 overflow-hidden"
+          : "space-y-2",
+      )}
+    >
+      <div className={cn(desktop && "shrink-0 space-y-1")}>
+        {head}
+        {meta}
+      </div>
       {body}
     </div>
   );

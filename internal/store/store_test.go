@@ -20,6 +20,44 @@ func openTestStore(t *testing.T) *SQLite {
 	return st
 }
 
+func TestMessageDeletedRemovesProjection(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	sess := core.Session{
+		ID: "ses_delete", ProjectID: "prj_test", Location: "/tmp", Title: "withdraw",
+		Agent: "build", Model: "fake/echo", Status: core.StatusIdle,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateSession(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	msg := core.Message{
+		ID: "msg_gone", SessionID: sess.ID, Role: core.RoleUser,
+		Parts:     []*core.Part{{ID: "prt_1", Type: core.PartText, Text: "withdraw me", State: core.StateDone}},
+		CreatedAt: now,
+	}
+	if err := st.AppendEvent(ctx, sess.ID, core.Event{
+		Seq: 1, Type: core.EvMessageUpdated, Time: now, Data: msg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := st.Messages(ctx, sess.ID)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("before delete: msgs=%#v err=%v", msgs, err)
+	}
+	if err := st.AppendEvent(ctx, sess.ID, core.Event{
+		Seq: 2, Type: core.EvMessageDeleted, Time: now,
+		Data: map[string]any{"sessionID": sess.ID, "messageID": msg.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err = st.Messages(ctx, sess.ID)
+	if err != nil || len(msgs) != 0 {
+		t.Fatalf("after delete: msgs=%#v err=%v", msgs, err)
+	}
+}
+
 func TestSessionMessageAndApprovalRoundTrip(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()

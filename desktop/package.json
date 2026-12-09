@@ -1,7 +1,7 @@
 {
   "name": "copher-desktop",
   "private": true,
-  "version": "1.6.7",
+  "version": "1.7.12",
   "description": "Tauri desktop shell for copher: a window over copher serve",
   "type": "module",
   "scripts": {

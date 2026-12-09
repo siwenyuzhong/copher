@@ -2,9 +2,11 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Cpu,
+  FolderPlus,
   Languages,
   LayoutGrid,
   Loader,
@@ -16,21 +18,24 @@ import {
   Settings,
   Timer,
   Trash2,
+  Bot,
   Volume2,
   X,
   XCircle,
 } from "lucide-react";
 import { cn, Spin } from "./ui";
+import { ConfirmPopover } from "./ConfirmPopover";
 import { SessionRow } from "./sidebarSessionRow";
 import { PANELS, type IconType } from "./sidebarEntries";
 import { useGatewayUp } from "./freetokens";
 import { api } from "@/lib/api";
-import { ambientOpenTasks, isDesktopNative, onTasksRefresh, onWakeWatchdog, signalTasksRefresh } from "@/lib/desktop";
+import { ambientOpenTasks, isDesktopNative, onTasksRefresh, onWakeWatchdog, signalTaskDeleted, signalTasksRefresh } from "@/lib/desktop";
 import { fmtWhen } from "@/lib/format";
 import { AMBIENT_WAKE_GROUP, ARCHIVED, CURRENT_TASKS, HISTORY_START, WORKSPACES_START, buildSidebarGroups } from "@/lib/sessionGroups";
 import type { ShownGroup } from "@/lib/sessionGroups";
 import { COLLAPSED_KEY, readJSON, useStore } from "@/store/useStore";
 import type { Session } from "@/lib/types";
+import { groupSessionIDs, groupTaskIDs } from "@/lib/workgroup";
 import type { AmbientTask, WakeWatchdogReport } from "./AmbientTasks";
 import type { Key } from "@/lib/i18n";
 import type { Panel } from "@/store/useStore";
@@ -46,6 +51,8 @@ export function Sidebar() {
   const sessions = useStore((s) => s.sessions);
   const views = useStore((s) => s.views);
   const workdir = useStore((s) => s.workdir);
+  // 系统临时目录里的会话不参与分类名推导，否则同项目其它几十条的组名会掉到「/」。
+  const scratchWorkspace = useStore((s) => s.scratchWorkspace);
   const goldBadge = useStore((s) => s.goldBadge);
   const currentID = useStore((s) => s.currentID);
   const awaiting = useStore((s) => s.awaiting);
@@ -78,6 +85,8 @@ export function Sidebar() {
   const [draft, setDraft] = useState("");
   const [confirming, setConfirming] = useState<string | null>(null);
   const [confirmingGroup, setConfirmingGroup] = useState<string | null>(null);
+  // 删除确认浮层的锚点：Portal 到 body 后仍要贴在触发按钮旁，按钮元素存这里。
+  const [groupAnchor, setGroupAnchor] = useState<HTMLElement | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   // 搜索框平时收在工作区行右侧那颗放大镜里：常驻一条输入框会占掉一整个分类的高度，
   // 而搜索是偶尔才用的动作。点一下展开，点叉或 Esc 收回并清空。
@@ -110,28 +119,42 @@ export function Sidebar() {
   }, []);
   const gatewayUp = useGatewayUp(isDesktopNative());
   const [collapsed, setCollapsed] = useState<string[]>([]);
-  const [failedTasks, setFailedTasks] = useState<AmbientTask[]>([]);
-  const [confirmingFailedTask, setConfirmingFailedTask] = useState<string | null>(null);
-  const [deletingFailedTask, setDeletingFailedTask] = useState<string | null>(null);
+  // 侧栏的任务区展示全部已结束的后台任务：wake 任务与 watch-task 等后台技能交上来的
+  // notice 都在里面。done=1 才是完整历史（brief=1 只是看这一轮），所以这里必须用
+  // done=1，否则那 42 条成功记录只剩 4 条失败给用户看。
+  const [ambientTasks, setAmbientTasks] = useState<AmbientTask[]>([]);
+  const [confirmingTask, setConfirmingTask] = useState<string | null>(null);
+  const [deletingTask, setDeletingTask] = useState<string | null>(null);
+  const [taskAnchor, setTaskAnchor] = useState<HTMLElement | null>(null);
+  const [confirmingAmbientGroup, setConfirmingAmbientGroup] = useState<string | null>(null);
+  const [ambientGroupAnchor, setAmbientGroupAnchor] = useState<HTMLElement | null>(null);
+  const [deletingAmbientGroup, setDeletingAmbientGroup] = useState<string | null>(null);
 
-  const loadFailedTasks = useCallback(async () => {
+  const loadAmbientTasks = useCallback(async () => {
     try {
-      const report = await api<WakeWatchdogReport>("/api/ambient/wakewatchdog?brief=1");
-      setFailedTasks(report.failed || []);
+      // 不带 brief=1：那条路会清空每条的 Result，只剩摘要。这里的工作是列标题和
+      // 分组，Result 用不上，但和任务中心保持同一份数据，避免出现「这边有那边没有」。
+      const report = await api<WakeWatchdogReport>("/api/ambient/wakewatchdog?done=1");
+      // 群任务是 wake 任务的一种，但它的历史属于中部工作群区，不该混进 A 区的
+      // 「历史任务」。按本地记录的群任务 id 剔掉。
+      const groupIDs = groupTaskIDs();
+      setAmbientTasks(
+        [...(report.completed || []), ...(report.failed || [])].filter((tk) => !groupIDs.has(tk.id)),
+      );
     } catch {
       return;
     }
   }, []);
 
   useEffect(() => {
-    void loadFailedTasks();
-    const offRefresh = onTasksRefresh(() => void loadFailedTasks());
-    const offWatchdog = onWakeWatchdog(() => void loadFailedTasks());
+    void loadAmbientTasks();
+    const offRefresh = onTasksRefresh(() => void loadAmbientTasks());
+    const offWatchdog = onWakeWatchdog(() => void loadAmbientTasks());
     return () => {
       offRefresh?.();
       offWatchdog?.();
     };
-  }, [loadFailedTasks]);
+  }, [loadAmbientTasks]);
 
   // 折叠是这台机器的浏览习惯，不进 store 的初值：静态产物在服务端预渲染时没有
   // localStorage，两边读出的第一帧不一样会让整棵树 hydration 对不上。
@@ -172,15 +195,18 @@ export function Sidebar() {
   }
 
   const searching = query.trim() !== "";
-  const sessionIDs = useMemo(() => new Set(sessions.map((s) => s.id)), [sessions]);
   const q = query.trim().toLowerCase();
-  const missingFailedTasks = failedTasks.filter((task) => {
-    if (task.sessionID && sessionIDs.has(task.sessionID)) return false;
+  const visibleTasks = ambientTasks.filter((task) => {
+    // 全部终态任务都进侧栏：wake 任务有 sessionID，watch-task 交上来的 notice 没有。
+    // 不能因为「会话那一行已经在侧栏里」就把任务藏掉——那样 38 条 wake 成功记录
+    // 又只剩 4 条 notice 失败，正是这次要修的问题。
     if (!q) return true;
     return [task.input, task.resultBrief, task.progress, task.sessionID, task.id].some((value) =>
       (value || "").toLowerCase().includes(q),
     );
   });
+  const visibleDone = visibleTasks.filter((task) => task.status === "done");
+  const visibleFailed = visibleTasks.filter((task) => task.status !== "done");
 
   const groups = useMemo(
     () =>
@@ -199,8 +225,11 @@ export function Sidebar() {
         workspacesLabel: t("session.workspaces"),
         historyLabel: t("session.history"),
         historyTasksLabel: t("session.historyTasks"),
+        scratchWorkspace,
+        // 群任务会话不在 A 区的任何分组里出现：它们属于中部的工作群区。
+        excludeIDs: groupSessionIDs(),
       }),
-    [sessions, query, views, workdir, t, workspaces],
+    [sessions, query, views, workdir, t, workspaces, scratchWorkspace],
   );
 
   useEffect(() => {
@@ -221,7 +250,7 @@ export function Sidebar() {
   async function refreshHistory() {
     setRefreshing(true);
     try {
-      await Promise.all([refreshSessionsAll(), refreshAwaiting(), loadFailedTasks()]);
+      await Promise.all([refreshSessionsAll(), refreshAwaiting(), loadAmbientTasks()]);
     } finally {
       setRefreshing(false);
     }
@@ -235,19 +264,39 @@ export function Sidebar() {
     return () => cancelAnimationFrame(id);
   }, [searchOpen]);
 
-  async function deleteFailedTask(task: AmbientTask) {
-    if (deletingFailedTask) return;
-    setConfirmingFailedTask(null);
-    setDeletingFailedTask(task.id);
+  async function deleteTask(task: AmbientTask) {
+    if (deletingTask) return;
+    setConfirmingTask(null);
+    setDeletingTask(task.id);
     try {
       await api(`/api/ambient/tasks/${encodeURIComponent(task.id)}`, { method: "DELETE" });
-      setFailedTasks((prev) => prev.filter((item) => item.id !== task.id));
+      setAmbientTasks((prev) => prev.filter((item) => item.id !== task.id));
+      signalTaskDeleted(task.id);
       signalTasksRefresh();
       toast(t("tasks.deleted"), "success");
     } catch (e: any) {
       toast(e?.message || t("tasks.deleteFailed"), "error");
     } finally {
-      setDeletingFailedTask(null);
+      setDeletingTask(null);
+    }
+  }
+
+  // 整组删除走现有单条 DELETE：没有为侧栏单独开后端协议。全部成功后一次广播。
+  async function deleteAmbientGroup(key: string, tasks: AmbientTask[]) {
+    if (deletingTask || deletingAmbientGroup) return;
+    setConfirmingAmbientGroup(null);
+    setDeletingAmbientGroup(key);
+    try {
+      await Promise.all(tasks.map((task) => api(`/api/ambient/tasks/${encodeURIComponent(task.id)}`, { method: "DELETE" })));
+      const ids = new Set(tasks.map((task) => task.id));
+      setAmbientTasks((prev) => prev.filter((item) => !ids.has(item.id)));
+      tasks.forEach((task) => signalTaskDeleted(task.id));
+      signalTasksRefresh();
+      toast(t("tasks.deleted"), "success");
+    } catch (e: any) {
+      toast(e?.message || t("tasks.deleteFailed"), "error");
+    } finally {
+      setDeletingAmbientGroup(null);
     }
   }
 
@@ -336,6 +385,7 @@ export function Sidebar() {
               <button
                 onClick={(e) => {
                   e.stopPropagation();
+                  setGroupAnchor(e.currentTarget);
                   setConfirmingGroup(confirmingGroup === g.key ? null : g.key);
                 }}
                 title={t("session.deleteGroup")}
@@ -363,31 +413,22 @@ export function Sidebar() {
             </span>
           </div>
           {confirmingGroup === g.key ? (
-            <div
-              className="anim-rise absolute right-1 top-8 z-30 w-56 rounded-lg border border-line bg-surface p-2 shadow-pop"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <p className="mb-2 text-[11.5px] leading-snug text-muted">
-                {t("session.confirmDeleteGroup", { label: g.label, n: g.list.length })}
-              </p>
-              <div className="flex justify-end gap-1.5">
-                <button
-                  onClick={() => setConfirmingGroup(null)}
-                  className="rounded-md px-2 py-1 text-[11.5px] text-muted hover:bg-raised"
-                >
-                  {t("common.cancel")}
-                </button>
-                <button
-                  onClick={() => {
-                    setConfirmingGroup(null);
-                    void deleteSessions(g.list.map((s) => s.id));
-                  }}
-                  className="rounded-md bg-err px-2 py-1 text-[11.5px] text-white hover:opacity-90"
-                >
-                  {t("common.delete")}
-                </button>
-              </div>
-            </div>
+            <ConfirmPopover
+              anchorEl={groupAnchor}
+              message={
+                <p className="mb-2 text-[11.5px] leading-snug text-muted">
+                  {t("session.confirmDeleteGroup", { label: g.label, n: g.list.length })}
+                </p>
+              }
+              onCancel={() => setConfirmingGroup(null)}
+              onConfirm={() => {
+                setConfirmingGroup(null);
+                void deleteSessions(g.list.map((s) => s.id));
+              }}
+              cancelLabel={t("common.cancel")}
+              deleteLabel={t("common.delete")}
+              width={224}
+            />
           ) : null}
           {folded ? null : (
             <div className="space-y-0.5">
@@ -458,19 +499,31 @@ export function Sidebar() {
       </div>
 
       <div className="space-y-2 px-3 pb-2 pt-1">
+        {/* 新对话：主按钮沿用默认工作路径（草稿落系统临时目录）。 */}
         <button
           onClick={() => beginDraft()}
-          aria-label={t("session.new")}
-          title={t("session.new")}
+          aria-label={t("session.newChat")}
+          title={t("session.newChat")}
           className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-raised text-[12.5px] font-medium text-fg transition-all hover:border-line-strong hover:bg-sunken active:scale-[0.99]"
         >
-          <MessageSquarePlus size={14} className="text-fg" />
-          {t("session.new")}
+          <MessageSquarePlus size={14} className="shrink-0 text-fg" />
+          {t("session.newChat")}
         </button>
 
         {/* 模型与定时任务原本在顶栏最右边，和设置挤在一排；它们其实是任务栏这边的入口，
-            所以放到了「新任务」下面，紧跟其后是「更多」。整组只画这一处。 */}
+            所以放到了「新对话」下面，紧跟其后是「更多」。整组只画这一处。 */}
         <div className="space-y-0.5">
+          {/* 新任务：单独选工作区——点它弹原生目录框，选中即以该目录开新任务，不改
+              serve 的 cwd。放在「模型」上方。 */}
+          <button
+            onClick={() => void addWorkspaceDir()}
+            aria-label={t("session.newInWorkspace")}
+            title={t("session.newInWorkspace")}
+            className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13.5px] text-muted transition-colors hover:bg-raised/60 hover:text-fg"
+          >
+            <FolderPlus size={15} className="shrink-0" />
+            <span className="truncate">{t("session.new")}</span>
+          </button>
           {NAV_ROWS.map(({ id, icon: Icon, label }) => (
             <button
               key={id}
@@ -499,6 +552,20 @@ export function Sidebar() {
           >
             <Radar size={14} className="shrink-0" />
             <span className="truncate">{t("nav.sentry")}</span>
+          </button>
+          {/* 工作群：C 区的一列（panel === "workgroup"），在哨兵Bot 下方。多 Bot 协作编排：
+              把不同 Agent 编进一个群，为群任务分配思考 / 执行 / 测试验收角色。 */}
+          <button
+            onClick={() => setPanel(panel === "workgroup" ? (welcomePersistent ? "welcome" : null) : "workgroup")}
+            title={t("nav.workgroup")}
+            aria-label={t("nav.workgroup")}
+            className={cn(
+              "flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors",
+              panel === "workgroup" ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+            )}
+          >
+            <Bot size={14} className="shrink-0" />
+            <span className="truncate">{t("nav.workgroup")}</span>
           </button>
           <div ref={moreRef} className={cn("relative", moreOpen && "z-50")}>
             <button
@@ -758,74 +825,120 @@ export function Sidebar() {
           });
         })()}
 
-        {missingFailedTasks.length ? (
-          <div className="group relative mb-2" data-group="ambient:failed">
-            <div className="flex items-center gap-1 rounded-md bg-group-bg px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-group">
-              <XCircle size={12} className="shrink-0 text-err" />
-              <span className="min-w-0 truncate">{t("tasks.failedTasks")}</span>
-              <span className="ml-auto font-mono">{missingFailedTasks.length}</span>
-            </div>
-            <div className="space-y-0.5">
-              {missingFailedTasks.map((task) => (
-                <div
-                  key={task.id}
-                  className="group/failed relative rounded-lg transition-colors hover:bg-raised/60"
+        {/* 后台任务：完成与失败两组与历史任务分类同一套头部——可折叠，可整组删除。
+            watch-task 等 notice 没有 sessionID，仍留在「失败」组里，不按会话过滤。 */}
+        {[
+          { key: "completed", label: t("tasks.groupCompleted"), icon: CheckCircle2, tasks: visibleDone, done: true },
+          { key: "failed", label: t("tasks.failedTasks"), icon: XCircle, tasks: visibleFailed, done: false },
+        ].map((group) =>
+          group.tasks.length ? (
+            <div key={group.key} className="group relative mb-2" data-group={`ambient:${group.key}`}>
+              <div
+                onClick={() => toggleCollapse(`ambient:${group.key}`)}
+                title={group.label}
+                className="flex cursor-pointer items-center gap-1 rounded-md bg-group-bg px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-group transition-colors hover:bg-raised/60 hover:text-fg"
+              >
+                {isFolded(`ambient:${group.key}`) ? <ChevronRight size={12} className="shrink-0" /> : <ChevronDown size={12} className="shrink-0" />}
+                <group.icon size={12} className={cn("shrink-0", group.done ? "text-ok" : "text-err")} />
+                <span className="min-w-0 truncate">{group.label}</span>
+                <span className="ml-auto font-sans text-[10px] font-normal text-fg/70">{group.tasks.length}</span>
+                {/* 这组是后台任务分类，没有工作目录可建新任务，所以不画「+」；
+                    只有和历史分类一致的整组删除。 */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setAmbientGroupAnchor(e.currentTarget);
+                    setConfirmingAmbientGroup(confirmingAmbientGroup === group.key ? null : group.key);
+                  }}
+                  title={t("session.deleteGroup")}
+                  aria-label={t("session.deleteGroup")}
+                  disabled={deletingAmbientGroup !== null}
+                  className={cn(
+                    "rounded p-0.5 text-faint opacity-0 transition-opacity hover:bg-err-soft hover:text-err group-hover:opacity-100 disabled:cursor-not-allowed",
+                    confirmingAmbientGroup === group.key && "opacity-100",
+                  )}
                 >
-                  <button
-                    type="button"
-                    onClick={() => void ambientOpenTasks()}
-                    title={t("tasks.title")}
-                    className="w-full cursor-pointer rounded-lg px-2.5 py-2 pr-8 text-left"
+                  {deletingAmbientGroup === group.key ? <Loader size={11} className="animate-spin" /> : <Trash2 size={12} />}
+                </button>
+              </div>
+              {confirmingAmbientGroup === group.key ? (
+                <ConfirmPopover
+                  anchorEl={ambientGroupAnchor}
+                  message={
+                    <p className="mb-2 text-[11.5px] leading-snug text-muted">
+                      {t("session.confirmDeleteGroup", { label: group.label, n: group.tasks.length })}
+                    </p>
+                  }
+                  onCancel={() => setConfirmingAmbientGroup(null)}
+                  onConfirm={() => void deleteAmbientGroup(group.key, [...group.tasks])}
+                  cancelLabel={t("common.cancel")}
+                  deleteLabel={t("common.delete")}
+                  width={224}
+                />
+              ) : null}
+              {isFolded(`ambient:${group.key}`) ? null : (
+              <div className="space-y-0.5">
+                {group.tasks.map((task) => (
+                  <div
+                    key={task.id}
+                    className="group/failed relative rounded-lg transition-colors hover:bg-raised/60"
                   >
-                    <div className="flex items-center gap-1.5">
-                      <XCircle size={13} className="shrink-0 text-err" />
-                      <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted">{task.input || task.sessionID || task.id}</span>
-                      <span className="shrink-0 text-[10px] text-faint">{fmtWhen(task.updatedAt)}</span>
-                    </div>
-                    <div className="mt-0.5 truncate pl-3 text-[10.5px] text-faint">
-                      {task.resultBrief || task.progress || t("tasks.statusFailed")}
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmingFailedTask(confirmingFailedTask === task.id ? null : task.id)}
-                    title={t("tasks.delete")}
-                    aria-label={t("tasks.delete")}
-                    disabled={deletingFailedTask !== null}
-                    className={cn(
-                      "absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-faint opacity-0 transition-opacity hover:bg-err-soft hover:text-err focus:opacity-100 group-hover/failed:opacity-100 disabled:cursor-not-allowed",
-                      (confirmingFailedTask === task.id || deletingFailedTask === task.id) && "opacity-100",
-                    )}
-                  >
-                    {deletingFailedTask === task.id ? <Loader size={11} className="animate-spin" /> : <Trash2 size={11} />}
-                  </button>
-                  {confirmingFailedTask === task.id ? (
-                    <div
-                      className="anim-rise absolute right-1 top-8 z-30 w-48 rounded-lg border border-line bg-surface p-2 shadow-pop"
-                      onClick={(e) => e.stopPropagation()}
+                    <button
+                      type="button"
+                      onClick={() => void ambientOpenTasks()}
+                      title={t("tasks.title")}
+                      className="w-full cursor-pointer rounded-lg px-2.5 py-2 pr-8 text-left"
                     >
-                      <p className="mb-2 text-[11.5px] leading-snug text-muted">{t("tasks.confirmDelete")}</p>
-                      <div className="flex justify-end gap-1.5">
-                        <button
-                          onClick={() => setConfirmingFailedTask(null)}
-                          className="rounded-md px-2 py-1 text-[11.5px] text-muted hover:bg-raised"
-                        >
-                          {t("common.cancel")}
-                        </button>
-                        <button
-                          onClick={() => void deleteFailedTask(task)}
-                          className="rounded-md bg-err px-2 py-1 text-[11.5px] text-white hover:opacity-90"
-                        >
-                          {t("common.delete")}
-                        </button>
+                      <div className="flex items-center gap-1.5">
+                        {group.done ? (
+                          <CheckCircle2 size={13} className="shrink-0 text-ok" />
+                        ) : (
+                          <XCircle size={13} className="shrink-0 text-err" />
+                        )}
+                        <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted">
+                          {task.input || task.resultBrief || task.progress || task.sessionID || task.id}
+                        </span>
+                        <span className="shrink-0 text-[10px] text-faint">{fmtWhen(task.updatedAt)}</span>
                       </div>
-                    </div>
-                  ) : null}
-                </div>
-              ))}
+                      <div className="mt-0.5 truncate pl-3 text-[10.5px] text-faint">
+                        {task.resultBrief || task.progress || (group.done ? t("tasks.statusDone") : t("tasks.statusFailed"))}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        setTaskAnchor(e.currentTarget);
+                        setConfirmingTask(confirmingTask === task.id ? null : task.id);
+                      }}
+                      title={t("tasks.delete")}
+                      aria-label={t("tasks.delete")}
+                      disabled={deletingTask !== null}
+                      className={cn(
+                        "absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-faint opacity-0 transition-opacity hover:bg-err-soft hover:text-err focus:opacity-100 group-hover/failed:opacity-100 disabled:cursor-not-allowed",
+                        (confirmingTask === task.id || deletingTask === task.id) && "opacity-100",
+                      )}
+                    >
+                      {deletingTask === task.id ? <Loader size={11} className="animate-spin" /> : <Trash2 size={11} />}
+                    </button>
+                    {confirmingTask === task.id ? (
+                      <ConfirmPopover
+                        anchorEl={taskAnchor}
+                        message={<p className="text-[11.5px] leading-snug text-muted">{t("tasks.confirmDelete")}</p>}
+                        onCancel={() => setConfirmingTask(null)}
+                        onConfirm={() => void deleteTask(task)}
+                        cancelLabel={t("common.cancel")}
+                        deleteLabel={t("common.delete")}
+                        width={192}
+                      />
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+              )}
             </div>
-          </div>
-        ) : null}
+          ) : null,
+        )}
       </div>
       )}
 

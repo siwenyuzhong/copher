@@ -71,6 +71,12 @@ type Manager struct {
 
 	mu     sync.RWMutex
 	runner core.Runner
+	// runtimes are the external agent programs a session may run in instead of
+	// the built-in engine, keyed by the name an agent config names. The built-in
+	// runner stays the default: only an agent that asked for a runtime gets one,
+	// and only while that runtime reports itself available, so a missing binary
+	// degrades to the engine rather than failing every turn of that agent.
+	runtimes map[string]runtimeEntry
 	// instantSkill answers a prompt made only of @mentions of skills that run on
 	// their own line (watch-task and friends). The desktop has no TUI-side
 	// interception, so without this the prompt lands in the inbox behind the
@@ -209,6 +215,58 @@ func (m *Manager) agentRunner() core.Runner {
 	return m.runner
 }
 
+// runtimeEntry is one external runtime a session may be routed to.
+type runtimeEntry struct {
+	runner    core.Runner
+	available func() bool
+}
+
+// SetRuntime registers an external agent runtime under the name an agent
+// config uses. Available is consulted per turn rather than at registration,
+// because the binary can be installed or removed while the server runs and a
+// turn is the first place that would notice.
+func (m *Manager) SetRuntime(name string, r core.Runner, available func() bool) {
+	m.mu.Lock()
+	if m.runtimes == nil {
+		m.runtimes = map[string]runtimeEntry{}
+	}
+	m.runtimes[name] = runtimeEntry{runner: r, available: available}
+	m.mu.Unlock()
+}
+
+// runnerFor returns the runner a session's agent asks for.
+//
+// The agent's Runtime field names an external program; anything else — empty,
+// unknown, or a runtime whose binary is not on this machine — falls back to the
+// built-in engine. That fallback is deliberate rather than an error: an agent
+// configured for a runtime that is not installed should still answer, and a
+// turn that fails with "binary not found" reads to a person as the assistant
+// being broken rather than as one feature being unavailable.
+func (m *Manager) runnerFor(agent string) core.Runner {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if name := m.runtimeFor(agent); name != "" {
+		if entry, ok := m.runtimes[name]; ok && entry.runner != nil {
+			if entry.available == nil || entry.available() {
+				return entry.runner
+			}
+		}
+	}
+	return m.runner
+}
+
+// runtimeFor reads the runtime an agent config names. It takes the read lock
+// itself or not at all; callers below hold it.
+func (m *Manager) runtimeFor(agent string) string {
+	if m.cfg == nil {
+		return ""
+	}
+	if ag, ok := m.cfg.Agent(agent); ok {
+		return ag.Runtime
+	}
+	return ""
+}
+
 // SetInstantSkill installs the hook that answers standalone @mentions of
 // background skills outside the normal turn queue. Nil disables it.
 func (m *Manager) SetInstantSkill(fn func(context.Context, core.Host, string) bool) {
@@ -298,6 +356,16 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (core.Session, err
 	loc := in.Location
 	if loc == "" {
 		loc = m.cfg.Workdir
+	}
+	// 没带目录的会话落在系统临时目录下的一个专属子目录里，而不是 serve -dir 那个
+	// 工作区：桌面端「新任务」在选工作区之前就能直接发，没人想在启动 copher 的
+	// 那个仓库里不知不觉建出一堆会话、改到里面的文件。专属子目录（copher-sessions）
+	// 既是所有者能写的地方，也让这些会话的文件不乱撒在 /tmp 根上。
+	if in.Location == "" {
+		loc = ScratchLocation()
+		if err := os.MkdirAll(loc, 0o700); err != nil {
+			return core.Session{}, fmt.Errorf("create scratch workspace %s: %w", loc, err)
+		}
 	}
 	mode := in.Mode
 	if mode == "" {
@@ -424,6 +492,34 @@ func (m *Manager) Move(ctx context.Context, sid, location string) (core.Session,
 		return core.Session{}, err
 	}
 	if err := a.MoveTo(abs); err != nil {
+		return core.Session{}, err
+	}
+	return a.Meta(), nil
+}
+
+// ScratchLocation is the directory a session works in when it was created without
+// one: a folder of its own under the system temp directory, which is /tmp on Unix
+// and %TEMP% on Windows. The same call answers both, so a fresh task on a Windows
+// machine does not land in a Unix path that does not exist there. It is exported
+// because /api/config reports it: the composer names the directory a new task will
+// use before the task exists, and only this call knows which temp directory that is.
+func ScratchLocation() string {
+	return filepath.Join(os.TempDir(), "copher-sessions")
+}
+
+// SetProjectFiles moves a session to another project on disk — the tenant it lists
+// under and whose usage its turns are filed as. The caller owns the policy of when
+// that is right (moving a session into another workspace); this only keeps it.
+func (m *Manager) SetProject(ctx context.Context, sid, project string) (core.Session, error) {
+	project = strings.TrimSpace(project)
+	if project == "" {
+		return core.Session{}, errors.New("project is empty")
+	}
+	a, err := m.Get(ctx, sid)
+	if err != nil {
+		return core.Session{}, err
+	}
+	if err := a.SetProject(project); err != nil {
 		return core.Session{}, err
 	}
 	return a.Meta(), nil
@@ -562,6 +658,19 @@ func (m *Manager) agentBudget(agentName string) int {
 	return ag.DepthBudget()
 }
 
+// maxNestingDepth is the hard ceiling on how deep a delegation tree may go,
+// whatever budget an agent or a fresh line was given. It is the real nesting, not
+// the budget: a background line restarts the budget but is still one more level.
+const maxNestingDepth = 8
+
+// childDepth is the depth stamped on a spawned session: one level below its
+// caller, always. A fresh line does not reset it — see delegatable: the depth is
+// what keeps a self-spawning skill from descending forever, so it has to count the
+// real tree rather than the budget the line was handed.
+func childDepth(parent core.Session) int {
+	return parent.Depth + 1
+}
+
 // Spawn creates a child session, runs it to completion and returns its final
 // assistant text plus the actions that produced it. While it runs, the child's
 // ephemeral events are forwarded to opts.OnDelta: progress arrives, but nothing is
@@ -570,7 +679,7 @@ func (m *Manager) agentBudget(agentName string) int {
 // opts.Isolate sends the child into a private copy of the working tree instead of
 // the shared one, and its changes come back as a patch.
 func (m *Manager) Spawn(ctx context.Context, parent core.Session, agentName, prompt string, opts core.SpawnOptions) (core.SpawnResult, error) {
-	if err := m.delegatable(parent, agentName); err != nil {
+	if err := m.delegatable(parent, agentName, opts.FreshLine); err != nil {
 		return core.SpawnResult{}, err
 	}
 	if !opts.Isolate {
@@ -581,13 +690,30 @@ func (m *Manager) Spawn(ctx context.Context, parent core.Session, agentName, pro
 
 // delegatable is what every child run answers before anything is opened: a chain
 // that has spent its depth, or an agent that is not for delegation, says so here
-// rather than after a checkout has been made.
-func (m *Manager) delegatable(parent core.Session, agentName string) error {
-	budget := m.agentBudget(parent.Agent)
-	if budget >= 0 && parent.Depth >= budget {
+// rather than after a checkout has been made. A fresh line (a background skill
+// watching work elsewhere) starts a new chain at depth 0, so it is never refused
+// for the caller's spent budget; only the agent's existence and mode still apply.
+//
+// The ceiling below applies to a fresh line as well, and it is on the real nesting
+// rather than on the budget: a background skill spawned from a background skill is
+// still one more level of the same tree, however independent each line is meant to
+// be. Without it a skill that is itself handed a @ of that skill descends without
+// end — each level re-spawning the next, each prompt carrying a copy of the body —
+// which is not a hypothetical: one afternoon of it left a thousand child sessions
+// and 4 GB of duplicated prompts in a single database.
+func (m *Manager) delegatable(parent core.Session, agentName string, freshLine bool) error {
+	if parent.Depth >= maxNestingDepth {
 		return fmt.Errorf(
 			"subagent depth limit reached: %s sits at depth %d and may open %d level(s)",
-			parent.Agent, parent.Depth, budget)
+			parent.Agent, parent.Depth, maxNestingDepth)
+	}
+	if !freshLine {
+		budget := m.agentBudget(parent.Agent)
+		if budget >= 0 && parent.Depth >= budget {
+			return fmt.Errorf(
+				"subagent depth limit reached: %s sits at depth %d and may open %d level(s)",
+				parent.Agent, parent.Depth, budget)
+		}
 	}
 	ag, ok := m.cfg.Agent(agentName)
 	if !ok {
@@ -648,7 +774,7 @@ type runAt struct {
 }
 
 func (m *Manager) spawn(ctx context.Context, parent core.Session, agentName, prompt string, opts core.SpawnOptions, at runAt) (core.SpawnResult, error) {
-	if err := m.delegatable(parent, agentName); err != nil {
+	if err := m.delegatable(parent, agentName, opts.FreshLine); err != nil {
 		return core.SpawnResult{}, err
 	}
 	ag, _ := m.cfg.Agent(agentName)
@@ -688,7 +814,7 @@ func (m *Manager) spawn(ctx context.Context, parent core.Session, agentName, pro
 		Location:    at.location,
 		SandboxRoot: at.root,
 		ProjectID:   parent.ProjectID,
-		Depth:       parent.Depth + 1,
+		Depth:       childDepth(parent),
 	})
 	if err != nil {
 		return core.SpawnResult{}, err
@@ -856,6 +982,9 @@ func (m *Manager) SpawnAll(ctx context.Context, parent core.Session, tasks []cor
 			o := opts
 			o.Attach = t.Attach
 			o.Isolate = opts.Isolate || t.Isolate
+			if t.Model != "" {
+				o.Model = t.Model
+			}
 			res, err := m.Spawn(gctx, parent, t.Agent, t.Prompt, o)
 			out[i] = core.SpawnOutcome{Task: t, Result: res}
 			if err != nil {

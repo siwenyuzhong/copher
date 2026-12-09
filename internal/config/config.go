@@ -237,6 +237,12 @@ type Agent struct {
 	// pointer from Verification because the two gates are meant to be separable:
 	// running the tests is cheaper than paying a second model to judge them.
 	Review *bool `json:"review,omitempty"`
+	// Runtime names an external agent program that runs this agent's turns instead
+	// of the built-in engine. Empty means the engine, which is the default and the
+	// only runtime every installation has. A name whose program is not installed on
+	// this machine also falls through to the engine, so configs stay portable
+	// between machines that have different agents on them.
+	Runtime string `json:"runtime,omitempty"`
 }
 
 // VerificationWanted reports whether the acceptance gate applies to this agent:
@@ -1529,6 +1535,20 @@ func Default() *Config {
 
 func defaultAgents() map[string]Agent {
 	return map[string]Agent{
+		// The external runtime agent. Its prompt is short on purpose: the
+		// program it runs in has its own instructions, its own tools and its
+		// own idea of a turn, so the useful thing to send is the task and not
+		// a second set of rules competing with the ones already loaded.
+		"opencode": {
+			Description: "Run the turn inside OpenCode instead of the built-in engine (needs the opencode binary; falls back to the engine when it is not installed)",
+			Mode:        "primary",
+			Runtime:     "opencode",
+			Prompt: `You are running inside OpenCode as one member of a group of agents that share a workspace.
+
+Do the task you are given, with your own tools, in the working directory you were started in. Report what you changed, what you verified and what you did not, naming files by path. Keep it as short as the work allows.
+
+Language: answer in the language the request was written in. Code, commands, paths and identifiers stay exactly as they are.`,
+		},
 		"build": {
 			Description: "Default coding agent with full tool access",
 			Mode:        "primary",

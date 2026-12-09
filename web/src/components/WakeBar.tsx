@@ -43,7 +43,7 @@ export function WakeBar() {
 
   const loadReport = useCallback(async () => {
     try {
-      const res = await api<WakeWatchdogReport>("/api/ambient/wakewatchdog");
+      const res = await api<WakeWatchdogReport>("/api/ambient/wakewatchdog?done=1");
       setReport({
         running: res.running || [],
         completed: res.completed || [],

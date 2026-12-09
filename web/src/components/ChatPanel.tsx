@@ -6,11 +6,15 @@ import { ArrowDown, CheckCircle2, ChevronDown, Circle, Factory, Loader, ListTodo
 import { TurnBlock, UserRow } from "./MessageItem";
 import { PermissionStack } from "./Approvals";
 import { Composer } from "./Composer";
+import { GroupSignIn } from "./GroupSignIn";
+import { BotBrandIcon } from "./panels/BotBrandIcon";
+import { BotChatter } from "./BotChatter";
 import { Typewriter } from "./Typewriter";
 import { UsageBar } from "./UsageBar";
 import { cn, Spin } from "./ui";
 import { groupBlocks } from "@/lib/turns";
 import { compactionPct, fmtTokens } from "@/lib/format";
+import { botForAgent, groupDialogFor, groupSessionIDs } from "@/lib/workgroup";
 import type { Key } from "@/lib/i18n";
 import { useStore, inflightList } from "@/store/useStore";
 import { isDesktopNative } from "@/lib/desktop";
@@ -62,7 +66,34 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
   const pinnedRef = useRef(true);
 
   const running = current?.status === "running" || current?.status === "waiting";
-  const showLatestJump = running && (!pinned || hold);
+  // 回到底部不应只在任务还在跑时出现：用户上翻看历史（任务已结束、甚至只是翻旧消息）
+  // 时同样需要一键回到底部。pinned/hold 本身就准确表达了「已离开底部」，不再用
+  // running 多卡一道。
+  const showLatestJump = messages.length > 0 && (!pinned || hold);
+  // 群任务里被派出去的 Bot 要以「谁在说话」的形式落进对话，而不只是 RunningHint
+  // 里一行小字。只取本回合的 feed：上一回合的答案已经由父消息落进对话。
+  const subagents = useStore((s) => s.subagents);
+  const activeBots = useMemo(() => {
+    let lastAssistantID = "";
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "assistant") {
+        lastAssistantID = messages[i].id;
+        break;
+      }
+    }
+    const currentCalls = new Set<string>();
+    for (const m of messages) {
+      if (m.id !== lastAssistantID) continue;
+      for (const p of m.parts || []) {
+        if (p?.type === "tool" && p.tool?.callID) currentCalls.add(p.tool.callID);
+      }
+    }
+    // 本回合的 feed 全部留下，包括已经收尾的：认领时冒头、干完显示「完成」，
+    // 这样对话里能看清「谁接了活、交了什么」，而不只是闪过一行进度。
+    return Object.values(subagents).filter(
+      (f) => !f.rootCallID || currentCalls.has(f.rootCallID) || f.rootCallID.startsWith("review:"),
+    );
+  }, [messages, subagents]);
   // 浮动态输入条锚在列底往上 --composer-float-bottom 处，但那几行提示还排在列底，
   // 所以实际要让开它们的高度。用 ResizeObserver 而不是只在某几个状态变化时量：
   // 权限卡片和运行提示会自己长高，靠 useEffect 的依赖列表漏一个就会被盖住。
@@ -94,6 +125,12 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
   // 服务端一个模型步骤一条消息，所以这里得先把回合攒回来，否则一次多工具调用
   // 会画成好几条"机器人连回三条"
   const blocks = useMemo(() => groupBlocks(messages), [messages]);
+  // 群任务会话顶部的 Bot 开场卡片。数据由工作群提交时写入 localStorage，
+  // 这里只按当前会话 id 取；普通会话没有记录，不渲染。
+  const groupDialog = useMemo(() => groupDialogFor(currentID), [currentID]);
+  // 是不是一条群任务会话。存档里有、但开场卡片已经被挤出最近 20 条时也认得出来，
+  // 空会话的欢迎图标与「我可以为你做点什么？」不该再压在 Bot 报到上面。
+  const isGroupSession = useMemo(() => (currentID ? groupSessionIDs().has(currentID) : false), [currentID]);
 
   // 长会话只挂最新一段历史；上翻到顶时再向前接一批。块数而不是消息数作为窗口单位，
   // 因为一个回合里可能夹着几十条模型步骤，按消息截会把回答和它的过程切开。
@@ -263,7 +300,7 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
   }
 
   return (
-    <section ref={colRef} data-wallpaper-zone="b" className="zone-b-light wallpapered relative flex min-w-0 flex-1 flex-col">
+    <section ref={colRef} data-wallpaper-zone="b" className="zone-b-light wallpapered relative flex h-full min-w-0 flex-1 flex-col">
       {/* 桌面壳：这条会话列的标题、状态和谱系按钮都送上顶栏，落到 B 区那颗槽位里，
           与 C 区的功能标题站在同一水平。portal 在下面描述，这里只负责挂载。 */}
       {desktop ? <ChatTitleBar /> : null}
@@ -279,7 +316,7 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
         {desktop ? null : (
           <>
             <span className="truncate min-w-0 text-[13px] font-medium" title={current?.title || undefined}>
-              {current?.title || t("session.untitled")}
+              {current?.title || (drafting ? t("session.newDraft") : t("session.untitled"))}
             </span>
             {/* 草稿还没落成会话，报一个"空闲"状态是假信息 */}
             {drafting ? null : (
@@ -319,6 +356,26 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
         <TaskStrip tasks={tasks} running={running} todoBusy={todoBusy} activeStep={activeStep} sessionID={currentID} />
       ) : null}
 
+      {/* 群会话顶部成员条：谁在这个群里、有几个 Bot 在干活，一眼可见。固定成一条
+          细带而不是一张卡片，避免像「群成员」页面；组员头顶名字让对话里出现的
+          头像能对上人。 */}
+      {groupDialog?.members.length ? (
+        <div className="flex items-center gap-1.5 border-b border-line/60 px-3.5 py-1.5">
+          <span className="shrink-0 text-[10.5px] text-faint">{t("workgroup.bots")}</span>
+          <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+            {groupDialog.members.map((m) => (
+              <span
+                key={m.botId}
+                title={m.name}
+                className="flex shrink-0 items-center gap-1 rounded-full border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-muted"
+              >
+                <BotBrandIcon id={m.botId} size={12} />
+                <span className="max-w-[7rem] truncate">{m.name}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {/* 消息列不再居中收窄：你/机器人的气泡本来就该贴着各自的左右边，收窄到 860 会让两边
           各空出一条谁也用不上的走廊。只留一个很宽的上限，免得超宽屏上一行拉到读不动 */}
       <div className={cn("relative min-h-0 flex-1", composerFloating && "overflow-visible")}>
@@ -326,7 +383,7 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
           {/* 空会话的引导：绝对定位铺满可视区才能真居中，又不占滚动高度。
               第一条消息落地（blocks 非空）或回合开跑就让它退场。切换会话的加载窗口里
               （sessionLoading）也不画——否则长会话全文还在路上时，这颗图标会先闪一下。 */}
-          {!blocks.length && !running && !sessionLoading ? (
+          {!blocks.length && !running && !sessionLoading && !groupDialog && !isGroupSession ? (
             <div
               className={cn(
                 "pointer-events-none absolute inset-x-0 flex flex-col items-center gap-4 px-6 text-center",
@@ -360,6 +417,10 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
           ) : null}
           {sessionLoading && !blocks.length ? <ChatSkeleton /> : null}
           <div className="mx-auto max-w-[1600px]">
+            {/* 群任务开场签到：你那条「大家好，准备开工～」+ 各 Bot 逐个冒头报到。
+                纯前端文案，不调模型、不发接口。它作为对话的第一段永久留在消息列顶部：
+                用户之后发的指令排在它下面，翻开这条群任务还能看到当时谁在场。 */}
+            {groupDialog ? <GroupSignIn dialog={groupDialog} /> : null}
             {visibleBlocks.map((b, i) =>
               b.kind === "user" ? (
                 <UserRow key={b.key} msg={b.msg} enter={entering.has(b.key)} />
@@ -371,6 +432,7 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
                 连上模型）。这一段里回答的位置什么都不画，读起来就像没发出去 —— 先立一个
                 转环占位，消息一落地它就换成真的回合，不会叠着出现两个"活着"的标志。 */}
             {running && blocks.length && blocks[blocks.length - 1].kind === "user" ? <TurnPending /> : null}
+            <BotChatter feeds={activeBots} sessionID={currentID} />
             <div className="h-6" />
           </div>
         </div>
@@ -506,6 +568,7 @@ function RunningHint() {
   const current = useStore((s) => s.current);
   const messages = useStore((s) => s.messages);
   const subagents = useStore((s) => s.subagents);
+  const currentID = useStore((s) => s.currentID);
   const openSession = useStore((s) => s.openSession);
   const [now, setNow] = useState(() => Date.now());
   // 委派条默认展开:回合在跑、孩子在跑,藏起来就等于没做——这行的全部意义是
@@ -653,6 +716,11 @@ function RunningHint() {
             <div className="mt-1 space-y-0.5">
               {deleg.map(({ feed, call }) => {
                 const live = !!call && isLive(call.state);
+                // 群任务里 agent 名可能是 general/plan 这种内部名，用户看不出是谁。
+                // 能唯一还原成群里某个 Bot 时就显示 Bot 名，否则才退回 agent 名。
+                const botId = botForAgent(currentID, feed.agent);
+                const member = groupDialogFor(currentID)?.members.find((m) => m.botId === botId);
+                const who = member?.name || botId || feed.agent;
                 // 每个子代理仍是一行（行高预算沿用过去的取舍），但行里报的是它
                 // 同一批里几个调用：最新那条 + "还有 N 条"。孩子在并发三个 grep 时
                 // 只显一个名字，读起来就还是"一次一个"。
@@ -671,7 +739,7 @@ function RunningHint() {
                     : feed.trail.length
                       ? feed.trail[feed.trail.length - 1]
                       : live
-                        ? t("agents.working")
+                        ? t("agents.started", { agent: who })
                         : "";
                 const cls = cn(
                   "flex items-baseline gap-1.5 font-mono text-[10.5px]",
@@ -682,7 +750,7 @@ function RunningHint() {
                     <span className={cn("shrink-0", feed.waiting ? "text-warn" : live ? "text-accent" : "text-ok")}>
                       {feed.waiting ? "⚠" : "◎"}
                     </span>
-                    <span className="shrink-0 font-medium">{feed.agent}</span>
+                    <span className="shrink-0 font-medium">{who}</span>
                     {detail ? <span className="min-w-0 truncate">· {detail}</span> : null}
                   </>
                 );
@@ -724,10 +792,14 @@ function ChatTitleBar() {
   const openSession = useStore((s) => s.openSession);
   const drafting = useStore((s) => s.drafting);
   const slot = useStore((s) => s.topbarSlots.chat);
+  // 工作群模式把 A、C 两区整个换成群内容，B 区那条会话列同样不在这张页面上。
+  // 顶栏这时若还挂着草稿标题（"新任务"）或上一条会话的标题，就成了无主的标题：
+  // 它下面既没有那条会话，也不是工作群在说话。工作群模式下 B 区整段留空。
+  const workgroupMode = useStore((s) => s.panel === "workgroup");
   const running = current?.status === "running" || current?.status === "waiting";
 
   // 槽位由顶栏在首帧之后才挂到 store 上，所以先返回 null，等它到位再 portal。
-  if (!slot) return null;
+  if (!slot || workgroupMode) return null;
   return createPortal(
     // 桌面壳顶栏整条是拖动区（data-tauri-drag-region），但 portal 进来的这颗子树
     // 若自己不标记，标题文字就成了拖动区的"洞"：点标题拖不动窗口、双击也不能最大化，
@@ -737,7 +809,7 @@ function ChatTitleBar() {
       {/* 标题按剩余宽度截断：状态标签与谱系按钮都是 shrink-0，长标题不截断就会把它们
           顶到 B、C 两区的分界线外。min-w-0 让"可收缩"传到标题这一层。 */}
       <span className="truncate min-w-0 text-[13px] font-medium text-fg" title={current?.title || undefined}>
-        {current?.title || (drafting ? t("session.new") : t("session.untitled"))}
+        {current?.title || (drafting ? t("session.newDraft") : t("session.untitled"))}
       </span>
       {/* 草稿还没落成会话，报一个"空闲"状态是假信息 */}
       {drafting ? null : (

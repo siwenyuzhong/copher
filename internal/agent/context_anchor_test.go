@@ -20,6 +20,7 @@ func (f *anchorTasks) SaveTask(_ context.Context, _ core.Task) error { return ni
 func (f *anchorTasks) ListTasks(_ context.Context, _ string) ([]core.Task, error) {
 	return f.list, nil
 }
+func (f *anchorTasks) DeleteTask(_ context.Context, _, _ string) error { return nil }
 
 func anchorEngine(t *testing.T, tasks []core.Task) (*Engine, *fakeHost) {
 	t.Helper()
@@ -138,8 +139,10 @@ func TestTaskAnchorCarriesNewObjectiveAndOriginalGoal(t *testing.T) {
 	if !strings.Contains(got, "<session_goal>\n旧任务：逆向一个 APK\n</session_goal>") {
 		t.Errorf("the original goal is missing from the anchor:\n%s", got)
 	}
-	if strings.Contains(got, "<task_objective>") {
-		t.Errorf("the current objective is still verbatim, so the anchor must not repeat it:\n%s", got)
+	// The objective is anchored on every turn now: the historical summary carries
+	// past OBJECTIVE blocks that the model must not follow instead of this one.
+	if !strings.Contains(got, "<task_objective>\n新任务：检查这个 lnk\n</task_objective>") {
+		t.Errorf("the current objective must be anchored even while verbatim:\n%s", got)
 	}
 
 	// Both folded: the current objective is the one the plan is worked against.
@@ -156,12 +159,11 @@ func TestTaskAnchorCarriesNewObjectiveAndOriginalGoal(t *testing.T) {
 	}
 }
 
-// "The smallest set of high-signal tokens": before the first compaction the
-// objective is still verbatim in the request, so the anchor must not pay for it a
-// second time. The live plan stays resident regardless — todo state is trimmed
-// out of old tool results within a few calls. Once a fold pushes the objective
-// out of the verbatim window, the anchor carries it again.
-func TestTaskObjectiveAnchorOnlyAfterFolding(t *testing.T) {
+// The objective anchor is resident on every turn, folded or not. A past
+// summarizer's OBJECTIVE / WORK STATE prose lives in <conversation_summary> and
+// can drown out the verbatim request; the always-present anchor is the single
+// authoritative statement of the current task. The live plan stays resident too.
+func TestTaskObjectiveAnchorAlwaysResident(t *testing.T) {
 	tasks := []core.Task{
 		{ID: "t1", Subject: "定位根因", Status: core.TaskDone, Position: 0},
 		{ID: "t2", Subject: "重新设计上下文", Status: core.TaskPending, Position: 1},
@@ -175,8 +177,8 @@ func TestTaskObjectiveAnchorOnlyAfterFolding(t *testing.T) {
 		t.Fatal("an objective still inside the verbatim window must not read as folded")
 	}
 	got := e.systemPrompt(raw, config.Agent{Mode: "primary", Tools: []string{"read", "todo"}}, "")
-	if strings.Contains(got, "<task_objective>") {
-		t.Errorf("the objective was duplicated before any compaction:\n%s", got)
+	if !strings.Contains(got, "<task_objective>\n优化：压缩后不要丢失任务与计划\n</task_objective>") {
+		t.Errorf("the objective must be anchored even before any compaction:\n%s", got)
 	}
 	for _, want := range []string{"<task_anchor>", "<task_plan>", "重新设计上下文"} {
 		if !strings.Contains(got, want) {
@@ -184,14 +186,15 @@ func TestTaskObjectiveAnchorOnlyAfterFolding(t *testing.T) {
 		}
 	}
 
-	// No plan and no fold: nothing durable to add, so no anchor block at all.
+	// Even with no plan and no fold, the objective itself is durable enough to add
+	// an anchor block — that is the whole point of anchoring it on every turn.
 	bare, _ := anchorEngine(t, nil)
 	bareHost := &fakeHost{id: "s1", workdir: bare.cfg.Workdir, msgs: raw.msgs}
-	if strings.Contains(bare.systemPrompt(bareHost, config.Agent{Mode: "primary", Tools: []string{"read"}}, ""), "<task_anchor>") {
-		t.Error("an intact objective with no plan must not add an anchor block")
+	if !strings.Contains(bare.systemPrompt(bareHost, config.Agent{Mode: "primary", Tools: []string{"read"}}, ""), "<task_objective>") {
+		t.Error("the objective must be anchored even with no plan and no fold")
 	}
 
-	// After a fold the objective anchor returns.
+	// After a fold the objective anchor is still present.
 	_, folded := anchorEngine(t, tasks)
 	if !objectiveFolded(folded.msgs) {
 		t.Fatal("an objective before the verbatim start must read as folded")

@@ -210,7 +210,9 @@ func TestAnUnreadableAttachmentIsSaidNotHidden(t *testing.T) {
 // was never there, so the copy has to exist before the prompt is written.
 func TestAnUploadWithoutAPathIsCopiedIntoTheWorkspace(t *testing.T) {
 	h := newHarness(t)
-	texts := run(t, h, core.Prompt{Text: "analyse this", Attachments: []core.Attachment{
+	// 这条会话明说要落在 harness 的工作区里：不带 location 的会话会被放到系统临时目录
+	// 下的 scratch 工作区，副本也就跟着去那儿，与这条测试断言的位置不是同一处。
+	texts := runIn(t, h, h.cfg.Workdir, core.Prompt{Text: "analyse this", Attachments: []core.Attachment{
 		{Type: "file", Name: "notes.md", Data: base64.StdEncoding.EncodeToString([]byte("the answer is in here"))}}})
 	if len(texts) < 2 {
 		t.Fatalf("the turn did not answer: %d", len(texts))
@@ -232,7 +234,7 @@ func TestAnUploadWithoutAPathIsCopiedIntoTheWorkspace(t *testing.T) {
 	}
 
 	// A second upload called notes.md joins the first rather than replacing it.
-	again := run(t, h, core.Prompt{Text: "and this", Attachments: []core.Attachment{
+	again := runIn(t, h, h.cfg.Workdir, core.Prompt{Text: "and this", Attachments: []core.Attachment{
 		{Type: "file", Name: "notes.md", Data: base64.StdEncoding.EncodeToString([]byte("a different file"))}}})
 	if !strings.Contains(again[0], `path=".copher/uploads/notes-1.md"`) {
 		t.Fatalf("the second copy took the first one's name: %q", again[0])

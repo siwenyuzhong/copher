@@ -15,6 +15,8 @@ import { TerminalHostBadge } from "./TerminalHostBadge";
 import { hostOf, iconFor, summarize, toolFilePath } from "@/lib/process";
 import { fmtDur, fmtWhen } from "@/lib/format";
 import { isDesktopNative } from "@/lib/desktop";
+import { botForAgent, groupDialogFor } from "@/lib/workgroup";
+import { BotBrandIcon, hasBotBrandIcon } from "./panels/BotBrandIcon";
 import { useStore, inflightList, type SubagentFeed } from "@/store/useStore";
 import type { TerminalRef, ToolPartState } from "@/lib/types";
 import { liveTool } from "@/lib/stream";
@@ -72,6 +74,9 @@ export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: bo
   const openSession = useStore((s) => s.openSession);
   const killTool = useStore((s) => s.killTool);
   const workdir = useStore((s) => s.current?.location || "");
+  // 群任务的会话 id：subagent 的孩子区块要按它查出是群里哪个 Bot 在干活，
+  // 好把标题画成那个 Bot 的图标。不在群里（普通会话）时为 null，标题照旧是文字。
+  const sessionID = useStore((s) => s.currentID);
   // queued 属于 active：参数已经写完了，卡片该展开给人看它接下来要做什么。它
   // 只是还没轮到执行，不是还没说清楚要做的事。
   const active = liveTool(tool.state);
@@ -214,8 +219,18 @@ export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: bo
         <div ref={scrollRef} className="max-h-[420px] overflow-y-auto border-t border-line-strong/60 bg-raised/70">
           {feeds && feeds.length ? (
             <div className="divide-y divide-line/60">
-              {feeds.map((feed) => (
-                <Section key={feed.sessionID} label={t("subagent.title", { agent: feed.agent })}>
+              {feeds.map((feed) => {
+                // 孩子是谁：群任务里能对上成员就用那个 Bot 的品牌图标，对不上
+                // （Copher 自己起的子任务）保留原来的文字标题。
+                const botId = botForAgent(sessionID, feed.agent);
+                const member = groupDialogFor(sessionID)?.members.find((m) => m.botId === botId);
+                const who = member?.name || botId || feed.agent;
+                return (
+                <Section
+                  key={feed.sessionID}
+                  label={t("subagent.title", { agent: who })}
+                  icon={hasBotBrandIcon(botId) ? <BotBrandIcon id={botId!} size={12} /> : null}
+                >
                   <div className="space-y-1 px-3 pb-2">
                     {feed.trail.map((line, i) => (
                       <div key={i} className="flex items-center gap-1.5 font-mono text-[11px] text-muted">
@@ -258,14 +273,18 @@ export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: bo
                     ) : null}
                   </div>
                 </Section>
-              ))}
+                );
+              })}
             </div>
           ) : null}
           {tool.subagents && tool.subagents.length ? (
             <Section label={t("subagent.section")}>
               <div className="flex flex-wrap gap-1.5 px-3 pb-2">
-                {tool.subagents.map((ref) =>
-                  ref.sessionID ? (
+                {tool.subagents.map((ref) => {
+                  if (!ref.sessionID) return null;
+                  // 同样是群里的 Bot 就带图标，一个按钮一眼能看出是谁的活。
+                  const refBot = botForAgent(sessionID, ref.agent);
+                  return (
                     <button
                       key={ref.sessionID}
                       onClick={(e) => {
@@ -273,12 +292,13 @@ export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: bo
                         void openSession(ref.sessionID);
                       }}
                       title={t("agents.gotoAnswer")}
-                      className={cn(btnGhost, "border border-line px-1.5 py-0.5 text-[11px]")}
+                      className={cn(btnGhost, "flex items-center gap-1 border border-line px-1.5 py-0.5 text-[11px]")}
                     >
+                      {refBot ? <BotBrandIcon id={refBot} size={11} /> : null}
                       {ref.agent || t("subagent.title", { agent: "?" })} · {t("subagent.open")}
                     </button>
-                  ) : null,
-                )}
+                  );
+                })}
               </div>
             </Section>
           ) : null}
@@ -332,10 +352,13 @@ export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: bo
   );
 }
 
-function Section({ label, children }: { label: string; children: React.ReactNode }) {
+function Section({ label, icon, children }: { label: React.ReactNode; icon?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="pt-1.5">
-      <div className="px-3 pb-0.5 text-[10.5px] font-medium uppercase tracking-wider text-faint">{label}</div>
+      <div className="flex items-center gap-1.5 px-3 pb-0.5 text-[10.5px] font-medium uppercase tracking-wider text-faint">
+        {icon}
+        <span>{label}</span>
+      </div>
       {children}
     </div>
   );

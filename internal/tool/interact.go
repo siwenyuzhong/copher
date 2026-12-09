@@ -149,7 +149,7 @@ func (Subagent) Schema() json.RawMessage {
 "background":{"type":"boolean"},
 "isolate":{"type":"boolean"},
 "tasks":{"type":"array","items":{"type":"object","properties":{
-"agent":{"type":"string"},"prompt":{"type":"string"},"isolate":{"type":"boolean"}},"required":["agent","prompt"]}}}}`)
+"agent":{"type":"string"},"model":{"type":"string","description":"Model override for this child session; empty uses the parent's model"},"prompt":{"type":"string"},"isolate":{"type":"boolean"}},"required":["agent","prompt"]}}}}`)
 }
 func (Subagent) Mutating() bool { return false }
 
@@ -191,6 +191,7 @@ type subagentInput struct {
 	Background bool                `json:"background"`
 	Isolate    bool                `json:"isolate"`
 	Tasks      []core.SubagentTask `json:"tasks"`
+	// 单个任务可在 tasks[].model 里自带模型；展开成 []core.SubagentTask 时原样带上。
 }
 
 func (Subagent) Execute(ctx context.Context, env *Env, in json.RawMessage) (Result, error) {

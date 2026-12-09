@@ -222,6 +222,9 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// retargets the session mid-turn, so the label is the one that finished.
 	defer func() {
 		e.met.Turn(agentName, time.Since(started), err)
+		// A turn is over (success, error, or cancellation); the browser it opened
+		// must not linger as an invisible Chrome process on the user's machine.
+		tool.StopBrowserForSession(h.ID())
 	}()
 	agentCfg, ok := e.cfg.Agent(agentName)
 	if !ok {
@@ -268,6 +271,19 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 		CreatedAt: time.Now().UTC(),
 	}
 	h.AppendMessage(user)
+	// Context the client attached to this prompt is filed as a synthetic message,
+	// right after the person's own: the model has to read the workdir and the role
+	// table, but the bubble in the transcript is what *they* said. Prepended to
+	// Text, a "查看天气" would show up carrying a wall of system instructions.
+	if notes := strings.TrimSpace(p.Context); notes != "" {
+		h.AppendMessage(&core.Message{
+			ID:        id.New("msg"),
+			SessionID: h.ID(),
+			Role:      core.RoleSynthetic,
+			Parts:     []*core.Part{{ID: id.New("prt"), Type: core.PartText, Text: notes, State: core.StateDone}},
+			CreatedAt: time.Now().UTC(),
+		})
+	}
 	// Pictures the session's model cannot see are read by one that can, before the
 	// first request goes out with them stripped.
 	e.describeAttachedImages(ctx, h, model, attachments)

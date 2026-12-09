@@ -101,8 +101,13 @@ type Actor struct {
 	// consumed, so a watchdog arming after the request still sees the force.
 	steerForceNow    chan struct{}
 	steerForceClosed bool
-	closed           bool
-	lastUsed         time.Time
+	// interrupted marks a turn the user explicitly stopped. finishRun must not
+	// re-queue prompts behind such a turn: the user chose to end the turn, so
+	// anything still waiting for its own turn was implicitly abandoned, not
+	// carried over. A fresh Prompt clears the flag and starts a new turn.
+	interrupted bool
+	closed      bool
+	lastUsed    time.Time
 	// observing is true while this actor watches a turn another process runs. It
 	// reconciles nothing and refuses mutations; see own.go.
 	observing bool
@@ -483,7 +488,9 @@ func (a *Actor) startQueued() {
 	a.mu.Lock()
 	// A runner has to exist before a queue is spent: starting a prompt that cannot
 	// run would consume it to report a failure, and the user would lose the text.
-	if a.closed || a.run != nil || len(a.inbox) == 0 || a.mgr.agentRunner() == nil {
+	// A turn the user stopped leaves its queue abandoned; only a fresh prompt
+	// clears interrupted and starts work again.
+	if a.closed || a.interrupted || a.run != nil || len(a.inbox) == 0 || a.mgr.agentRunner() == nil {
 		a.mu.Unlock()
 		return
 	}
@@ -529,6 +536,7 @@ func (a *Actor) handlePrompt(p core.Prompt) {
 		a.mu.Unlock()
 		return
 	}
+	a.interrupted = false
 	a.markSeenLocked(p.ID)
 	title := a.meta.Title
 	changed := false
@@ -607,7 +615,10 @@ func makeTitle(s string) string {
 }
 
 func (a *Actor) startRun(p core.Prompt) {
-	runner := a.mgr.agentRunner()
+	a.mu.RLock()
+	agentName := a.meta.Agent
+	a.mu.RUnlock()
+	runner := a.mgr.runnerFor(agentName)
 	if runner == nil {
 		a.mu.Lock()
 		a.decQueuedLocked()
@@ -710,11 +721,33 @@ func (a *Actor) maybeTitle(runner core.Runner, text string) {
 	}()
 }
 
+// steersAndQueue holds prompts removed from an actor under its lock so their
+// cancellation records can be written after the lock is released.
+type steersAndQueue struct {
+	steers []core.Prompt
+	inbox  []core.Prompt
+}
+
 func (a *Actor) finishRun(err error) {
 	a.mu.Lock()
+	// Interrupt sets interrupted before it cancels the run, so this reads the
+	// user's choice rather than guessing from the error's cause chain.
+	interrupted := a.interrupted
 	a.run = nil
 	a.closeIdleLocked()
-	if len(a.steers) > 0 {
+	var cancelled steersAndQueue
+	if interrupted {
+		// The user chose to end this turn. Steers that never got read and prompts
+		// that were waiting behind it are abandoned with it; leaving them in the
+		// inbox would make the session answer "just a moment later", which is the
+		// resurrection the stop button is meant to prevent.
+		cancelled.steers = a.steers
+		cancelled.inbox = a.inbox
+		a.steers = nil
+		a.inbox = nil
+		a.queued = 0
+		a.interrupted = true
+	} else if len(a.steers) > 0 {
 		// The turn ended before it could read them. They are still prompts, so
 		// they rejoin the queue rather than disappearing.
 		a.queued += len(a.steers)
@@ -731,6 +764,24 @@ func (a *Actor) finishRun(err error) {
 	a.lastUsed = time.Now()
 	a.notifyLocked()
 	a.mu.Unlock()
+
+	// The cancellation records are durable: a restart must not restore the
+	// prompts the stop button abandoned. Publish them after the lock so the
+	// store write never blocks the actor loop.
+	for _, steer := range cancelled.steers {
+		a.Save(core.EvInboxEnqueued, map[string]any{
+			"sessionID": a.id,
+			"promptID":  steer.ID,
+			"cancelled": true,
+		})
+	}
+	for _, queued := range cancelled.inbox {
+		a.Save(core.EvInboxEnqueued, map[string]any{
+			"sessionID": a.id,
+			"promptID":  queued.ID,
+			"cancelled": true,
+		})
+	}
 
 	outcome := core.TurnOutcomeCompleted
 	status := core.StatusIdle
@@ -856,12 +907,16 @@ func (a *Actor) WaitIdle(ctx context.Context) error {
 
 // Interrupt cancels the active turn.
 func (a *Actor) Interrupt() bool {
-	a.mu.RLock()
+	a.mu.Lock()
 	r := a.run
-	a.mu.RUnlock()
 	if r == nil {
+		a.mu.Unlock()
 		return false
 	}
+	// Mark the stop before cancelling so finishRun can tell a user's decision
+	// from a timeout or a crashed provider, and abandon this turn's queue.
+	a.interrupted = true
+	a.mu.Unlock()
 	r.cancel()
 	return true
 }
@@ -1183,6 +1238,32 @@ func (a *Actor) MoveTo(location string) error {
 	return nil
 }
 
+// SetProject moves a session to another project on disk: the tenant it lists under
+// and whose usage its turns are filed as. A running turn keeps the project it
+// started in, so this refuses while one is going and the caller can retry later.
+func (a *Actor) SetProject(project string) error {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return ErrClosed
+	}
+	if a.run != nil {
+		a.mu.Unlock()
+		return ErrBusy
+	}
+	if a.meta.ProjectID == project {
+		a.mu.Unlock()
+		return nil
+	}
+	a.meta.ProjectID = project
+	a.meta.UpdatedAt = time.Now().UTC()
+	a.meta.Revision++
+	snap := a.meta
+	a.mu.Unlock()
+	a.Save(core.EvSessionUpdated, snap)
+	return nil
+}
+
 // SetModel changes the model for subsequent turns.
 func (a *Actor) SetModel(model string) {
 	if model == "" {
@@ -1442,6 +1523,41 @@ func (a *Actor) AppendMessage(m *core.Message) {
 	a.mu.Unlock()
 	a.rememberHash(cp.ID, hash)
 	a.Save(core.EvMessageUpdated, cp)
+}
+
+// DeleteMessage withdraws a message from this session. The message leaves the
+// in-memory transcript (so the very next turn's request cannot carry it into the
+// model's context) and a durable event removes it from the projection, so a
+// restart does not bring it back. Returns false when no message had that id.
+func (a *Actor) DeleteMessage(messageID string) bool {
+	if messageID == "" {
+		return false
+	}
+	a.mu.Lock()
+	found := false
+	out := a.messages[:0]
+	for _, m := range a.messages {
+		if m != nil && m.ID == messageID {
+			found = true
+			continue
+		}
+		out = append(out, m)
+	}
+	if found {
+		a.messages = out
+		delete(a.msgHashes, messageID)
+		delete(a.persistDirty, messageID)
+		delete(a.persistAt, messageID)
+	}
+	a.mu.Unlock()
+	if !found {
+		return false
+	}
+	a.Save(core.EvMessageDeleted, map[string]any{
+		"sessionID": a.id,
+		"messageID": messageID,
+	})
+	return true
 }
 
 // UpdateMessage replaces a message and publishes it, unless the snapshot says

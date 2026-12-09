@@ -109,6 +109,40 @@ func TestSubagentDepthDefaultKeepsOneLevel(t *testing.T) {
 	}
 }
 
+// TestFreshLineCannotRecurseWithoutEnd is the guard on the failure this ceiling
+// exists for: a background skill that hands itself the same @. Each line restarts
+// the budget, so before a hard ceiling applied to fresh lines too, nothing stopped
+// the chain — one afternoon produced a thousand child sessions 80 levels deep,
+// each carrying a copy of the skill body, 4 GB in one database.
+func TestFreshLineCannotRecurseWithoutEnd(t *testing.T) {
+	// An unlimited budget removes the ordinary guard entirely: only the hard
+	// nesting ceiling is left, which is exactly the case under test.
+	e, _ := spawnEnv(t, -1)
+	parent := parentSession(t, e)
+
+	cur := parent
+	for i := 0; i <= 40; i++ {
+		res, err := e.mgr.Spawn(context.Background(), cur, "general", "下一条", core.SpawnOptions{FreshLine: true})
+		if err != nil {
+			if !strings.Contains(err.Error(), "depth limit") {
+				t.Fatalf("level %d: unhelpful error: %v", i, err)
+			}
+			// Held, and held early: a self-spawning skill must stop within a
+			// handful of levels, not eighty.
+			if i > 10 {
+				t.Fatalf("chain reached depth %d before the ceiling held", i)
+			}
+			return
+		}
+		act, err := e.mgr.Get(context.Background(), res.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur = act.Meta()
+	}
+	t.Fatal("fresh lines kept spawning without end")
+}
+
 // TestSubagentDepthIsConfigurable is the point of the setting: a deeper budget
 // lets a child delegate, and the grandchild still counts from the root.
 func TestSubagentDepthIsConfigurable(t *testing.T) {
@@ -141,6 +175,50 @@ func TestSubagentDepthIsConfigurable(t *testing.T) {
 		if p == "" {
 			t.Fatal("an empty prompt reached the runner")
 		}
+	}
+}
+
+// A background line (a background skill watching work elsewhere) must not
+// inherit a caller's spent depth budget. The caller here is already at depth 1
+// with a budget of 1, so an ordinary spawn is refused; FreshLine restarts the
+// budget and the child may run.
+//
+// What it does not restart is the depth itself: the child is stamped one level
+// below its caller. Resetting that to 0 is what let a skill that spawns itself
+// descend without end, so the level count stays honest while the budget is the
+// caller's to spend.
+func TestSpawnFreshLineIgnoresCallerDepth(t *testing.T) {
+	e, _ := spawnEnv(t, 1)
+	parent := parentSession(t, e)
+	// Put the caller one level down with its budget spent.
+	first, err := e.mgr.Spawn(context.Background(), parent, "general", "一", core.SpawnOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	act, err := e.mgr.Get(context.Background(), first.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The normal path is refused, proving the budget really is spent.
+	if _, err := e.mgr.Spawn(context.Background(), act.Meta(), "general", "二", core.SpawnOptions{}); err == nil {
+		t.Fatal("expected the ordinary spawn to hit the depth limit")
+	}
+	// The fresh line is not.
+	fresh, err := e.mgr.Spawn(context.Background(), act.Meta(), "general", "二", core.SpawnOptions{FreshLine: true})
+	if err != nil {
+		t.Fatalf("a fresh line must not inherit the caller's depth: %v", err)
+	}
+	child, err := e.mgr.Get(context.Background(), fresh.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The budget restarted; the nesting did not. A fresh line is one level below
+	// the caller it was spawned from, whatever budget it was handed.
+	if want := act.Meta().Depth + 1; child.Meta().Depth != want {
+		t.Fatalf("fresh line depth = %d, want %d", child.Meta().Depth, want)
+	}
+	if child.Meta().ParentID != act.Meta().ID {
+		t.Fatalf("fresh line must still record its caller as parent: %q", child.Meta().ParentID)
 	}
 }
 

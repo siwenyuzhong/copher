@@ -96,6 +96,11 @@ type Deps struct {
 	Ambient *ambient.Manager
 	// 哨兵 Bot。为 nil 时不注册它的路由，面板也就看不到一个只能失败的功能。
 	Sentry *sentry.Runner
+	// ScratchWorkspace is the directory a session gets when it was created without
+	// one, reported by /api/config so a new task can name its directory before it
+	// exists. Empty leaves the client to say "no workspace" instead of guessing a
+	// path that may not exist on this platform.
+	ScratchWorkspace string
 }
 
 // Server is the HTTP API.
@@ -195,9 +200,12 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/sessions/{id}/steer/force", s.forceSteer)
 	m.HandleFunc("POST /api/sessions/{id}/tools/{callID}/interrupt", s.interruptTool)
 	m.HandleFunc("POST /api/sessions/{id}/compact", s.compact)
+	m.HandleFunc("POST /api/sessions/{id}/title", s.summarizeTitle)
 	m.HandleFunc("POST /api/sessions/{id}/undo", s.undo)
 	m.HandleFunc("POST /api/sessions/{id}/redo", s.redo)
 	m.HandleFunc("GET /api/sessions/{id}/messages", s.messages)
+	// 撤回一条消息：从内存、投影和后续模型上下文里一并移除，重启也不会回来。
+	m.HandleFunc("DELETE /api/sessions/{id}/messages/{messageID}", s.deleteMessage)
 	// 任务清单的权威状态。桌面端打开历史会话时不能靠回放 task.updated 事件重建：
 	// 事件接口一次只给一窗，长会话里后面更新的计划根本落在窗口外，画出来的和 CLI
 	//（直接读存储）对不上。
@@ -357,7 +365,7 @@ func (s *Server) publicAsset(path string) bool {
 	case "/", "/index.html":
 		return true
 	}
-	if strings.HasPrefix(path, "/ui/") || strings.HasPrefix(path, "/_next/") {
+	if strings.HasPrefix(path, "/ui/") || strings.HasPrefix(path, "/_next/") || strings.HasPrefix(path, "/bot-icons/") {
 		return true
 	}
 	return s.uiAssets[path]
@@ -725,6 +733,17 @@ func (s *Server) registerUI(m *http.ServeMux) {
 		serve(w, r, name, strings.HasPrefix(name, "_next/static/"))
 	})
 
+	// Next.js 静态导出把 public/ 下的文件放在站点根上；内置 Bot 图标走 /bot-icons/*。
+	// 这类文件没有内容哈希，不设 immutable 长缓存，免得换图标后浏览器还显示旧的。
+	m.HandleFunc("GET /bot-icons/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("path")
+		if name == "" || strings.Contains(name, "..") {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			return
+		}
+		serve(w, r, "bot-icons/"+name, false)
+	})
+
 	// 构建产物的资源目录在站点根上（/_next/…），浏览器要按这个前缀取。
 	m.HandleFunc("GET /_next/{path...}", func(w http.ResponseWriter, r *http.Request) {
 		rest := r.PathValue("path")
@@ -863,10 +882,15 @@ func (s *Server) configInfo(w http.ResponseWriter, r *http.Request) {
 		"smallModel":   cfg.SmallModel,
 		"defaultAgent": cfg.DefaultAgent,
 		"workdir":      cfg.Workdir,
-		"root":         cfg.Root,
-		"project":      cfg.Project,
-		"agents":       cfg.Agents,
-		"providers":    providers,
+		// A new task that has not picked a workspace lands here — the same
+		// session.ScratchLocation the worker uses, so the path shown before the task
+		// exists is the path it gets. os.TempDir answers /tmp on Unix and %TEMP% on
+		// Windows; the client never has to guess which.
+		"scratchWorkspace": s.d.ScratchWorkspace,
+		"root":             cfg.Root,
+		"project":          cfg.Project,
+		"agents":           cfg.Agents,
+		"providers":        providers,
 		"limits": map[string]any{
 			// A zero ceiling is the answer "not counted", not a missing value, so it is
 			// reported as zero and read as such: a client that shows these has to say

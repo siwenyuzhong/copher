@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -209,9 +210,13 @@ func TestBackgroundSkillRunsOnItsOwnLine(t *testing.T) {
 	e, h, _ := mentionEngine(t, "watcher",
 		"description: Use when a background mention runs.\nmetadata:\n  run: \"background\"\n  tools: \"read\"",
 		"# Watcher\n\nBACKGROUND-BODY\n")
-	spawned := make(chan string, 1)
-	e.SetSpawner(func(_ context.Context, _ core.Session, agent, prompt string, _ core.SpawnOptions) (core.SpawnResult, error) {
-		spawned <- agent + "\n" + prompt
+	type spawnCall struct {
+		agent, prompt string
+		freshLine     bool
+	}
+	spawned := make(chan spawnCall, 1)
+	e.SetSpawner(func(_ context.Context, _ core.Session, agent, prompt string, opts core.SpawnOptions) (core.SpawnResult, error) {
+		spawned <- spawnCall{agent: agent, prompt: prompt, freshLine: opts.FreshLine}
 		return core.SpawnResult{SessionID: "sub_1", Text: "BACKGROUND-REPORT"}, nil
 	})
 	type pushedNotice struct {
@@ -241,12 +246,16 @@ func TestBackgroundSkillRunsOnItsOwnLine(t *testing.T) {
 
 	select {
 	case got := <-spawned:
-		agent, rest, _ := strings.Cut(got, "\n")
-		if agent != "general" {
-			t.Fatalf("child agent = %q, want general", agent)
+		if got.agent != "general" {
+			t.Fatalf("child agent = %q, want general", got.agent)
 		}
-		if !strings.Contains(rest, "BACKGROUND-BODY") || !strings.Contains(rest, "check on the job @watcher") {
-			t.Fatalf("the child got neither the procedure nor the request: %q", rest)
+		if !strings.Contains(got.prompt, "BACKGROUND-BODY") || !strings.Contains(got.prompt, "check on the job @watcher") {
+			t.Fatalf("the child got neither the procedure nor the request: %q", got.prompt)
+		}
+		// 后台技能必须是全新的执行线，不能继承调用方的深度预算，否则在预算
+		// 已用尽的会话里 @watch-task 会在动手前就被 depth limit 拒绝。
+		if !got.freshLine {
+			t.Fatal("background skill must spawn as a fresh line, not a nested delegation")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the background skill never spawned a child")
@@ -273,6 +282,82 @@ func TestBackgroundSkillRunsOnItsOwnLine(t *testing.T) {
 		}
 		if got.failed {
 			t.Fatal("a clean run was filed as a failure")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the result never reached the desktop notice queue")
+	}
+}
+
+// A child that fails before doing the work sometimes echoes its own prompt. That
+// text is an instruction, not a report: the desktop card and the task centre must
+// show the error instead of pages of raw skill markdown.
+func TestBackgroundSkillDropsPromptEcho(t *testing.T) {
+	e, h, _ := mentionEngine(t, "watcher",
+		"description: Use when a background mention runs.\nmetadata:\n  run: \"background\"\n  tools: \"read\"",
+		"# Watcher\n\nBACKGROUND-BODY\n")
+	var childPrompt string
+	e.SetSpawner(func(_ context.Context, _ core.Session, _, prompt string, _ core.SpawnOptions) (core.SpawnResult, error) {
+		childPrompt = prompt
+		return core.SpawnResult{SessionID: "sub_1", Text: prompt},
+			errors.New("subagent failed")
+	})
+	type pushedNotice struct {
+		result string
+		failed bool
+	}
+	pushed := make(chan pushedNotice, 1)
+	e.SetNoticeSink(func(_, _, result string, failed bool) {
+		pushed <- pushedNotice{result: result, failed: failed}
+	})
+
+	e.appendSkillMentions(context.Background(), h, "check on the job @watcher")
+
+	select {
+	case got := <-pushed:
+		if !got.failed {
+			t.Fatal("a run with no report must be filed as a failure")
+		}
+		if strings.Contains(got.result, "BACKGROUND-BODY") || strings.Contains(got.result, childPrompt) {
+			t.Fatalf("the raw prompt leaked into the failure result: %q", got.result)
+		}
+		if !strings.Contains(got.result, "subagent failed") {
+			t.Fatalf("the real error was replaced by the echo: %q", got.result)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the result never reached the desktop notice queue")
+	}
+}
+
+// A child that wrote its report and then hit the depth budget on a last-step
+// delegation is not a failed watch: filing it as one made the notice card show
+// an error first and the same task's success afterwards.
+func TestBackgroundSkillTrailingStopIsStillASuccess(t *testing.T) {
+	e, h, _ := mentionEngine(t, "watcher",
+		"description: Use when a background mention runs.\nmetadata:\n  run: \"background\"\n  tools: \"read\"",
+		"# Watcher\n\nBACKGROUND-BODY\n")
+	e.SetSpawner(func(_ context.Context, _ core.Session, _, _ string, _ core.SpawnOptions) (core.SpawnResult, error) {
+		return core.SpawnResult{SessionID: "sub_1", Text: "BACKGROUND-REPORT"},
+			errors.New("subagent depth limit reached: general sits at depth 1 and may open 1 level(s)")
+	})
+	type pushedNotice struct {
+		title  string
+		result string
+		failed bool
+	}
+	pushed := make(chan pushedNotice, 1)
+	e.SetNoticeSink(func(title, _, result string, failed bool) {
+		pushed <- pushedNotice{title: title, result: result, failed: failed}
+	})
+
+	e.appendSkillMentions(context.Background(), h, "check on the job @watcher")
+
+	select {
+	case got := <-pushed:
+		if got.failed {
+			t.Fatalf("a report written before the depth refusal was filed as a failure: %q", got.title)
+		}
+		if !strings.Contains(got.result, "BACKGROUND-REPORT") || !strings.Contains(got.result, "depth limit") {
+			t.Fatalf("the notice must keep the report and footnote the stop: %q", got.result)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the result never reached the desktop notice queue")

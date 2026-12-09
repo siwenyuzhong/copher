@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleAlert,
   Copy,
+  Undo2,
   ChevronDown,
   ChevronUp,
   FileText,
@@ -28,6 +29,8 @@ import { rawURL } from "@/lib/media";
 import { ProcessRows } from "./ProcessRows";
 import { liveRows } from "@/lib/process";
 import { useStore } from "@/store/useStore";
+import { BotBrandIcon, hasBotBrandIcon } from "./panels/BotBrandIcon";
+import { botForAgent } from "@/lib/workgroup";
 import { splitTurn, stepsOf, turnDuration, turnText, isCancelError, type Turn, type TurnNode } from "@/lib/turns";
 import { shortError } from "@/lib/errtext";
 import type { Message, Part } from "@/lib/types";
@@ -36,6 +39,7 @@ export function UserRow({ msg, enter = false }: { msg: Message; enter?: boolean 
   const lang = useStore((s) => s.lang);
   const t = useStore((s) => s.t);
   const setQuote = useStore((s) => s.setQuote);
+  const withdrawMessage = useStore((s) => s.withdrawMessage);
   const text = (msg.parts || [])
     .filter((p) => p && p.type === "text")
     .map((p) => p.text || "")
@@ -69,6 +73,14 @@ export function UserRow({ msg, enter = false }: { msg: Message; enter?: boolean 
             >
               <Quote size={11} />
               {t("common.quote")}
+            </button>
+            <button
+              onClick={() => withdrawMessage(msg.sessionID || "", msg.id)}
+              title={lang === "zh" ? "撤回这条消息（从页面和后续上下文中移除）" : "Withdraw this message (remove from page and future context)"}
+              className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-faint transition-colors hover:bg-err-soft hover:text-err"
+            >
+              <Undo2 size={11} />
+              {lang === "zh" ? "撤回" : "Withdraw"}
             </button>
           </div>
         ) : null}
@@ -169,6 +181,30 @@ function AttachmentChip({ chip }: { chip: AttachmentChip }) {
   );
 }
 
+// MessageAvatar 是消息左侧的那颗头像。
+//
+// 群任务里一场对话有两类人说话：Copher 自己调度（拆活、收尾、回答你），和群里的
+// Bot 被派出去干活。落在父会话里的消息 agent 几乎都是 build（Copher 主 agent），
+// 所以只要 agent 能对上群成员，就按那个 Bot 的品牌图标画；对不上就是 Copher 本人
+// 在调度，用 Copher 的图标。
+function MessageAvatar({ sessionID, agent }: { sessionID?: string; agent?: string }) {
+  const botId = botForAgent(sessionID, agent);
+  return (
+    <div
+      className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-[6px]"
+      title={agent}
+    >
+      {/* 没有品牌图的 botId（旧存档里的未知成员）要退回 Copher 图标：BotBrandIcon
+          对未知 id 返回 null，直接画会把这一格留成空框。 */}
+      {botId && hasBotBrandIcon(botId) ? (
+        <BotBrandIcon id={botId} size={20} />
+      ) : (
+        <img src="/icon.svg" alt="Copher" className="h-full w-full" />
+      )}
+    </div>
+  );
+}
+
 // TurnBlock 把一整个回合画成一条回复：一份头像与名字。回合还在跑的时候，思考、工具调用、
 // 中间步骤的叙述按终端的样子打在对话里（LiveProcess），走完一步收一步；跑完了整列收成一颗
 // "思考过程"按钮，完整的链路要到右侧那一列去看。外面始终留着最后那段回答。
@@ -193,9 +229,7 @@ export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter
 
   return (
     <div className={cn("group/msg relative my-4 flex gap-2.5", enter && "anim-rise")}>
-      <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-[6px]" title={head.agent}>
-        <img src="/icon.svg" alt="Copher" className="h-full w-full" />
-      </div>
+      <MessageAvatar sessionID={head.sessionID} agent={head.agent} />
 
       <div className="min-w-0 flex-1">
         <div className="mb-1 flex items-center gap-2 text-[10.5px] text-faint">

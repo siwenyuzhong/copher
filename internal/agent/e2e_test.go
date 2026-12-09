@@ -79,6 +79,42 @@ func newHarness(t *testing.T) *harness {
 	return &harness{cfg: cfg, st: st, mgr: mgr, eng: eng, reg: reg}
 }
 
+// A prompt's Context is filed as a synthetic message, not glued onto the user's
+// own text. The bubble in the transcript has to stay what the person typed: a
+// workgroup brief prepended to "查看天气" reads as them having typed a role table.
+func TestPromptContextIsFiledAsSynthetic(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	meta, err := h.mgr.Create(ctx, session.CreateInput{Title: "group"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := h.mgr.Get(ctx, meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brief := "## 工作目录（最高优先级）\n所有读写与命令都必须限定在这个目录：/tmp/wg"
+	if err := a.Prompt(ctx, core.Prompt{Text: "查看天气", Context: brief}); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := a.WaitIdle(wctx); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs := a.Messages()
+	if len(msgs) < 2 {
+		t.Fatalf("messages = %d", len(msgs))
+	}
+	if msgs[0].Role != core.RoleUser || textOf(msgs[0]) != "查看天气" {
+		t.Fatalf("the user message must stay exactly what was typed: %q", textOf(msgs[0]))
+	}
+	if msgs[1].Role != core.RoleSynthetic || !strings.Contains(textOf(msgs[1]), "/tmp/wg") {
+		t.Fatalf("the brief should follow as a synthetic message: %#v", msgs[1])
+	}
+}
+
 func TestFakeProviderToolRoundTrip(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()

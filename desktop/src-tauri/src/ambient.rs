@@ -9,14 +9,14 @@ use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::json;
 use tauri::{
-    window::Color, AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    window::Color, AppHandle, Listener, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, ShortcutState};
 
@@ -104,7 +104,7 @@ fn fetch_watchdog_report(app: &AppHandle) -> Result<WatchdogReport, String> {
         .set_write_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| e.to_string())?;
     let request = format!(
-        "GET /api/ambient/wakewatchdog?brief=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+        "GET /api/ambient/wakewatchdog?done=1&brief=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
     );
     stream
         .write_all(request.as_bytes())
@@ -213,16 +213,27 @@ pub fn start_watchdog(app: &AppHandle) {
         return;
     }
     let app = app.clone();
+    // 删除任务时 webview 会广播这个事件：把还没弹的那条从队列里摘掉。队列要跨线程
+    // 访问，所以用 Arc<Mutex> 包起来；轮询线程每次出队前都会再读一次，删除后就不会弹。
+    let notices: Arc<Mutex<VecDeque<(WatchdogTask, bool)>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let listener_notices = Arc::clone(&notices);
+    let _ = app.listen("ambient://task-deleted", move |event| {
+        let id = event.payload().trim_matches('"');
+        if let Ok(mut queue) = listener_notices.lock() {
+            queue.retain(|(task, _)| task.id != id);
+        }
+    });
     std::thread::spawn(move || {
         let mut seen = WatchdogSeen::default();
-        let mut notices = VecDeque::new();
         loop {
-            // wake 开关只管 wake 任务；mode 为 notice 的是别处的后台工作（后台技能）
-            // 交上来的结果，无论开关如何都要弹给人看——那往往是人多半已经离开
-            // 对话页时唯一能看到结果的地方。
-            let watching_wake = settings::load(&app).wake;
+            // 桌面通知与任务中心同源（done=1）：wake 任务和 RecordNotice 交上来的
+            // 通知都弹。wake 任务曾经被排除在外，因为首次轮询会把全历史当成新完成
+            // 重弹一遍；那个问题真正的解法在 WatchdogSeen 的首轮播种，不是靠过滤
+            // 掉一整类任务——过滤会让 42 条成功记录在桌面上一条都看不见。
             if let Ok(report) = fetch_watchdog_report(&app) {
-                let visible = |task: &WatchdogTask| watching_wake || task.mode != "wake";
+                // 用 == "wake" || == "notice" 而不是 != "wake"：字符串比较，mode
+                // 缺失时 != "wake" 为真，于是每一条没标 mode 的记录都会被当成可弹的。
+                let visible = |task: &WatchdogTask| task.mode == "wake" || task.mode == "notice";
                 let mut terminal: Vec<(WatchdogTask, bool)> = report
                     .completed
                     .into_iter()
@@ -239,16 +250,21 @@ pub fn start_watchdog(app: &AppHandle) {
                 let fresh = seen.fresh(&terminal);
                 if !fresh.is_empty() {
                     let _ = tauri::Emitter::emit(&app, "ambient://tasks", "refresh");
+                    let mut queue = notices.lock().unwrap_or_else(|e| e.into_inner());
                     for (task, failed) in fresh {
                         let payload = json!({ "taskID": task.id, "status": task.status });
                         let _ = tauri::Emitter::emit(&app, "ambient://watchdog", payload);
-                        notices.push_back((task, failed));
+                        queue.push_back((task, failed));
                     }
                 }
                 // 一屏只放一条通知，其余排队。页面自己关闭后才显示下一条，避免同批
                 // 终态在同一帧重建窗口，把前几条永久盖掉。
                 if app.get_webview_window("notifier").is_none() {
-                    if let Some((task, failed)) = notices.pop_front() {
+                    let next = notices
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front();
+                    if let Some((task, failed)) = next {
                         let title = if failed {
                             "后台任务失败"
                         } else {
@@ -459,10 +475,12 @@ struct WatchdogSeen {
 impl WatchdogSeen {
     fn fresh(&mut self, tasks: &[(WatchdogTask, bool)]) -> Vec<(WatchdogTask, bool)> {
         if !self.seeded {
+            // 首轮静默播种：全历史都算「已经见过」。应用一打开就连弹三条旧任务，
+            // 人根本分不清哪些是新完成的；历史统一到侧栏/任务中心里看。
+            self.seeded = true;
             for (task, _) in tasks {
                 self.terminal.insert(format!("{}:{}", task.id, task.status));
             }
-            self.seeded = true;
             return Vec::new();
         }
         tasks
@@ -961,6 +979,7 @@ mod tests {
     fn task(id: &str, status: &str) -> WatchdogTask {
         WatchdogTask {
             id: id.into(),
+            mode: "notice".into(),
             input: "检查任务".into(),
             status: status.into(),
             progress: String::new(),
@@ -1010,9 +1029,15 @@ mod tests {
     }
 
     #[test]
-    fn watchdog_seeds_old_results_then_notifies_each_terminal_transition_once() {
+    fn watchdog_seeds_history_silently_then_notifies_each_transition_once() {
         let mut seen = WatchdogSeen::default();
-        let old = vec![(task("old", "done"), false)];
+        // 首轮静默：应用一打开不补弹任何历史任务，全历史统一到侧栏/任务中心里看。
+        let old = vec![
+            (task("a", "done"), false),
+            (task("b", "failed"), true),
+            (task("c", "done"), false),
+            (task("d", "done"), false),
+        ];
         assert!(seen.fresh(&old).is_empty());
         assert!(seen.fresh(&old).is_empty());
 
@@ -1027,6 +1052,21 @@ mod tests {
         assert_eq!(notices.pop_front().unwrap().0.id, "bad");
         assert!(notices.is_empty());
         assert!(seen.fresh(&next).is_empty());
+    }
+
+    #[test]
+    fn watchdog_sees_wake_tasks_as_well_as_notices() {
+        // 桌面通知与任务中心同源：wake 任务也要弹，否则 42 条成功记录在桌面一条都看不见。
+        let visible = |t: &WatchdogTask| t.mode == "wake" || t.mode == "notice";
+        let mut wake = task("w", "done");
+        wake.mode = "wake".into();
+        let mut notice = task("n", "done");
+        notice.mode = "notice".into();
+        let mut symbiosis = task("s", "done");
+        symbiosis.mode = "symbiosis".into();
+        assert!(visible(&wake));
+        assert!(visible(&notice));
+        assert!(!visible(&symbiosis));
     }
 
     #[test]

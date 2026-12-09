@@ -47,6 +47,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	if sc := scopeOf(r); sc.project != "" {
 		in.ProjectID = sc.project
 	}
+	// A session with no directory is not an accident of the caller: it is the new
+	// task that has not picked a workspace yet. The worker gives it a scratch
+	// directory under the system temp folder, a place with no workspace behind it —
+	// so the project the caller was created in is the only one it can read back.
 	if in.Location != "" {
 		loc := in.Location
 		if !filepath.IsAbs(loc) {
@@ -186,6 +190,7 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		Text        string            `json:"text"`
 		Attachments []core.Attachment `json:"attachments"`
 		Delivery    string            `json:"delivery"`
+		Context     string            `json:"context"`
 		Agent       string            `json:"agent"`
 		Model       string            `json:"model"`
 	}
@@ -214,7 +219,7 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		}
 		a.SetModel(body.Model)
 	}
-	p := core.Prompt{Text: body.Text, Attachments: body.Attachments, Delivery: body.Delivery}
+	p := core.Prompt{Text: body.Text, Attachments: body.Attachments, Delivery: body.Delivery, Context: body.Context}
 	p.ID = body.ID
 	if p.ID == "" {
 		p.ID = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
@@ -259,8 +264,17 @@ func (s *Server) moveSession(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &body) {
 		return
 	}
-	meta, err := s.d.Sessions.Move(r.Context(), r.PathValue("id"), body.Location)
-	if err != nil {
+	// The new task is created before its workspace is picked (that is the one thing
+	// it may do without one), and it moves itself once a directory is chosen. Moving
+	// into a workspace makes it a session of that workspace's project, exactly as
+	// creating it there would have: leaving the project behind would file the turn's
+	// usage under the directory it started in. An empty location is the scratch
+	// directory, which has no workspace behind it — that one keeps the project it was
+	// created in, so it is handled below.
+	body.Location = strings.TrimSpace(body.Location)
+	var meta core.Session
+	var err error
+	if meta, err = s.d.Sessions.Move(r.Context(), r.PathValue("id"), body.Location); err != nil {
 		if errors.Is(err, session.ErrBusy) || errors.Is(err, session.ErrClosed) {
 			s.fail(w, err)
 			return
@@ -268,7 +282,74 @@ func (s *Server) moveSession(w http.ResponseWriter, r *http.Request) {
 		s.bad(w, err.Error())
 		return
 	}
+	if sc := scopeOf(r); sc.project == "" && body.Location != "" {
+		if next := config.ProjectID(config.ProjectRoot(meta.Location)); next != meta.ProjectID {
+			if moved, err := s.d.Sessions.SetProject(r.Context(), meta.ID, next); err == nil {
+				meta = moved
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, meta)
+}
+
+// adoptSession creates a session for the draft prompt that was written before a
+// workspace was picked. The draft is a placeholder so the prompt is not lost; this
+// is the real session, created in the workspace the person then chose and owned by
+// that workspace, so the transcript, the usage and the sidebar all agree.
+func (s *Server) adoptSession(w http.ResponseWriter, r *http.Request) {
+	if !s.ownSession(w, r) {
+		return
+	}
+	var in session.CreateInput
+	if !s.decode(w, r, &in) {
+		return
+	}
+	if sc := scopeOf(r); sc.project != "" {
+		in.ProjectID = sc.project
+	}
+	loc := strings.TrimSpace(in.Location)
+	if loc == "" {
+		s.bad(w, "location is required")
+		return
+	}
+	if !filepath.IsAbs(loc) {
+		loc = filepath.Join(s.d.Cfg.Workdir, loc)
+	}
+	abs, err := filepath.Abs(loc)
+	if err != nil {
+		s.bad(w, "invalid location: "+err.Error())
+		return
+	}
+	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
+		s.bad(w, "location must be an existing directory")
+		return
+	}
+	in.Location = abs
+	if in.ProjectID == "" {
+		in.ProjectID = config.ProjectID(config.ProjectRoot(abs))
+	}
+	if in.Model != "" {
+		if _, ok := s.d.Providers.Model(in.Model); !ok {
+			s.bad(w, "unknown model "+in.Model)
+			return
+		}
+	}
+	meta, err := s.d.Sessions.Create(r.Context(), in)
+	if err != nil {
+		if strings.Contains(err.Error(), "unknown agent") || strings.Contains(err.Error(), "cannot be used") {
+			s.bad(w, err.Error())
+			return
+		}
+		s.fail(w, err)
+		return
+	}
+	// The placeholder has done its job. It was created in the project the caller could
+	// already read back, so it is still reachable after the new session moved away.
+	if err := s.d.Sessions.Delete(r.Context(), r.PathValue("id")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, meta)
 }
 
 func (s *Server) inbox(w http.ResponseWriter, r *http.Request) {
@@ -366,6 +447,64 @@ func (s *Server) compact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true})
 }
 
+// summarizeTitle turns a session's own dialogue into a short title. It is the
+// workgroup form's 「从对话总结」: the user drops the hand-written description and
+// the title comes from what the conversation already says. Only the user and
+// assistant turns are read — compaction folds, tool traces and system notes are
+// machinery, not the exchange, so naming them would misdescribe the task.
+func (s *Server) summarizeTitle(w http.ResponseWriter, r *http.Request) {
+	a, err := s.actor(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	var body struct {
+		Model string `json:"model"`
+	}
+	// A body is optional: an empty POST just titles with the session's own model.
+	if r.Body != nil && r.ContentLength != 0 {
+		if !s.decode(w, r, &body) {
+			return
+		}
+	}
+	text := transcriptText(a.Messages())
+	if strings.TrimSpace(text) == "" {
+		s.bad(w, "nothing to summarize yet")
+		return
+	}
+	model := body.Model
+	if model == "" {
+		model = a.Meta().Model
+	}
+	title, err := s.d.Engine.Title(r.Context(), text, model)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"title": title})
+}
+
+// transcriptText joins the readable turns of a transcript into one body of text.
+// Caption length is bounded by the engine's own truncation, so a long session
+// still names what it is about rather than the tail alone.
+func transcriptText(msgs []*core.Message) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		if m == nil || (m.Role != core.RoleUser && m.Role != core.RoleAssistant) {
+			continue
+		}
+		t := strings.TrimSpace(m.Text())
+		if t == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(t)
+	}
+	return b.String()
+}
+
 // undo steps the session's file journal back one group; redo re-applies it. A
 // group whose files were edited outside the journal is refused, so the caller has
 // to ask for force before anything is overwritten.
@@ -454,6 +593,31 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		"messages": all[start:end],
 		"hasMore":  start > 0,
 	})
+}
+
+// deleteMessage withdraws one message. The message leaves the actor's transcript
+// and the durable projection, so it neither reaches the model on the next turn nor
+// returns after a restart.
+func (s *Server) deleteMessage(w http.ResponseWriter, r *http.Request) {
+	a, err := s.actor(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if a.Observing() {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "another process owns this session"})
+		return
+	}
+	id := r.PathValue("messageID")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing message id"})
+		return
+	}
+	if !a.DeleteMessage(id) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "message not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messageID": id})
 }
 
 func (s *Server) permissions(w http.ResponseWriter, r *http.Request) {

@@ -116,10 +116,10 @@ func TestSubagentInheritsModeSetAfterCreate(t *testing.T) {
 
 // An isolated child works in a private checkout but keeps the caller's mode.
 func TestSubagentInheritsBypassWhenIsolated(t *testing.T) {
-	e, _ := repoEnv(t)
+	e, repo := repoEnv(t)
 	e.mgr.SetRunner(parkRunner{})
 	parent, err := e.mgr.Create(context.Background(), session.CreateInput{
-		Title: "p", Agent: "build", Mode: core.ModeBypass})
+		Title: "p", Agent: "build", Mode: core.ModeBypass, Location: repo})
 	if err != nil {
 		t.Fatal(err)
 	}

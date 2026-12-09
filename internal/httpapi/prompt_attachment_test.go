@@ -15,10 +15,12 @@ import (
 // with no path, and the model answers that by calling read on a file that was never
 // there. The prompt has to arrive with the copy already written.
 func TestAPromptAttachmentIsWrittenWhereTheToolsCanFollow(t *testing.T) {
+	// 会话特意落在 app 的工作区里：不带 location 的会话会去系统临时目录下的 scratch
+	// 工作区，而这条测试读的是工作区里那份副本。
 	a := newJobAPI(t, nil)
 
 	var meta core.Session
-	a.must(http.MethodPost, "/api/sessions", a.owner, map[string]any{"title": "upload"}, &meta)
+	a.must(http.MethodPost, "/api/sessions", a.owner, map[string]any{"title": "upload", "location": a.app.Cfg.Workdir}, &meta)
 	body := "the report says forty-two"
 	a.must(http.MethodPost, "/api/sessions/"+meta.ID+"/prompt", a.owner, map[string]any{
 		"text": "analyse this",

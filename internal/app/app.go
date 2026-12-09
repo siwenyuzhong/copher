@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"copher/internal/agent"
+	"copher/internal/agentruntime"
 	"copher/internal/ambient"
 	"copher/internal/blob"
 	"copher/internal/commands"
@@ -79,7 +80,11 @@ type App struct {
 	Undo      *undo.Journal
 	Engine    *agent.Engine
 	Sessions  *session.Manager
-	Jobs      *job.Scheduler
+	// Runtimes are the external agent programs a session may run in instead of
+	// the engine, keyed by the name an agent config uses. They are registered
+	// whether or not the program is installed; the routing asks per turn.
+	Runtimes map[string]*agentruntime.Runtime
+	Jobs     *job.Scheduler
 	// Triggers is the event intake, built only when the configuration enables it;
 	// nil means the HTTP layer never registers /api/triggers.
 	Triggers *trigger.Router
@@ -372,6 +377,11 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		a.Ambient.RecordNotice(title, input, result, failed)
 	})
 	mgr.SetRunner(engine)
+	// The external agent runtimes. An agent that names one runs its turns in
+	// that program; everything else keeps the built-in engine. Registration is
+	// unconditional and availability is asked per turn, so installing the
+	// program later needs no restart to make the agent usable.
+	a.registerRuntimes(mgr)
 	// 桌面端没有 TUI 那层本地拦截：@watch-task 这类后台技能若当普通 prompt 进
 	// inbox，会等到当前回合结束才执行，失去「边跑边问进度」的意义。让引擎在
 	// prompt 入队前把纯 @mention 的后台技能直接派生掉。
@@ -518,12 +528,20 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		Mobile:    a.Mobile,
 		Ambient:   a.Ambient,
 		Sentry:    a.Sentry,
+
+		ScratchWorkspace: session.ScratchLocation(),
 	})
 	return a, nil
 }
 
 // Handler returns the HTTP handler.
 func (a *App) Handler() http.Handler { return a.HTTP.Handler() }
+
+// ScratchWorkspace is the directory a task gets when nobody picked a workspace for it:
+// a folder of its own under the system temp directory, which is /tmp on Unix and %TEMP%
+// on Windows. The session layer creates its tasks here and the composer shows this same
+// path before the task exists, so one call answers for both.
+func (a *App) ScratchWorkspace() string { return session.ScratchLocation() }
 
 // StartJobs begins firing the stored schedule. It is a separate call rather than
 // part of New because only a long-lived process should keep a schedule: the jobs
@@ -579,6 +597,10 @@ func (a *App) Close() {
 		if a.Sessions != nil {
 			a.Sessions.Close()
 		}
+		// An external agent is a process like any other one started here: it
+		// must not outlive the server that is its only client, because nothing
+		// would then answer the permission questions it asks.
+		a.closeRuntimes()
 		// The shells outlive the turn that started them, so they are only stopped
 		// when the program itself is.
 		if a.Terminals != nil {

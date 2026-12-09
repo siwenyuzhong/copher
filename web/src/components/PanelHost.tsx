@@ -7,6 +7,7 @@ import { cn, Spin } from "./ui";
 import { useFullscreenPreview } from "./FullscreenPreview";
 import { SettingsPanel } from "./SettingsPanel";
 import { SentryPanel } from "./SentryView";
+import { WorkgroupPanel } from "./panels/WorkgroupPanel";
 import { AuditPanel } from "./panels/AuditPanel";
 import { ModelsPanel, SkillsPanel, ToolsPanel, McpPanel } from "./panels/Catalog";
 import { FilesPanel } from "./panels/FilesPanel";
@@ -39,6 +40,7 @@ const TITLES: Record<Exclude<Panel, null>, Key> = {
   mcp: "nav.mcp",
   jobs: "nav.jobs",
   sentry: "nav.sentry",
+  workgroup: "nav.workgroup",
   audit: "nav.audit",
   files: "nav.files",
   vcs: "nav.vcs",
@@ -68,6 +70,8 @@ function Body({ panel, flowFull, toggleFlowFull }: { panel: Exclude<Panel, null>
       return <JobsPanel />;
     case "sentry":
       return <SentryPanel />;
+    case "workgroup":
+      return <WorkgroupPanel />;
     case "audit":
       return <AuditPanel />;
     case "files":
@@ -160,6 +164,28 @@ function PanelTitle({ panel, badge, doneN, total, running, flowFull, termFull }:
         </button>
       </div>
     </>
+  );
+}
+
+// 工作群模式下的 C 区关闭钮（浏览器壳）。
+//
+// 那时 C 区不是 PanelHost，而是那条对话框本身，「关掉这个面板」这颗钮原本长在
+// PanelHost 的标题带上，于是切进 Bot群工作后用户找不到出路。桌面壳那颗已经放进
+// 顶栏的群列槽位（见 TopBar），浏览器壳没有那颗槽位，就在这里给对话框头顶补一条
+// 与 PanelHost 标题带同高的条，钮落在右端，位置与其它面板的关闭钮对得上。
+export function WorkgroupPanelClose() {
+  const t = useStore((s) => s.t);
+  return (
+    <div className="flex h-10 shrink-0 items-center justify-end border-b border-line bg-zone-b px-3.5">
+      <button
+        onClick={() => useStore.getState().setPanel(useStore.getState().welcomePersistent ? "welcome" : null)}
+        className="rounded-lg p-1 text-faint transition-colors hover:bg-raised hover:text-fg"
+        title={t("panel.close")}
+        aria-label={t("panel.close")}
+      >
+        <X size={14} />
+      </button>
+    </div>
   );
 }
 
@@ -378,14 +404,14 @@ export function PanelHost() {
           termFull={termFull}
         />
       </div>
-      {/* 流水线要贴着面板边缘铺满；Git/终端自己管理内部滚动、撑满整列高度；
+      {/* 流水线要贴着面板边缘铺满；Git/终端/文件自己管理内部滚动、撑满整列高度；
           别的面板仍是常规的内边距可滚动区 */}
       <div
         className={cn(
           "min-h-0 flex-1",
           panel === "flow"
             ? "flex flex-col overflow-hidden"
-            : panel === "vcs" || panel === "terminal"
+            : panel === "vcs" || panel === "terminal" || panel === "files"
               ? "flex flex-col overflow-hidden p-3.5"
               : "overflow-y-auto p-3.5",
         )}

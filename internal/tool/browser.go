@@ -584,6 +584,9 @@ func (i *browserInstance) shutdown() {
 }
 
 func stopBrowser(sessionID string) error {
+	if sessionID == "" {
+		sessionID = "anonymous"
+	}
 	browsers.mu.Lock()
 	defer browsers.mu.Unlock()
 	inst, ok := browsers.m[sessionID]
@@ -593,6 +596,12 @@ func stopBrowser(sessionID string) error {
 	inst.shutdown()
 	delete(browsers.m, sessionID)
 	return nil
+}
+
+// StopBrowserForSession closes the browser owned by a session. The agent calls it
+// when a turn finishes so a headless Chrome does not outlive the turn that opened it.
+func StopBrowserForSession(sessionID string) {
+	_ = stopBrowser(sessionID)
 }
 
 // CloseAllBrowsers stops every browser this process started. It is for shutdown: a

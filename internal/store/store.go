@@ -26,6 +26,11 @@ type Store interface {
 	// to reach them from the record rather than only from the live registry,
 	// which forgets a child the moment it is evicted.
 	ListChildSessions(ctx context.Context, parentID string) ([]core.Session, error)
+	// ListOpenSessions names every session whose record still says a turn is open.
+	// A process that died mid-turn leaves its sessions in that state and nothing
+	// ever comes back to close them, so a restart reads this list to find the
+	// turns it owes a reconciliation. See Manager.ReapZombies.
+	ListOpenSessions(ctx context.Context, limit int) ([]core.Session, error)
 	DeleteSession(ctx context.Context, id string) error
 
 	// The cross-process claim on a session's turn. The CLI and the desktop

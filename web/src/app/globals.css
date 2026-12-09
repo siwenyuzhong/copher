@@ -289,19 +289,27 @@ html[data-desktop-native][data-window-fullscreen] .topbar-safe {
 /* --sidebar-w 是侧栏当前占宽：展开 260px、收起 0px，由 page.tsx 写进 root。
    收起时 B 槽位的内距跟着收窄，任务标题与对话内容一起贴到最左，不再停在 260px。 */
 html[data-desktop-native] .topbar-safe .topbar-chat-slot {
+  /* 槽位起点 = 安全区内距 + 收起按钮 + gap-2 = --topbar-safe-left + 35px；
+     这段补偿让内容左缘正好落在侧栏右缘（--sidebar-w）上。 */
+  --topbar-chat-pad: max(14px, calc(var(--sidebar-w, 260px) - var(--topbar-safe-left) - 35px));
   box-sizing: content-box;
-  padding-left: max(14px, calc(var(--sidebar-w, 260px) - var(--topbar-safe-left) - 35px));
+  padding-left: var(--topbar-chat-pad);
 }
 
-/* 宽度走 border-box 的话，左边补的这一截会从对话列宽度里吃掉，标题又被推得比列
-   左缘更靠右；盒子已经是 content-box，宽度扣掉左内距才是对话列本身的宽。
-   右侧同理再让回对话列自己的 px-3.5：槽位只铺到对话列的内边界为止，标题再长也是
-   截在状态标签左边，标签与 C 区边线之间始终留着这一截，不会贴上去。
+/* 宽度要按「内容右缘 - 内容左缘」算，不是按对话列宽直接减内距：
+   - 内容左缘 = 槽位起点(safe + 35px) + 左内距；
+   - 内容右缘 = 对话列右缘(--sidebar-w + --chat-col-w) - 14px（让回 px-3.5）。
+   旧公式漏了 --sidebar-w 和槽位起点，收起侧栏时 --sidebar-w=0、--chat-col-w
+   反而变大，槽位右缘就溢出窗口约 100px，「运行中」状态标签被顶出可视区、
+   压到 C 面板下面 —— 看上去就是被长标题挤没了。展开时两式等价（都得到
+   --chat-col-w - 14px），所以只有收起后才犯。
+   盒子保持 content-box：宽度扣掉左内距才是对话列本身的宽。
    这条必须真的选中槽位：宽度只写在样式表里（TopBar 不下发 inline width），
    若还用 [style] 收窄选择器就永远不命中，宽度会落回 auto 被内容撑开。 */
 html[data-desktop-native] .topbar-safe .topbar-chat-slot {
   width: calc(
-    var(--chat-col-w) - max(14px, var(--sidebar-w, 260px) - var(--topbar-safe-left) - 35px) - 14px
+    var(--sidebar-w, 260px) + var(--chat-col-w) - var(--topbar-chat-pad)
+      - var(--topbar-safe-left) - 49px
   );
 }
 
@@ -342,6 +350,51 @@ html[data-sidebar-closed] .topbar-safe .topbar-chat-slot::before {
   display: none;
 }
 
+/* 工作群模式的群列槽位：群列标题上提到顶栏后，它占的就是顶栏里群列那一列。
+   左缘 = A 区右缘（--sidebar-w，page.tsx 已把群列算进去）减群列宽，
+   宽度 = 群列宽。定位写 left 而不是贴型排布：顶栏这条 flex 行里前后都是 A/B
+   槽位，插一个实宽元素会把 B 槽位的计算公式顶偏，绝对定位只借用同一套变量。
+   背景不吃顶栏的 A 区灰带之外的东西 —— 灰带由 .topbar-zone-a 铺到 A 区右缘，
+   群列头顶因此与下面群列同色，不再露出一条 B 区的白。 */
+html[data-desktop-native] .topbar-safe .topbar-group-slot {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--sidebar-w, 260px) - var(--workgroup-col-w, 320px));
+  box-sizing: border-box;
+  width: var(--workgroup-col-w, 320px);
+  padding-left: 12px;
+  /* 左缘这条线与下面群列自己的 border-l 接成一条，侧栏 | 群列的分割线于是
+     从窗口顶一路到底，不再到顶栏就断头。 */
+  border-left: 1px solid var(--c-line);
+  overflow: hidden;
+}
+
+/* 侧栏收起后（--sidebar-w 只剩群列宽）群列槽位左缘正好落到窗口最左：它于是把
+   交通灯后面那颗收起按钮整块盖住 —— 槽位在 z-10 上，点击全被它接走，按钮看着
+   还在却点不动。这里两件事一起做：点击透传，标题往右让出交通灯 + 收起按钮那一段，
+   按钮保持原位、也不再被标题压住。
+
+   槽位里那颗「关掉这个面板」的钮要单独收回点击权：整条 pointer-events: none 会
+   连它一起废掉，于是侧栏一收起，群模式下的关闭钮就看着在、点不动。槽位本身仍
+   穿透（它只是拖拽区与背景），只有里面真正的按钮接事件。 */
+html[data-desktop-native][data-sidebar-closed] .topbar-safe .topbar-group-slot {
+  pointer-events: none;
+  padding-left: calc(var(--topbar-safe-left, 78px) + 35px);
+}
+
+html[data-desktop-native][data-sidebar-closed] .topbar-safe .topbar-group-slot button {
+  pointer-events: auto;
+}
+
+/* 工作群模式：顶栏与对话框之间补一道横线。A 区那段的 border-bottom 在下面
+   .topbar-zone-a 的规则里被压成透明（灰带用渐变铺进 border-box，不需要线），
+   而 B 区这段顶栏与下面的对话框是同一个白，交界处看不出在哪儿结束。
+   只给对话列补 border-top：群列那条交界两侧同色，画线反而破坏「顶部与下方一致」。 */
+html[data-workgroup] section[data-wallpaper-zone="b"] {
+  border-top: 1px solid var(--c-line);
+}
+
 /* 顶栏整条已经是 --c-zone-b，收起侧栏不需要再单独换一次底色：以前那条
    [data-sidebar-closed] 规则是为了把 A 段的混灰盖掉，现在没有那块混灰了。 */
 
@@ -364,6 +417,13 @@ html[data-desktop-native] .topbar-safe .topbar-panel-slot {
   padding-left: 14px;
   overflow: hidden;
   background-color: var(--c-zone-b) !important;
+}
+/* 配了 C 区壁纸时，槽位自带的不透明底色必须让开，否则它（z-index:10）连同
+   !important 的 --c-zone-b 整块盖住 z-index:0 的 C 壁纸底片 —— 内容列有壁纸、
+   顶栏那一段却仍是纯色。这里用同等 !important 加一方 data 条件提高特异度，
+   把这一列透明出去，让底片的壁纸透上来（没配壁纸时上面的底色照旧）。 */
+html[data-wallpaper-c][data-desktop-native] .topbar-safe .topbar-panel-slot {
+  background-color: transparent !important;
 }
 
 /* C 区没有内容（面板关）时槽位宽为 0，这条边线就不该留着；只有面板真正
@@ -526,10 +586,10 @@ html:not([data-wallpaper-a])[data-desktop-native] .topbar-zone-a {
   background-origin: border-box !important;
   background-clip: border-box !important;
   background-repeat: no-repeat !important;
-  /* B 槽位（会话标题）的盒左缘 = A 区右缘（见上面同一条样式，它按 --sidebar-w
-     算内距）：两块在同一条竖线上开头，B 槽位往后长多少都盖不到 A 段，不用把
-     A 段往它那边扩。槽位还没挂上时退回铺到侧栏宽度。 */
-  --c-zone-a-end: var(--topbar-chat-x, var(--c-zone-a-w, 260px));
+  /* 灰带终点就是 A 区右缘（--c-zone-a-w，page.tsx 按侧栏实际宽度写进 root：
+     展开 260px、收起 0px）。收起/展开按钮落在交通灯留白之后、仍在 A 区列内，
+     灰带铺满整列，按钮右边不再露出一截 B 区的白。 */
+  --c-zone-a-end: var(--c-zone-a-w, 260px);
   background-size: var(--c-zone-a-end) 100% !important;
   border-bottom-color: transparent !important;
 }
@@ -744,6 +804,13 @@ html[data-desktop-native] .sidebar-top {
      与 light/dark 一样让 zone-b 等于 surface，B/C 区背景即主题色，输入框也同色。 */
   --c-zone-b: var(--c-surface);
   color-scheme: light;
+}
+
+/* 内置 Bot 里 opencode / qoder 是透明底纯黑图形：浅色纸面（light/beige/pink）上正常，
+   深色底（dark/monokai）上反白才不糊成一块。只翻这两个 id，彩色图标不动。 */
+[data-theme="dark"] .bot-icon-dark-invert,
+[data-theme="monokai"] .bot-icon-dark-invert {
+  filter: invert(1);
 }
 
 /* 必须留在 @layer base 里：未分层的声明在层叠里优先级高于任何一层，写在层外时
@@ -2221,15 +2288,20 @@ html[data-ambient='1'] body > div {
   flex-direction: column;
   gap: 6px;
 }
+/* 与侧栏历史任务分类同款：折叠与整组删除都在这一行上。 */
+.tasks-group-head,
 .tasks-group-title {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 4px;
   padding: 0 3px;
   color: rgb(196 212 250 / 0.62);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.04em;
+}
+.tasks-group-head {
+  cursor: pointer;
 }
 .tasks-row {
   border: 1px solid rgb(158 193 255 / 0.16);
@@ -2240,7 +2312,8 @@ html[data-ambient='1'] body > div {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 10px;
+  /* 右侧留出删除按钮的位置：它悬在这一行上，不要压到标题文字。 */
+  padding: 9px 30px 9px 10px;
   list-style: none;
   cursor: pointer;
 }
@@ -2276,7 +2349,7 @@ html[data-ambient='1'] body > div {
 }
 .tasks-result,
 .tasks-no-result {
-  max-height: 130px;
+  max-height: 220px;
   margin: 0;
   overflow: auto;
   padding: 8px 10px;
@@ -2287,7 +2360,35 @@ html[data-ambient='1'] body > div {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.tasks-no-result { color: rgb(196 212 250 / 0.46); }
+/* 任务详情用同一份 markdown 渲染器，但表格/代码块按小窗的字号收紧。
+   任务中心是常暗的玻璃浮窗（背景/文字都写死在 .wake-shell/.tasks-shell 上），
+   .md 的默认色取 --color-fg/--color-sunken：浅色主题下会变成深字配白表头，
+   压在深色面板上几乎看不清。这里把整块 markdown 的令牌锁到深色一套，
+   不跟外部主题走，保证任何主题下都是浅字深底。 */
+.tasks-result .md {
+  --color-fg: #e6e9ee;
+  --color-muted: #98a2b0;
+  --color-line: #2f353f;
+  --color-line-strong: #4a5361;
+  --color-sunken: #171b21;
+  --color-faint: #6a7383;
+  --color-accent: #5b8cff;
+  font-size: 10.5px;
+  line-height: 1.55;
+  white-space: normal;
+}
+.tasks-result .md > *:first-child { margin-top: 0; }
+.tasks-result .md > *:last-child { margin-bottom: 0; }
+.tasks-result .md p { margin: 0.4em 0; }
+.tasks-result .md h1,
+.tasks-result .md h2,
+.tasks-result .md h3,
+.tasks-result .md h4 { margin: 0.7em 0 0.35em; font-size: 1.1em; }
+.tasks-result .md table { font-size: 10px; }
+.tasks-result .md th,
+.tasks-result .md td { padding: 3px 6px; }
+.tasks-result .md pre { max-height: 130px; }
+.tasks-no-result { color: rgb(196 212 250 / 0.46); white-space: normal; }
 .tasks-empty,
 .tasks-error {
   padding: 18px 6px;

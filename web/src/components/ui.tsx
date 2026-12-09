@@ -115,9 +115,14 @@ export function Field({ label, children, hint }: { label: string; children: Reac
   );
 }
 
-export function EmptyState({ icon, text }: { icon?: React.ReactNode; text: string }) {
+export function EmptyState({ icon, text, compact }: { icon?: React.ReactNode; text: string; compact?: boolean }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-[12.5px] text-faint">
+    <div
+      className={cn(
+        "flex flex-col items-center justify-center gap-1 text-center text-faint",
+        compact ? "py-1.5 text-[11px]" : "gap-2 py-10 text-[12.5px]",
+      )}
+    >
       {icon}
       <span>{text}</span>
     </div>

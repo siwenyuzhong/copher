@@ -890,7 +890,12 @@ func (e *Engine) systemPrompt(h core.Host, ag config.Agent, summary string) stri
 	// already in the request raw, and duplicating it would dilute attention for
 	// no gain.
 	if ag.Mode != "internal" {
-		if anchors := e.taskAnchors(h, objectiveFolded(h.Messages()), goalFolded(h.Messages())); anchors != "" {
+		// Objective is injected on every turn, even while the latest user message is
+		// still verbatim in the request. The summarizer's prose can restate an old
+		// OBJECTIVE/WORK STATE block at length; without an always-present authoritative
+		// anchor the model follows that stale block and drops the current task after a
+		// compaction. The duplication cost is small next to losing the goal.
+		if anchors := e.taskAnchors(h, true, goalFolded(h.Messages())); anchors != "" {
 			b.WriteString("\n\n<task_anchor>\n")
 			b.WriteString("Durable task state, independent of context compaction: what is below is authoritative even where the conversation summary differs. " +
 				"The task objective is what the user is asking for now, the session goal is what the session set out to do, and the task plan is the live todo state. " +
@@ -918,6 +923,14 @@ func (e *Engine) systemPrompt(h core.Host, ag config.Agent, summary string) stri
 
 	if summary != "" {
 		b.WriteString("\n\n<conversation_summary>\n")
+		// The summary is lossy prose written by a past summarizer. It can contain an
+		// OBJECTIVE/WORK STATE block from an earlier turn; that is history, not the
+		// current task. Without this guard the model treats the longest block in the
+		// summary as the goal, outputs it again and stops working — the exact failure
+		// after a compaction. <task_objective> above is authoritative.
+		b.WriteString("HISTORICAL SUMMARY ONLY — not authoritative for the current task. " +
+			"Any OBJECTIVE / WORK STATE / PLAN text inside is a past snapshot. " +
+			"Use <task_objective> and <task_plan> above as the current goal and continue the work.\n")
 		b.WriteString(summary)
 		b.WriteString("\n</conversation_summary>")
 	}

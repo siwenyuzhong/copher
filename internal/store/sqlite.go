@@ -69,6 +69,7 @@ func (s *SQLite) migrate() error {
 			data       BLOB NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status)`,
 		`CREATE TABLE IF NOT EXISTS messages (
 			id         TEXT PRIMARY KEY,
 			session_id TEXT NOT NULL,
@@ -606,6 +607,40 @@ func (s *SQLite) ListSessions(ctx context.Context, projectID string, limit int, 
 	return out, next, rows.Err()
 }
 
+// ListOpenSessions names every session whose record still says a turn is open,
+// newest first, across all projects and including children. A process that died
+// mid-turn leaves the record in that state and nothing ever comes back to close
+// it, so this is the query a restart uses to find what it owes a reconciliation.
+// The bound is a backstop against a runaway delegation tree, not a page.
+func (s *SQLite) ListOpenSessions(ctx context.Context, limit int) ([]core.Session, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT data FROM sessions
+		 WHERE status IN (?, ?)
+		 ORDER BY updated_at DESC, id DESC LIMIT ?`,
+		core.StatusRunning, core.StatusWaiting, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []core.Session
+	for rows.Next() {
+		var data []byte
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		var sess core.Session
+		if err := json.Unmarshal(data, &sess); err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
 // ListChildSessions names the sessions one parent delegated, newest first.
 // ListSessions hides them (see the comment there), so this is the way to reach
 // a child from the record rather than only from the live registry, which
@@ -735,6 +770,23 @@ func (s *SQLite) AppendEvent(ctx context.Context, sessionID string, ev core.Even
 			`INSERT INTO messages(id, session_id, seq, data) VALUES(?,?,?,?)
 			 ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
 			msg.ID, msg.SessionID, ev.Seq, mdata); err != nil {
+			return err
+		}
+	case core.EvMessageDeleted:
+		data, err := json.Marshal(ev.Data)
+		if err != nil {
+			return err
+		}
+		var payload struct {
+			MessageID string `json:"messageID"`
+		}
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return err
+		}
+		if payload.MessageID == "" {
+			return fmt.Errorf("message.deleted without messageID")
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE id=? AND session_id=?`, payload.MessageID, sessionID); err != nil {
 			return err
 		}
 	case core.EvSessionDeleted:
@@ -1027,6 +1079,22 @@ func (s *SQLite) SaveTask(ctx context.Context, t core.Task) error {
 		t.ID, t.SessionID, t.Subject, t.Description, t.Status, t.SessionID,
 		string(blocked), t.CreatedAt.UnixNano(), t.UpdatedAt.UnixNano())
 	return err
+}
+
+// DeleteTask removes one todo item. It is scoped by session so an id from another
+// session's list cannot be deleted by a call that only knows the id.
+func (s *SQLite) DeleteTask(ctx context.Context, sessionID, taskID string) error {
+	if taskID == "" || sessionID == "" {
+		return errors.New("store: deleting a task needs an id and a session")
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id=? AND session_id=?`, taskID, sessionID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return fmt.Errorf("store: no task %s in session %s", taskID, sessionID)
+	}
+	return nil
 }
 
 // ListTasks returns a session's todo items in list order.

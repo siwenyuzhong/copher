@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -46,6 +47,21 @@ func (f *fakeTasks) ListTasks(_ context.Context, _ string) ([]core.Task, error) 
 		out = append(out, f.byID[id])
 	}
 	return out, nil
+}
+
+func (f *fakeTasks) DeleteTask(_ context.Context, _, taskID string) error {
+	if _, ok := f.byID[taskID]; !ok {
+		return fmt.Errorf("no task %s", taskID)
+	}
+	delete(f.byID, taskID)
+	kept := f.order[:0]
+	for _, id := range f.order {
+		if id != taskID {
+			kept = append(kept, id)
+		}
+	}
+	f.order = kept
+	return nil
 }
 
 func todoCall(t *testing.T, env *Env, v map[string]any) (Result, error) {
@@ -284,5 +300,73 @@ func TestTodoDoneRefusedWhileBlocked(t *testing.T) {
 	}
 	if _, err := todoCall(t, env, map[string]any{"action": "update", "taskId": backfill, "status": core.TaskDone}); err != nil {
 		t.Fatalf("done after the blocker was skipped: %v", err)
+	}
+}
+
+// Deleting a step has to remove it from the store, tell clients it is gone, and
+// stop the rest of the list from waiting on a blocker that no longer exists.
+func TestTodoDeleteRemovesStepAndItsBlockers(t *testing.T) {
+	store := newFakeTasks()
+	var events []any
+	env := &Env{
+		SessionID: "ses_1",
+		Tasks:     store,
+		Save:      func(_ string, data any) { events = append(events, data) },
+	}
+	if _, err := todoCall(t, env, map[string]any{"action": "create", "subject": "duplicate"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	gone := store.saved[0].ID
+	if _, err := todoCall(t, env, map[string]any{"action": "create", "subject": "real work", "blockedBy": []string{gone}}); err != nil {
+		t.Fatalf("create blocked: %v", err)
+	}
+	waiter := store.saved[1].ID
+	events = nil
+
+	res, err := todoCall(t, env, map[string]any{"action": "delete", "taskId": gone})
+	if err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if strings.Contains(res.Output, gone) && strings.Contains(res.Output, "waiting") {
+		t.Fatalf("the deleted step is still listed as a blocker: %q", res.Output)
+	}
+	if _, ok := store.byID[gone]; ok {
+		t.Fatalf("delete left the step in the store: %+v", store.byID[gone])
+	}
+	if len(store.byID[waiter].BlockedBy) != 0 {
+		t.Fatalf("the waiter still points at the deleted step: %+v", store.byID[waiter].BlockedBy)
+	}
+	// The wait is gone with the blocker, so the step can now be finished.
+	if _, err := todoCall(t, env, map[string]any{"action": "update", "taskId": waiter, "status": core.TaskDone}); err != nil {
+		t.Fatalf("done after the blocker was deleted: %v", err)
+	}
+
+	var sawDelete, sawUpdated bool
+	for _, e := range events {
+		m, ok := e.(map[string]any)
+		if !ok {
+			continue
+		}
+		if m["action"] == "delete" && m["taskID"] == gone {
+			sawDelete = true
+		}
+		if t2, ok := m["task"].(core.Task); ok && t2.ID == waiter {
+			sawUpdated = true
+		}
+	}
+	if !sawDelete {
+		t.Fatalf("clients are never told the step is gone, so it stays on screen: %#v", events)
+	}
+	if !sawUpdated {
+		t.Fatalf("the rewritten waiter is never published: %#v", events)
+	}
+
+	// A second delete of the same id is an error, not a silent success.
+	if _, err := todoCall(t, env, map[string]any{"action": "delete", "taskId": gone}); err == nil {
+		t.Fatal("deleting an id that is already gone must report it")
+	}
+	// Missing taskId is refused rather than deleting something arbitrary.
+	if _, err := todoCall(t, env, map[string]any{"action": "delete"}); err == nil {
+		t.Fatal("delete without a taskId must be refused")
 	}
 }

@@ -327,7 +327,6 @@ export function SettingsPanel() {
             >
               {feedbackSending ? t("settings.feedbackSending") : t("settings.feedbackSend")}
             </button>
-            <span className="text-[10.5px] text-faint">{t("settings.feedbackSendHint")}</span>
           </div>
         </div>
       </Group>

@@ -11,6 +11,11 @@ export function reduceEvent(msgs: Message[], ev: CopherEvent): Message[] {
       if (!m || !m.id) return msgs;
       return upsertMessage(msgs, m);
     }
+    case "message.deleted": {
+      const id = d.messageID as string | undefined;
+      if (!id) return msgs;
+      return msgs.filter((m) => m.id !== id);
+    }
     case "message.part.delta": {
       if (!d.messageID || !d.partID || typeof d.delta !== "string") return msgs;
       const field = d.field === "reasoning" ? "reasoning" : "text";

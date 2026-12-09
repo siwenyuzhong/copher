@@ -1077,7 +1077,9 @@ func asString(raw json.RawMessage) string {
 	return strings.TrimSpace(str)
 }
 
-// DeleteTask removes finished task history without deleting its session.
+// DeleteTask removes finished task history without deleting its session. It tells
+// the event bus about the deletion so a task centre or wake bar that is already
+// open drops the row now instead of showing it until the next poll.
 func (m *Manager) DeleteTask(taskID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1095,6 +1097,12 @@ func (m *Manager) DeleteTask(taskID string) error {
 		delete(m.bySess, task.SessionID)
 	}
 	m.saveLocked()
+	if m.hub != nil {
+		m.hub.Broadcast(core.Event{
+			Type: core.EvNotice,
+			Data: map[string]any{"channel": "ambient", "kind": "tasks", "taskID": taskID},
+		})
+	}
 	return nil
 }
 
@@ -1141,10 +1149,74 @@ func (m *Manager) RecordNotice(title, input, raw string, failed bool) {
 	m.mu.Unlock()
 }
 
+// ScopeToBatch keeps one round of work: every running task, plus the finished
+// tasks since the newest running one was created. The notice card's count is the
+// same set (completed + failed), and it describes "这一轮": an unbounded list
+// left hours-old notices in it while the card said "3 项".
+func (m *Manager) ScopeToBatch() *WakeWatchdogReport {
+	return m.scopeToBatch(m.WakeWatchdog(""))
+}
+
+// scopeToBatch is the keep-one-round cut over any report that carries the running
+// tasks: every running task, plus the finished tasks since the newest one.
+func (m *Manager) scopeToBatch(report *WakeWatchdogReport) *WakeWatchdogReport {
+	since := time.Time{}
+	for _, task := range report.Running {
+		if task.CreatedAt.After(since) {
+			since = task.CreatedAt
+		}
+	}
+	if since.IsZero() {
+		return report
+	}
+	keep := func(list []*Task) []*Task {
+		out := []*Task{}
+		for _, task := range list {
+			if task.CreatedAt.After(since) {
+				out = append(out, task)
+			}
+		}
+		return out
+	}
+	report.Completed = keep(report.Completed)
+	report.Failed = keep(report.Failed)
+	return report
+}
+
 // WakeWatchdog returns the tasks the desktop notice queue should see: wake-mode
 // tasks, plus the notices other background work (a background skill, say) filed
-// through RecordNotice so its result reaches the same popup.
-func (m *Manager) WakeWatchdog() *WakeWatchdogReport {
+// through RecordNotice so its result reaches the same popup. A shell that only
+// watches while the wake mode is on asks for scope=notice and gets nothing else:
+// a wake task from hours ago is not something to pop up now.
+func (m *Manager) WakeWatchdog(scope string) *WakeWatchdogReport {
+	return m.report(func(task *Task) bool {
+		if scope == ScopeNotice {
+			return task.Mode == NoticeMode
+		}
+		return task.Mode == ModeWake || task.Mode == NoticeMode
+	})
+}
+
+// ScopeNotice narrows a report to notices alone.
+const ScopeNotice = "notice"
+
+// AllDone is the whole history the task centre lists: every finished wake task and
+// every notice, newest first, with no round cut off. The list on screen is the one
+// the person can delete from, so a finished task stays until it is either deleted
+// here or does not exist any more — it must not vanish because some other task
+// happened to be running at the time.
+func (m *Manager) AllDone() *WakeWatchdogReport {
+	return m.report(func(task *Task) bool {
+		if task.Mode != ModeWake && task.Mode != NoticeMode {
+			return false
+		}
+		return task.Status == core.StateDone || task.Status == core.StateError || task.Status == "failed"
+	})
+}
+
+// report buckets the tasks keep accepts into running / completed / failed, newest
+// first, after reconciling them against their sessions.
+func (m *Manager) report(keep func(*Task) bool) *WakeWatchdogReport {
 	m.Reconcile()
 	report := &WakeWatchdogReport{
 		Running:   []*Task{},
@@ -1152,7 +1224,7 @@ func (m *Manager) WakeWatchdog() *WakeWatchdogReport {
 		Failed:    []*Task{},
 	}
 	for _, task := range m.Tasks() {
-		if task.Mode != ModeWake && task.Mode != NoticeMode {
+		if !keep(task) {
 			continue
 		}
 		switch task.Status {

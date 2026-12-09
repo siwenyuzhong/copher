@@ -137,8 +137,11 @@ waitFold:
 	if !strings.Contains(last.System, "<session_goal>") || !strings.Contains(last.System, oldTask) {
 		t.Fatalf("the session goal was not carried as the backdrop:\n%s", last.System)
 	}
-	if strings.Contains(last.System, "<task_objective>") {
-		t.Fatalf("the new request is still verbatim, so it must not be re-anchored:\n%s", last.System)
+	// The objective is now always anchored, even while still verbatim: a past
+	// summarizer's OBJECTIVE block can otherwise override the current task after a
+	// fold. What matters here is that the anchor names the *new* task, not the old.
+	if !strings.Contains(last.System, "<task_objective>\n"+newTask+"\n</task_objective>") {
+		t.Fatalf("the current objective must be anchored verbatim:\n%s", last.System)
 	}
 	var raw []string
 	for _, m := range last.Messages {
