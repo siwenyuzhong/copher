@@ -360,6 +360,11 @@ interface AppState {
   removeWorkspace: (dir: string) => void;
   toast: (text: string, kind?: Toast["kind"]) => void;
   dismissToast: (id: number) => void;
+  // 中止是否已经发出去、服务端是否应答了。运行中每一笔写入都走它：点了中止却停在
+  // 转圈上，最要紧的是让人当场看见"这一下有没有发出去"，而不是等不到任何回音。
+  halting: boolean;
+  haltError: string;
+  halt: () => Promise<void>;
 }
 
 // ---- SSE 传输层（模块级：连接不属于 React 生命周期） ----
@@ -369,6 +374,10 @@ let rafId = 0;
 let batchTimer = 0;
 let esRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let subscribedID: string | null = null;
+// 最近一次从流上收到事件的时刻，与 watchdog 共用（见 startStreamWatchdog）。
+let lastEventAt = 0;
+// 这次恢复问出来"服务端已经空闲"、而流上什么都还没补回来：下一次开流要重读一遍。
+let streamBehind = false;
 
 // 这次运行里已经被删掉的会话。删除之后仍可能有在途事件晚到（DELETE 走 HTTP，
 // 事件走 SSE，两条路没有共同的顺序），而事件里带的是删除前那一份 session。
@@ -382,6 +391,10 @@ function markDeleted(id: string) {
       break;
     }
   }
+}
+// 删除请求失败时撤销乐观标记：那条会话还在服务端，下一次刷新得能把它带回来。
+function unmarkDeleted(id: string) {
+  deletedSessions.delete(id);
 }
 
 // ---- 移动端跨会话 SSE（模块级：长连接不属于 React 生命周期）----
@@ -1242,12 +1255,31 @@ export const useStore = create<AppState>((set, get) => {
     closeStream();
     suspended = false;
     subscribedID = id;
+    // 这条流上一次说话的时刻。服务端每 15 秒无论有没有事都发一次 ping，所以一条
+    // 一句话都进不来的流不是"安静"，是已经死了——EventSource 自己察觉不到，页面却
+    // 一直停在最后一个事件画出的样子上，转个不停的圈圈就是这么来的。watchdog 按
+    // 这个时刻判定，见下面的 startStreamWatchdog。
+    lastEventAt = Date.now();
     const connect = () => {
       if (subscribedID !== id) return;
+      // 漏了结尾事件的那一条：先把消息和状态重读一遍，再开流。游标取自这一次重读，
+      // 所以流不会把已经画出来的那段再送一遍。
+      if (streamBehind) {
+        streamBehind = false;
+        void Promise.all([refreshMeta(id), resync(id)]).finally(() => {
+          if (subscribedID === id) connect();
+        });
+        return;
+      }
       const source = new EventSource(eventStreamURL(id, get().lastSeq));
       es = source;
+      startStreamWatchdog();
       // 服务端不写 event: 行，一切类型都在 data.type 里 —— 只能统一监听 message
       source.onmessage = (e) => {
+        lastEventAt = Date.now();
+        // 流活着：上一次问出来的"空闲"若是误判（刚恢复时问到了旧记录），让下一次
+        // resync 把这一段补全。会话确实空着时这条分支永远不会走到。
+        streamBehind = false;
         try {
           schedule(JSON.parse(e.data) as CopherEvent);
         } catch {}
@@ -1274,6 +1306,10 @@ export const useStore = create<AppState>((set, get) => {
       es = null;
     }
     subscribedID = null;
+    if (streamWatch) {
+      clearInterval(streamWatch);
+      streamWatch = null;
+    }
     if (esRetryTimer) {
       clearTimeout(esRetryTimer);
       esRetryTimer = null;
@@ -1283,6 +1319,40 @@ export const useStore = create<AppState>((set, get) => {
       rafId = 0;
     }
     pending = [];
+  }
+
+  // streamWatch / lastEventAt / streamBehind：一条安静太久的流不会自己说自己死了，
+  // 页面就一直停在转圈上。每 3 秒看一次：超过 5 秒没有事件（服务端 15 秒必发一次
+  // ping），就问一次会话的真实状态；它说已经空闲，就把状态改成空闲，并在 nextSeq
+  // 上补一次重读。事件全丢了时不补这一次，消息会停在半截，看着像"卡在中途"。
+  //
+  // 它同时是长回合里唯一还得着的两条更新通道之一：事件流若被代理掐死，界面至少
+  // 还知道这一轮有没有结束。服务端若安安静静跑满 60 秒（没有心跳），这里最多多问
+  // 几次，只读、不做任何写入，有事件一来就撤。
+  let streamWatch: ReturnType<typeof setInterval> | null = null;
+  function startStreamWatchdog() {
+    if (streamWatch) return;
+    streamWatch = setInterval(() => {
+      const id = subscribedID;
+      if (!id || suspended) return;
+      if (Date.now() - lastEventAt < 5000) return;
+      void (async () => {
+        try {
+          const meta = await api<Session>(`/api/sessions/${id}`);
+          if (subscribedID !== id) return;
+          const cur = get().current;
+          if (cur?.id === id && isBusy(cur) && !isBusy(meta)) {
+            streamBehind = true;
+            set({
+              current: { ...cur, status: meta.status, lastTurnOutcome: meta.lastTurnOutcome },
+              sessions: mergeSession(get().sessions, meta),
+            });
+          }
+        } catch {
+          // still down: the EventSource error path owns the retry
+        }
+      })();
+    }, 3000);
   }
 
   function requireToken() {
@@ -1318,11 +1388,21 @@ export const useStore = create<AppState>((set, get) => {
       busyEvery = 0;
       return;
     }
-    // 一次心跳问两件事：谁还在跑，以及谁在等人回答。后者不能等用户自己撞上去 ——
-    // 一条卡在问题上的会话，在修好之前读起来就是"任务被悄悄打断了"。
-    await Promise.all([get().refreshSessions(), get().refreshAwaiting()]);
+    // 当前会话正在跑：它自己的事件流每 15 秒有一次 ping，忙不忙由流本身说。这是
+    // 一次心跳全量重拉会话列表（几十条），一条跑上十几分钟的长回合里会把浏览器的
+    // 同源并发槽一轮一轮占满，排在后面的中止请求于是迟迟轮不到。这里只问两件
+    // 轻的事：会话列表（看清别人忙不忙）和这一轮的实时存量。
     const id = get().currentID;
-    if (id) await refreshBackground(id);
+    const cur = get().current;
+    if (id && cur && isBusy(cur)) {
+      void get().refreshSessions();
+      void refreshBackground(id);
+    } else {
+      // 一次心跳问两件事：谁还在跑，以及谁在等人回答。后者不能等用户自己撞上去 ——
+      // 一条卡在问题上的会话，在修好之前读起来就是"任务被悄悄打断了"。
+      await Promise.all([get().refreshSessions(), get().refreshAwaiting()]);
+      if (id) await refreshBackground(id);
+    }
     syncPoller();
   }
 
@@ -1331,6 +1411,8 @@ export const useStore = create<AppState>((set, get) => {
   return {
     authed: !!getToken(),
     needsToken: false,
+    halting: false,
+    haltError: "",
     serverUp: true,
     version: "",
     workdir: "",
@@ -1449,15 +1531,18 @@ export const useStore = create<AppState>((set, get) => {
           bootError: "",
         });
         const urlSession = new URLSearchParams(location.search).get("session");
-        // 开机自动接着聊哪一条，只认当前工作区的：这一列跨工作区摊开（共享一个库），过去
-        // 兜底到 all[0]，于是"在 test 点了新建、切到 work"会把 test 那条空会话抱回来。
-        const ofProject = (id?: string | null) =>
-          id && all.some((s) => s.id === id && (!config.project || s.projectID === config.project));
-        const mine = all.find((s) => !config.project || s.projectID === config.project);
+        // 开机跟着地址走：只有 ?session= 真的点名了当前工作区的一条会话，才把那条打开；
+        // 否则一律开新会话的草稿输入框（地址干净、不落库，首次发送才建真会话）。
+        // 过去这里还会兜底到当前工作区的第一条会话，于是「打开就是一条旧对话」——新任务
+        // 要先手动点一次「新建会话」才能开始，而"我要记一条"最常见的那一下反而要多一步。
+        // 那条兜底也不可靠：这一列跨工作区摊开（共享一个库），兜底到 all[0] 会把"在 test
+        // 点了新建、切到 work"时那条 test 的会话抱回来。
         // URL 点名那条同样校验：切工作区会丢 ?session=，但手改地址和 webview 残留的旧 query 不会。
-        const target = (ofProject(urlSession) ? urlSession : undefined) || mine?.id || null;
-        // 当前工作区一条都没有时开一个草稿输入框，而不是留一片没有输入处的空态。
-        if (target) await get().openSession(target);
+        const named =
+          urlSession && all.some((s) => s.id === urlSession && (!config.project || s.projectID === config.project))
+            ? urlSession
+            : null;
+        if (named) await get().openSession(named);
         else get().beginDraft();
         // 一个会话都没有时 openSession 不会发生，心跳就没人开：而"某个会话被定时任务跑起来
         // 了"恰恰要靠自己发现。
@@ -1554,7 +1639,9 @@ export const useStore = create<AppState>((set, get) => {
       const currentID = get().currentID;
       try {
         const res = await fetchSessionPage();
-        const others = (res.sessions || []).filter((s) => s && s.id !== currentID);
+        // 删除请求在途时发出的这次轮询可能带着删除前的快照回来：它晚于 DELETE 返回，
+        // 若不过滤，mergeSession 会把刚删掉的那条又塞回列表。tombstone 必须在这里挡住。
+        const others = (res.sessions || []).filter((s) => s && s.id !== currentID && !deletedSessions.has(s.id));
         if (!others.length) return;
         set({ sessions: others.reduce((acc, s) => mergeSession(acc, s), get().sessions) });
       } catch {}
@@ -1565,7 +1652,8 @@ export const useStore = create<AppState>((set, get) => {
     async refreshSessionsAll() {
       try {
         const all = await fetchSessions();
-        set({ sessions: all });
+        // 同 refreshSessions：手动刷新/恢复会话时的全量拉取也要挡住在途删除的旧快照。
+        set({ sessions: all.filter((s) => !deletedSessions.has(s.id)) });
       } catch {}
     },
 
@@ -1822,9 +1910,12 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     async deleteSession(id) {
+      // 先立标记再发 DELETE：删除期间后台轮询（refreshSessions）可能正带着删除前的
+      // 快照在路上，它晚于 DELETE 回来并把这条 merge 回列表。标记提前到请求之前，
+      // 让那条旧快照无论何时回来都被挡住；失败再撤销，会话仍能被刷新带回来。
+      markDeleted(id);
       try {
         await api(`/api/sessions/${id}`, { method: "DELETE" });
-        markDeleted(id);
         const views = { ...get().views };
         delete views[id];
         set({ sessions: get().sessions.filter((s) => s.id !== id), views });
@@ -1843,6 +1934,7 @@ export const useStore = create<AppState>((set, get) => {
         syncPoller();
         get().toast(get().t("session.deleted"), "success");
       } catch (e: any) {
+        unmarkDeleted(id);
         get().toast(String(e?.message || e), "error");
       }
     },
@@ -1856,14 +1948,15 @@ export const useStore = create<AppState>((set, get) => {
     async deleteSessions(ids) {
       const gone = new Set<string>();
       for (const id of ids) {
+        markDeleted(id);
         try {
           await api(`/api/sessions/${id}`, { method: "DELETE" });
-          markDeleted(id);
           gone.add(id);
           const views = { ...get().views };
           delete views[id];
           set({ sessions: get().sessions.filter((s) => s.id !== id), views });
         } catch (e: any) {
+          unmarkDeleted(id);
           get().toast(String(e?.message || e), "error");
         }
       }
@@ -1958,6 +2051,51 @@ export const useStore = create<AppState>((set, get) => {
         return false;
       }
       return true;
+    },
+
+    // 中止是一个决定，不是一次通知：发出去之后它不做任何会改变会话的事（中止本身
+    // 只是那个允许失败的 POST，失败了正文和上下文都还在，再点一次就是重发），所以
+    // 请求不再被任何倒计时掐死，也不再和别的请求抢同一条连接。旧实现走的是普通的
+    // api()：后台心跳一次心跳半屏重拉，服务器一慢就被浏览器的同源并发上限（6 条）
+    // 挡在队尾；api 自带 20s 上限先判超时，真实原因是"还没轮到它"，人看到的就是
+    // "点了没反应"。渲染进程被长回合刷屏拖慢时，连 fetch 都迟迟发不出去——所以先
+    // 换掉状态，再等结果。
+    async halt() {
+      const id = get().currentID;
+      if (!id || get().halting) return;
+      set({ halting: true, haltError: "" });
+      try {
+        const res = await fetch(apiURL(`/api/sessions/${id}/interrupt`), {
+          method: "POST",
+          headers: { Authorization: `Bearer ${getToken()}`, "Cache-Control": "no-store" },
+          keepalive: true,
+        });
+        if (res.status === 401) {
+          requireToken();
+          throw new Error("unauthorized");
+        }
+        if (!res.ok) {
+          const text = await res.text();
+          let message = text || res.statusText;
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed.error === "string") message = parsed.error;
+          } catch {}
+          throw new Error(message);
+        }
+        const body = (await res.json().catch(() => ({}))) as { interrupted?: boolean };
+        if (body.interrupted === false) {
+          // 服务端的回答是"当前没有在跑的回合"。界面还显示转圈，说明本页漏掉了
+          // 那个结束事件（流断过、或者窗口被挂起过）：把真实状态问回来。
+          get().toast(get().t("notice.interruptNothing"), "info");
+          void get().resumeSession();
+        }
+      } catch (e: any) {
+        set({ haltError: String(e?.message || e) });
+        get().toast(String(e?.message || e), "error");
+      } finally {
+        set({ halting: false });
+      }
     },
 
     async cancelQueued(promptID) {

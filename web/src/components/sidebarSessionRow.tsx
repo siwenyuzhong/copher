@@ -71,7 +71,12 @@ export function SessionRow({
   useEffect(() => {
     if (!menuOpen) return;
     const onDocPointer = (e: MouseEvent) => {
-      if (rowRef.current && !rowRef.current.contains(e.target as Node)) setMenuOpen(false);
+      const target = e.target as HTMLElement;
+      // 确认浮层 portal 在 body 上、落在 row 之外。真实鼠标点「删除」时先来
+      // mousedown，以前这里会把菜单关掉，连带 useEffect 清掉 confirming，浮层
+      // 在 click 之前就卸载了，onConfirm 永远不执行——看着就是「点了没反应」。
+      if (target.closest?.("[data-copher-confirm-popover]")) return;
+      if (rowRef.current && !rowRef.current.contains(target)) setMenuOpen(false);
     };
     document.addEventListener("mousedown", onDocPointer);
     return () => document.removeEventListener("mousedown", onDocPointer);

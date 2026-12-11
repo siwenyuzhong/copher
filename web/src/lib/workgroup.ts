@@ -33,13 +33,16 @@ export interface BotCapability {
 }
 
 export const BOT_CAPABILITIES: Record<string, BotCapability> = {
-  // opencode Bot 现在真的跑在 OpenCode 里：agent 同名，runtime 由后端配置指定。
+  // 这五个 Bot 真的跑在自己的程序里：agent 与 botId 同名，runtime 由后端
+  // internal/app/runtimes.go 的 registry 指定。程序没装时后端回落到内置引擎，
+  // 界面上的 runtime 徽标读的是 /api/agents 的 Runtime 字段，所以不算撒谎。
   opencode: { agent: "opencode", preferred: "execute" },
-  codex: { agent: "general", preferred: "execute" },
-  antigravity: { agent: "plan", preferred: "think" },
-  qoder: { agent: "explore", preferred: "think" },
+  codex: { agent: "codex", preferred: "execute" },
+  antigravity: { agent: "antigravity", preferred: "think" },
+  "claude-code": { agent: "claude-code", preferred: "verify" },
+  qoder: { agent: "qoder", preferred: "think" },
+  // workbuddy 没有可驱动的协议，仍旧走 copher 自己的内置 agent。
   workbuddy: { agent: "general", preferred: "execute" },
-  "claude-code": { agent: "review", preferred: "verify" },
 };
 
 export function agentFor(botId: string): string {
@@ -407,19 +410,19 @@ export function groupDialogFor(sessionID: string | null | undefined): GroupDialo
 // botForAgent 把一条消息上的 agent 名还原成群里的那个 Bot（返回 botId）。
 //
 // 群任务里 Bot 是作为 subagent 跑的，消息落回来只有 agent 名。可 agent 名并不唯一
-// 对应一个 Bot：codex 与 workbuddy 都用 general，antigravity 用 plan，qoder 用
-// explore，claude-code 用 review —— 这几个名字 Copher 自己的子 agent 也在用。
+// 对应一个 Bot：workbuddy 用 general —— 这个名字 Copher 自己的子 agent 也在用。
 // 所以先查这个群的成员表：agent 名对得上成员绑定的 agent，才算那个 Bot 说的；
 // 对不上（或者这条会话根本不是群任务）就返回 null，由调用方按 Copher 自己画。
 //
-// 两个成员绑同一个 agent 时（codex + workbuddy 都走 general）这里不猜：猜错会把
-// 一个人的活记到另一个人头上，比不显示更糟，所以这种情况也返回 null。
+// 两个成员绑同一个 agent 时这里不猜：猜错会把一个人的活记到另一个人头上，
+// 比不显示更糟，所以这种情况也返回 null。
 export function botForAgent(sessionID: string | null | undefined, agent: string | undefined): string | null {
   const name = (agent || "").trim();
   if (!sessionID || !name) return null;
   const dialog = groupDialogFor(sessionID);
   if (!dialog) return null;
-  // Bot 的 agent 名与它的 botId 同名时（opencode），直接命中就是最确切的证据。
+  // Bot 的 agent 名与它的 botId 同名时（opencode/codex/antigravity/claude-code/qoder），
+  // 直接命中就是最确切的证据。
   for (const m of dialog.members) {
     if (m.botId === name) return m.botId;
   }
@@ -436,6 +439,10 @@ export function botForAgent(sessionID: string | null | undefined, agent: string 
 // 它的旧调用点，不要在新代码里用它。
 export const CAPABILITY_LABEL: Record<string, string> = {
   opencode: "外部 OpenCode harness",
+  codex: "外部 Codex harness",
+  antigravity: "外部 Antigravity harness",
+  "claude-code": "外部 Claude Code harness",
+  qoder: "外部 Qoder harness",
   build: "全能执行 · 可委派子任务",
   general: "通用执行 · 多步骤研究",
   plan: "只读规划 · 设计不落地",

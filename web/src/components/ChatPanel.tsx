@@ -15,6 +15,7 @@ import { cn, Spin } from "./ui";
 import { groupBlocks } from "@/lib/turns";
 import { compactionPct, fmtTokens } from "@/lib/format";
 import { botForAgent, groupDialogFor, groupSessionIDs } from "@/lib/workgroup";
+import type { GroupDialog } from "@/lib/workgroup";
 import type { Key } from "@/lib/i18n";
 import { useStore, inflightList } from "@/store/useStore";
 import { isDesktopNative } from "@/lib/desktop";
@@ -315,9 +316,14 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
       >
         {desktop ? null : (
           <>
-            <span className="truncate min-w-0 text-[13px] font-medium" title={current?.title || undefined}>
-              {current?.title || (drafting ? t("session.newDraft") : t("session.untitled"))}
-            </span>
+            {groupDialog?.members.length ? (
+              // 群会话：标题让位给成员条——这条带只有一行高，两者并排会把 Bot 名挤成一个个字
+              <GroupMemberStrip dialog={groupDialog} />
+            ) : (
+              <>
+                <span className="truncate min-w-0 text-[13px] font-medium" title={current?.title || undefined}>
+                  {current?.title || (drafting ? t("session.newDraft") : t("session.untitled"))}
+                </span>
             {/* 草稿还没落成会话，报一个"空闲"状态是假信息 */}
             {drafting ? null : (
               <span
@@ -330,6 +336,8 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
                 {current?.status === "running" ? <Spin><Loader size={10} /></Spin> : null}
                 {t(("status." + (current?.status || "idle")) as Key)}
               </span>
+            )}
+              </>
             )}
           </>
         )}
@@ -356,26 +364,9 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
         <TaskStrip tasks={tasks} running={running} todoBusy={todoBusy} activeStep={activeStep} sessionID={currentID} />
       ) : null}
 
-      {/* 群会话顶部成员条：谁在这个群里、有几个 Bot 在干活，一眼可见。固定成一条
-          细带而不是一张卡片，避免像「群成员」页面；组员头顶名字让对话里出现的
-          头像能对上人。 */}
-      {groupDialog?.members.length ? (
-        <div className="flex items-center gap-1.5 border-b border-line/60 px-3.5 py-1.5">
-          <span className="shrink-0 text-[10.5px] text-faint">{t("workgroup.bots")}</span>
-          <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-            {groupDialog.members.map((m) => (
-              <span
-                key={m.botId}
-                title={m.name}
-                className="flex shrink-0 items-center gap-1 rounded-full border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-muted"
-              >
-                <BotBrandIcon id={m.botId} size={12} />
-                <span className="max-w-[7rem] truncate">{m.name}</span>
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : null}
+      {/* 群会话成员条不在这条后面再画一行：桌面壳里它由 ChatTitleBar portal 进顶栏
+          B 区槽位（对话框列的头顶，与左边「Bot工作群」同一水平），浏览器与手机壳
+          则由上面那条标题带自己画。 */}
       {/* 消息列不再居中收窄：你/机器人的气泡本来就该贴着各自的左右边，收窄到 860 会让两边
           各空出一条谁也用不上的走廊。只留一个很宽的上限，免得超宽屏上一行拉到读不动 */}
       <div className={cn("relative min-h-0 flex-1", composerFloating && "overflow-visible")}>
@@ -785,6 +776,32 @@ function RunningHint() {
 // 顶栏里属于 B 区的那一段：会话标题 + 状态 + 谱系按钮。内容与浏览器壳标题带里
 // 那几件东西一样，只是落点从对话列顶部换到了窗口顶栏——B、C 两区的标题于是同在
 // 一条水平线上，中间那列也不再白白让出一条 40px 的标题带。
+// 群会话成员条：谁在这个群里、有几个 Bot 在干活，一眼可见。固定在对话框的头顶—
+// 桌面壳里它排在 B 区顶栏槽位内（与左边「Bot工作群」同一水平，下面是对话框正文），
+// 浏览器壳里它长在标题带上。细带而不是卡片，避免像「群成员」页面；头顶名字让对话
+// 里出现的头像能对上人。成员多过一行时横向滚，不把顶栏顶撑高。
+function GroupMemberStrip({ dialog }: { dialog: GroupDialog | null | undefined }) {
+  const t = useStore((s) => s.t);
+  if (!dialog?.members.length) return null;
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      <span className="shrink-0 text-[10.5px] text-faint">{t("workgroup.bots")}</span>
+      <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+        {dialog.members.map((m) => (
+          <span
+            key={m.botId}
+            title={m.name}
+            className="flex shrink-0 items-center gap-1 rounded-full border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-muted"
+          >
+            <BotBrandIcon id={m.botId} size={12} />
+            <span className="max-w-[7rem] truncate">{m.name}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function ChatTitleBar() {
   const t = useStore((s) => s.t);
   const current = useStore((s) => s.current);
@@ -794,12 +811,29 @@ function ChatTitleBar() {
   const slot = useStore((s) => s.topbarSlots.chat);
   // 工作群模式把 A、C 两区整个换成群内容，B 区那条会话列同样不在这张页面上。
   // 顶栏这时若还挂着草稿标题（"新任务"）或上一条会话的标题，就成了无主的标题：
-  // 它下面既没有那条会话，也不是工作群在说话。工作群模式下 B 区整段留空。
+  // 它下面既没有那条会话，也不是工作群在说话。工作群模式下不画会话标题，只画群成员条。
   const workgroupMode = useStore((s) => s.panel === "workgroup");
+  // 工作群模式下 C 区让给了对话框，B 区那条会话列不在页面上，顶栏 B 槽位原先整段
+  // 留空。可那颗槽位正压在对话框头顶——群成员条就画在这里：与左边「Bot工作群」
+  // 站在同一水平、下面是对话框正文，而不是跑到 A 区群列那块去。
+  // 读 currentID 与 sessions 作为订阅：群里成员变了、或那条会话刚落地时，这一条跟着重算。
+  const currentID = useStore((s) => s.currentID);
+  const groupSessions = useStore((s) => s.sessions);
+  const groupDialog = useMemo(() => (workgroupMode ? groupDialogFor(currentID) : null), [workgroupMode, currentID, groupSessions]);
   const running = current?.status === "running" || current?.status === "waiting";
 
   // 槽位由顶栏在首帧之后才挂到 store 上，所以先返回 null，等它到位再 portal。
-  if (!slot || workgroupMode) return null;
+  if (!slot) return null;
+  if (workgroupMode) {
+    return createPortal(
+      // 这一层也要打拖动标记，否则成员条两侧的空白成了顶栏拖动区的"洞"。
+      // 里面的成员胶囊是纯展示（span、无 pointer），落在拖动区里不影响拖动。
+      <div data-tauri-drag-region className="flex h-8 min-w-0 flex-1 items-center gap-2 pl-2">
+        <GroupMemberStrip dialog={groupDialog} />
+      </div>,
+      slot,
+    );
+  }
   return createPortal(
     // 桌面壳顶栏整条是拖动区（data-tauri-drag-region），但 portal 进来的这颗子树
     // 若自己不标记，标题文字就成了拖动区的"洞"：点标题拖不动窗口、双击也不能最大化，

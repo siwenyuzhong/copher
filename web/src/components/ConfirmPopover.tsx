@@ -87,6 +87,10 @@ export function ConfirmPopover({
   return createPortal(
     <div
       ref={boxRef}
+      // 给 portal 出来的浮层留一个可识别标记：那些在 document 上监听 mousedown、
+      // "点到 row 外面就关菜单"的地方据此跳过浮层内部的点击，否则确认按钮会在
+      // mousedown 阶段被卸载，click 到不了 onConfirm（点了没反应）。
+      data-copher-confirm-popover=""
       className={cn(
         "anim-rise fixed z-[100] rounded-lg border border-line bg-surface p-2 shadow-pop",
         className,

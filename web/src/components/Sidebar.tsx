@@ -24,6 +24,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { cn, Spin } from "./ui";
+import { AnchoredPopover } from "./AnchoredPopover";
 import { ConfirmPopover } from "./ConfirmPopover";
 import { SessionRow } from "./sidebarSessionRow";
 import { PANELS, type IconType } from "./sidebarEntries";
@@ -62,6 +63,8 @@ export function Sidebar() {
   const deleteSession = useStore((s) => s.deleteSession);
   const panel = useStore((s) => s.panel);
   const setPanel = useStore((s) => s.setPanel);
+  // 弹窗宽度跟侧栏内宽（px-3 两侧各 12）走：它 portal 到 body 后拿不到父级宽度了。
+  const sidebarWidth = useStore((s) => s.sidebarWidth);
   const welcomePersistent = useStore((s) => s.welcomePersistent);
   const sound = useStore((s) => s.sound);
   const setSound = useStore((s) => s.setSound);
@@ -102,15 +105,8 @@ export function Sidebar() {
   const [histFolded, setHistFolded] = useState(false);
   // 「更多」弹窗的开合。这是浮层，不进 localStorage：重载后收起，不然每次打开侧栏都摊着。
   const [moreOpen, setMoreOpen] = useState(false);
+  // 锚点：弹窗 portal 到 body，收起判定和定位都在 AnchoredPopover 里，不再自己监听 mousedown。
   const moreRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!moreOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [moreOpen]);
   // 桌面壳判定放在 state 里：服务端预渲染时读不到 __TAURI__，两边首帧不一样会让
   // hydration 对不上。挂载后再定，弹窗里 desktop 专用的入口随之出现。
   const [desktop, setDesktop] = useState(false);
@@ -360,13 +356,15 @@ export function Sidebar() {
             )}
           >
             {folded ? <ChevronRight size={12} className="shrink-0" /> : <ChevronDown size={12} className="shrink-0" />}
+            {/* 名称 · 数量：数字跟着名字走，不顶到行尾。顶到行尾时它和右侧按钮
+                （+ / 删除 / 移除）挤在同一头，扫一眼分不清哪个数字属于哪个分类。
+                数字不上那层 font-semibold：这是分类名与「当前任务」范围标题共用的头部，
+                跟着加粗会比正文还重，像被强调过。字号钉死 10px 而不是继承行字号：
+                「当前任务」的标题是 11.5px，数字跟着它会比目录分类的数字大一号。 */}
             <span className="min-w-0 truncate">{g.label}</span>
+            <span className="shrink-0 text-fg/70">·</span>
+            <span className="shrink-0 font-sans text-[10px] font-normal text-fg/70">{g.list.length}</span>
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
-              {/* 数量不上那层 font-semibold：这是分类名与「当前任务」范围标题共用的头部，
-                  数字跟着加粗会比正文还重，像被强调过。
-                  字号钉死 10px 而不是继承行字号：「当前任务」的标题是 11.5px，数字跟着它
-                  会比下面目录分类的数字大一号，同一列上下两块数字看着不一样大。 */}
-              <span className="font-sans text-[10px] font-normal text-fg/70">{g.list.length}</span>
               {/* 分类头部的 + 按钮：在这组自己的工作目录下新建任务，而不是当前
                   serve 的那个。stopPropagation 防止触发分类的折叠点击。 */}
               {g.key !== AMBIENT_WAKE_GROUP ? (
@@ -586,12 +584,14 @@ export function Sidebar() {
               <span className="truncate">{t("nav.more")}</span>
             </button>
             {moreOpen ? (
-              <>
-                {/* 点空白处收起：透明层 + document 监听两道都要。透明层在 WebView 里
-                    盖得住左侧，但离开页面（点窗口外、切到别的 App 再回来）就收不到
-                    点击，弹窗会一直摊着；document mousedown 兜住这一种。 */}
-                <div className="fixed inset-0 z-40" onClick={() => setMoreOpen(false)} />
-                <div className="anim-rise absolute left-0 top-full z-50 mt-1 grid w-full grid-cols-3 gap-1 rounded-lg border border-line bg-surface p-1.5 shadow-pop">
+              // 弹窗挂到 body 上：A 区（page.tsx:373）是 overflow-hidden，按钮又在侧栏顶部，
+              // 用原来的 absolute 时窗口一矮，弹窗底部就被裁在侧栏里。portal + fixed 之后
+              // 它浮在整个应用页面之上；下方放不下会翻到按钮上方，再放不下就在视口内滚。
+              <AnchoredPopover
+                anchorRef={moreRef}
+                width={sidebarWidth - 24}
+                onClose={() => setMoreOpen(false)}
+                className="grid max-h-[calc(100vh-16px)] grid-cols-3 gap-1 overflow-y-auto">
                   {/* 面板入口清单见 ./sidebarEntries 的 PANELS：这里就是唯一一处，
                       C 区顶栏不再重复摆一排。desktop 专用的（终端、流水线）在浏览器里不给。 */}
                   {PANELS.filter((p) => !p.desktop || desktop).map(({ id, icon: Icon, label }) => (
@@ -671,8 +671,7 @@ export function Sidebar() {
                     <Settings size={15} className="shrink-0" />
                     <span className="w-full truncate text-center">{t("settings.title")}</span>
                   </button>
-                </div>
-              </>
+              </AnchoredPopover>
             ) : null}
           </div>
         </div>

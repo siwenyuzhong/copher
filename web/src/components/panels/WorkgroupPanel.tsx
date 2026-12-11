@@ -4,10 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Brain,
   CheckCircle2,
-  ChevronDown,
   FolderOpen,
   Loader,
-  MessageSquare,
   Plus,
   Sparkles,
   Trash2,
@@ -18,9 +16,10 @@ import {
 } from "lucide-react";
 import { BotBrandIcon } from "./BotBrandIcon";
 import { AnchoredPopover } from "../AnchoredPopover";
-import { btnOutline, btnPrimary, cn, EmptyState } from "../ui";
+import { btnOutline, btnPrimary, cn, EmptyState, Spin } from "../ui";
 import { useStore } from "@/store/useStore";
 import { api } from "@/lib/api";
+import { fmtWhen } from "@/lib/format";
 import { isDesktopNative } from "@/lib/desktop";
 import type { Key } from "@/lib/i18n";
 import {
@@ -113,6 +112,9 @@ interface GroupTask {
   id: string;
   title: string;
   desc: string;
+  // 本地卡片创建时间：历史列表第二行显示，和侧栏历史任务一致。
+  createdAt?: string;
+  updatedAt?: string;
   // 这条群任务的工作区：成员们全部在这里干活。空值表示沿用全局 workdir。
   workdir?: string;
   roles: Record<string, Role>;
@@ -135,10 +137,6 @@ interface GroupTask {
 }
 
 const STORE_KEY = "copher.workgroup.v1";
-// 内置 Bot 区的展开状态单独存：它不属于群成员/群任务这份档案，也不该跟着
-// 存档版本迁移。
-const BUILTIN_OPEN_KEY = "copher_workgroup_builtin_open";
-
 interface WorkgroupState {
   members: Member[];
   tasks: GroupTask[];
@@ -155,127 +153,6 @@ function loadState(): WorkgroupState {
     /* 损坏的存档直接丢弃，回到空群 */
   }
   return { members: [], tasks: [] };
-}
-
-// 群成员里那一条：头像（内置 Bot 的图标 + 色调底）、名字、角色选择器、移出按钮。
-function MemberRow({
-  bot,
-  role,
-  model,
-  models,
-  onRoleChange,
-  onModelChange,
-  onRemove,
-}: {
-  bot: BuiltinBot;
-  role: Role | null;
-  model?: string;
-  models: { ref: string }[];
-  onRoleChange: (r: Role | null) => void;
-  onModelChange: (model: string) => void;
-  onRemove: () => void;
-}) {
-  const t = useStore((s) => s.t);
-  const [open, setOpen] = useState(false);
-  const rowRef = useRef<HTMLDivElement>(null);
-  return (
-    // 一格只占半列：群成员按「同一行两个 Bot」的宽度排（用户要的），平时一格
-    // 只放头像 + 名字。设置面板改成 portal 浮层，不再把这一格撑成两列——
-    // 内联展开会被成员列表的 overflow-y-auto 裁掉，也越不过 A 区的 isolation 层。
-    <div ref={rowRef} className="group/row relative rounded-panel border border-line bg-surface">
-      {/* 紧凑行：平时只显示头像 + 名字。设置与删除不占位，鼠标放上来才浮在
-          右缘（绝对定位，盖住名字尾巴而不是把名字挤窄）。 */}
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        title={t("workgroup.cfgBot")}
-        aria-label={t("workgroup.cfgBot")}
-        className="flex h-8 w-full items-center gap-1.5 rounded-[inherit] pl-1.5 pr-1 text-left transition-colors hover:bg-raised/60"
-      >
-        <span
-          className={cn(
-            "flex h-5 w-5 shrink-0 items-center justify-center rounded-md border",
-            bot.tone === "accent" && "border-accent/30 bg-accent-soft text-accent",
-            bot.tone === "ok" && "border-ok/30 bg-raised text-ok",
-            bot.tone === "warn" && "border-warn/30 bg-raised text-warn",
-            bot.tone === "muted" && "border-line bg-sunken text-muted",
-          )}
-        >
-          <BotBrandIcon id={bot.id} size={11} />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-fg">{bot.name}</span>
-      </button>
-      <span className="absolute right-1 top-1 flex items-center gap-0.5 rounded-md bg-surface pl-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/row:opacity-100">
-        <span
-          className="flex h-5 w-5 items-center justify-center rounded-md text-faint transition-colors hover:bg-raised hover:text-fg"
-          role="button"
-          tabIndex={0}
-          onClick={(e) => {
-            e.stopPropagation();
-            setOpen((v) => !v);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              e.stopPropagation();
-              setOpen((v) => !v);
-            }
-          }}
-          title={t("workgroup.cfgBot")}
-          aria-label={t("workgroup.cfgBot")}
-        >
-          <Settings size={11} />
-        </span>
-        <span
-          className="flex h-5 w-5 items-center justify-center rounded-md text-faint transition-colors hover:bg-err-soft hover:text-err"
-          role="button"
-          tabIndex={0}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onRemove();
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              e.stopPropagation();
-              onRemove();
-            }
-          }}
-          title={t("workgroup.removeBot")}
-          aria-label={t("workgroup.removeBot")}
-        >
-          <Trash2 size={11} />
-        </span>
-      </span>
-      {/* 配置浮层：portal 到 body，fixed 贴着这一行，外层 overflow 与 stacking context 都挡不住。 */}
-      {open ? (
-        <AnchoredPopover anchorRef={rowRef} onClose={() => setOpen(false)} width={268} className="border-line/80">
-          <div className="mb-1.5 truncate px-1 text-[11px] font-medium text-fg">{bot.name}</div>
-          <div className="flex items-center gap-2">
-            <span className="shrink-0 text-[11px] text-faint">{t("workgroup.role")}</span>
-            <div className="min-w-0 flex-1 overflow-x-auto">
-              <RolePicker role={role} onChange={onRoleChange} />
-            </div>
-          </div>
-          <div className="mt-1.5 flex items-center gap-2">
-            <span className="shrink-0 text-[11px] text-faint">模型</span>
-            <select
-              value={model ?? ""}
-              onChange={(e) => onModelChange(e.target.value)}
-              aria-label="模型"
-              className="min-w-0 flex-1 rounded-md border border-line bg-sunken px-1.5 py-1 text-[11px] text-fg outline-none focus:border-accent"
-            >
-              <option value="">跟随会话</option>
-              {models.map((m) => (
-                <option key={m.ref} value={m.ref}>{m.ref}</option>
-              ))}
-            </select>
-          </div>
-        </AnchoredPopover>
-      ) : null}
-    </div>
-  );
 }
 
 // 角色选择器：三个角色按钮 + 一个「未分配」。选哪个就把该角色点亮，再点取消。
@@ -326,6 +203,229 @@ function RolePicker({ role, onChange }: { role: Role | null; onChange: (r: Role 
   );
 }
 
+// 建群大厅的一格：Bot 图标 + 名字（可改成角色）+ 配置、移除按钮。
+// 大厅里既有「点图标添加」的成员，也有「从上方拖进来」的成员；两者共用这一份渲染。
+function HallCard({
+  bot,
+  role,
+  model,
+  models,
+  capabilities,
+  onRoleChange,
+  onModelChange,
+  onRemove,
+  onDropBot,
+}: {
+  bot: BuiltinBot;
+  role: Role | null;
+  model?: string;
+  models: { ref: string }[];
+  capabilities: Record<string, AgentCapability> | null;
+  onRoleChange: (r: Role | null) => void;
+  onModelChange: (model: string) => void;
+  onRemove: () => void;
+  onDropBot: (botId: string) => void;
+}) {
+  const t = useStore((s) => s.t);
+  const [open, setOpen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+  return (
+    <div
+      ref={rowRef}
+      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        const id = e.dataTransfer.getData("text/copher-bot");
+        if (id && id !== bot.id) onDropBot(id);
+      }}
+      className={cn(
+        "group/row relative rounded-panel border bg-surface transition-colors",
+        dragOver ? "border-accent bg-accent-soft/40" : "border-line",
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title={t("workgroup.cfgBot")}
+        aria-label={t("workgroup.cfgBot")}
+        className="flex h-11 w-full items-center gap-2 rounded-[inherit] px-2 text-left transition-colors hover:bg-raised/60"
+      >
+        <span
+          className={cn(
+            "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border",
+            bot.tone === "accent" && "border-accent/30 bg-accent-soft text-accent",
+            bot.tone === "ok" && "border-ok/30 bg-raised text-ok",
+            bot.tone === "warn" && "border-warn/30 bg-raised text-warn",
+            bot.tone === "muted" && "border-line bg-sunken text-muted",
+          )}
+        >
+          <BotBrandIcon id={bot.id} size={15} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[12px] font-medium text-fg">{bot.name}</span>
+          <span className="block truncate text-[10px] text-faint">
+            {role ? t(`workgroup.role.${role}` as Key) : t("workgroup.role.none")}
+          </span>
+        </span>
+      </button>
+      <span className="absolute right-1 top-1 flex items-center gap-0.5 rounded-md bg-surface pl-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/row:opacity-100">
+        <span
+          role="button"
+          tabIndex={0}
+          onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); setOpen((v) => !v); } }}
+          title={t("workgroup.cfgBot")}
+          aria-label={t("workgroup.cfgBot")}
+          className="flex h-5 w-5 items-center justify-center rounded-md text-faint transition-colors hover:bg-raised hover:text-fg"
+        >
+          <Settings size={11} />
+        </span>
+        <span
+          role="button"
+          tabIndex={0}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); onRemove(); }}
+          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onRemove(); } }}
+          title={t("workgroup.removeBot")}
+          aria-label={t("workgroup.removeBot")}
+          className="flex h-5 w-5 items-center justify-center rounded-md text-faint transition-colors hover:bg-err-soft hover:text-err"
+        >
+          <Trash2 size={11} />
+        </span>
+      </span>
+      {open ? (
+        <AnchoredPopover anchorRef={rowRef} onClose={() => setOpen(false)} width={288} className="border-line/80">
+          <div className="mb-1 truncate px-1 text-[11px] font-medium text-fg">{bot.name}</div>
+          <div className="mb-2 flex flex-wrap items-center gap-1 px-1">
+            <CapabilityBadges botId={bot.id} table={capabilities} />
+          </div>
+          <div className="flex items-center gap-2 px-1">
+            <span className="shrink-0 text-[11px] text-faint">{t("workgroup.role")}</span>
+            <div className="min-w-0 flex-1 overflow-x-auto"><RolePicker role={role} onChange={onRoleChange} /></div>
+          </div>
+          <div className="mt-1.5 flex items-center gap-2 px-1">
+            <span className="shrink-0 text-[11px] text-faint">{t("workgroup.model")}</span>
+            <select
+              value={model ?? ""}
+              onChange={(e) => onModelChange(e.target.value)}
+              aria-label={t("workgroup.model")}
+              className="min-w-0 flex-1 rounded-md border border-line bg-sunken px-1.5 py-1 text-[11px] text-fg outline-none focus:border-accent"
+            >
+              <option value="">{t("workgroup.modelFollow")}</option>
+              {models.map((m) => (<option key={m.ref} value={m.ref}>{m.ref}</option>))}
+            </select>
+          </div>
+        </AnchoredPopover>
+      ) : null}
+    </div>
+  );
+}
+
+// 顶部内置 Bot 的一格：图标 + 名字，点一下加入建群大厅，也可以拖进大厅。
+// hover/点击弹属性浮层，列出真实能力、绑定 agent 与模型选择。
+// 顶部内置 Bot 的一格。点击图标打开「属性 + 模型」浮层并保持打开，直到点外面或按 Esc
+// ——悬浮打开会随鼠标离开瞬间消失，里面的模型下拉根本点不到。浮层里可直接配置模型，
+// 入群后改的是成员模型，没入群时存在本地草稿里随「添加」一起带进去。
+function DockBot({
+  bot,
+  inGroup,
+  model,
+  capabilities,
+  models,
+  onAdd,
+  onSetModel,
+  open,
+  onOpenChange,
+}: {
+  bot: BuiltinBot;
+  inGroup: boolean;
+  model?: string;
+  capabilities: Record<string, AgentCapability> | null;
+  models: { ref: string }[];
+  onAdd: (model: string) => void;
+  onSetModel: (model: string) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const t = useStore((s) => s.t);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [draft, setDraft] = useState(model ?? "");
+  const toggle = () => {
+    // 每次打开都以当前真实模型为准，避免上一次的点选残留。
+    if (!open) setDraft(model ?? "");
+    onOpenChange(!open);
+  };
+  const value = inGroup ? model ?? "" : draft;
+  return (
+    <div
+      ref={rowRef}
+      draggable
+      onDragStart={(e) => { e.dataTransfer.setData("text/copher-bot", bot.id); e.dataTransfer.effectAllowed = "copy"; }}
+      className="relative flex w-[46px] shrink-0 flex-col items-center"
+    >
+      <button
+        type="button"
+        onClick={toggle}
+        title={t("workgroup.cfgBot")}
+        aria-label={bot.name}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        className={cn(
+          "flex h-10 w-10 items-center justify-center rounded-lg border transition-all",
+          open
+            ? "border-accent bg-raised ring-2 ring-accent/20"
+            : "border-line bg-surface hover:-translate-y-0.5 hover:border-accent/50 hover:bg-raised",
+          inGroup && !open && "bg-sunken opacity-80",
+        )}
+      >
+        <BotBrandIcon id={bot.id} size={20} />
+      </button>
+      <span className="mt-1 w-full truncate text-center text-[9.5px] text-muted">{bot.name}</span>
+      {open ? (
+        <AnchoredPopover anchorRef={rowRef} onClose={() => onOpenChange(false)} width={276} className="border-line/80">
+          <div className="mb-1 flex items-center gap-1 px-1">
+            <span className="truncate text-[12px] font-medium text-fg">{bot.name}</span>
+            <span className="ml-auto shrink-0 rounded border border-line px-1 text-[9px] leading-4 text-faint">
+              {inGroup ? t("workgroup.added") : t("workgroup.available")}
+            </span>
+          </div>
+          <div className="mb-2 flex flex-wrap items-center gap-1 px-1 text-[10px] text-faint">
+            <span>{t("workgroup.botAgent")}: {agentFor(bot.id)}</span>
+            <CapabilityBadges botId={bot.id} table={capabilities} />
+          </div>
+          <div className="flex items-center gap-2 px-1">
+            <span className="shrink-0 text-[11px] text-faint">{t("workgroup.model")}</span>
+            <select
+              value={value}
+              onChange={(e) => (inGroup ? onSetModel(e.target.value) : setDraft(e.target.value))}
+              aria-label={t("workgroup.model")}
+              className="min-w-0 flex-1 rounded-md border border-line bg-sunken px-1.5 py-1 text-[11px] text-fg outline-none focus:border-accent"
+            >
+              <option value="">{t("workgroup.modelFollow")}</option>
+              {/* 已配置在成员上的模型即使不在当前列表里也要保留一项，否则显示会退回「跟随会话」 */}
+              {model && !models.some((m) => m.ref === value) ? <option value={value}>{value}</option> : null}
+              {models.map((m) => (<option key={m.ref} value={m.ref}>{m.ref}</option>))}
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onAdd(value);
+              onOpenChange(false);
+            }}
+            disabled={inGroup}
+            className={cn(btnPrimary, "mt-2 w-full justify-center text-[11px]")}
+          >
+            {inGroup ? t("workgroup.added") : t("workgroup.addBot")}
+          </button>
+        </AnchoredPopover>
+      ) : null}
+    </div>
+  );
+}
+
 // 群任务的终态判定：后端可能给 done，也可能给 completed；两边都当成完成。
 // 失败同样必须单独识别，否则一堆非 done 状态会被一起判成「执行中」。
 function isDoneStatus(status?: string): boolean {
@@ -341,12 +441,11 @@ function isRunningStatus(status?: string): boolean {
   return status !== "done" && status !== "completed" && status !== "error" && status !== "failed" && status !== "cancelled";
 }
 
-// 群任务那一条：只留标题与状态，整行可点 —— 点了就切到这条任务的 ambient 会话。
-// 谁报了到、谁做了哪一步、最后的结果都在对话框里；320px 的群列再铺一遍执行内容
-// 只会把列表撑长，反而看不清一共有哪些任务。
+// 群任务那一条：和 A 区的普通历史任务同一套样式 —— 标题一行、时间一行，
+// 状态点用同一组绿/红/黄，运行中整行转圈。点整行切到这条任务的会话。
 function TaskRow({
   task,
-  members,
+  active,
   confirming,
   onAskDelete,
   onConfirmDelete,
@@ -354,8 +453,7 @@ function TaskRow({
   onOpen,
 }: {
   task: GroupTask;
-  // 这条任务的成员（按任务自己的 roles 解析后的名字、头像与角色）。
-  members: { botId: string; name: string; role: Role }[];
+  active: boolean;
   confirming: boolean;
   onAskDelete: () => void;
   onConfirmDelete: () => void;
@@ -390,85 +488,55 @@ function TaskRow({
     );
   }
   return (
-    <div className="group/row relative rounded-panel border border-line bg-surface transition-colors hover:border-accent/40 hover:bg-raised/60">
-      <button
-        type="button"
-        onClick={task.sessionID ? onOpen : undefined}
-        title={task.sessionID ? t("workgroup.taskOpen") : t("workgroup.taskNoSession")}
-        aria-label={task.title || t("workgroup.taskTitle")}
+    <div className="group/row relative">
+      <div
         className={cn(
-          "flex w-full min-w-0 items-center gap-2 py-2 pl-2.5 pr-8 text-left",
-          !task.sessionID && "cursor-default",
+          "relative flex items-center gap-1 rounded-md px-2 py-1 transition-colors",
+          active ? "bg-selected text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
         )}
       >
-        <MessageSquare size={12} className="shrink-0 text-faint" />
-        {/* 标题前的状态点：成功一颗绿点，失败/终止一颗红点；运行中在标题右方另画转圈。 */}
-        {isDoneStatus(task.status) ? (
-          <span
-            title={t("workgroup.statusDone")}
-            aria-label={t("workgroup.statusDone")}
-            className="h-[7px] w-[7px] shrink-0 rounded-full bg-ok"
-          />
-        ) : isErrorStatus(task.status) ? (
-          <span
-            title={t("workgroup.statusError")}
-            aria-label={t("workgroup.statusError")}
-            className="h-[7px] w-[7px] shrink-0 rounded-full bg-err"
-          />
-        ) : null}
-        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-fg">
-          {task.title || t("workgroup.taskTitle")}
-        </span>
-        {/* 运行中在标题右方紧跟一颗转圈：不是推到行尾（那里离标题太远，看不出是谁在跑），
-            而是贴着标题末尾，扫一眼就知道这条任务正在执行。 */}
+        {active ? <span aria-hidden className="absolute left-0 top-1/2 h-3.5 w-[2px] -translate-y-1/2 rounded-full bg-accent" /> : null}
         {isRunningStatus(task.status) ? (
-          <span title={t("workgroup.statusRunning")} className="flex shrink-0 items-center">
-            <Loader size={11} className="animate-spin text-accent" />
-          </span>
+          <Spin className="pointer-events-none absolute left-[7px] top-1/2 -translate-y-1/2 text-accent"><Loader size={11} /></Spin>
         ) : null}
-        <TaskStatusBadge status={task.status} />
-      </button>
-      {/* 建会话失败或工作目录失效时的那句说明：状态徽标只能说「失败」，为什么失败
-          与去哪儿改都在这行里。常态的「等待你的指令」不占位置，免得每行都多一句话。 */}
-      {task.stateNote ? (
-        <p className="px-2.5 pb-1.5 pl-7 text-[10.5px] leading-snug text-warn">{task.stateNote}</p>
-      ) : null}
-      {/* 这个群里有谁：一行 Bot 图标，超出就换行。原先这套信息画在对话框顶部，
-          把对话挤下去一截；挪到任务行之后，列表里一眼就能看出哪条任务归哪些 Bot。 */}
-      {members.length ? (
-        <div className="flex flex-wrap items-center gap-1 px-2.5 pb-1.5 pl-7">
-          {members.map((m) => (
-            <span
-              key={m.botId}
-              title={`${m.name}${m.role ? ` · ${t(m.role === "think" ? "workgroup.role.think" : m.role === "execute" ? "workgroup.role.execute" : "workgroup.role.verify")}` : ""}`}
-              className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border border-line bg-sunken p-[2px]"
-            >
-              <BotBrandIcon id={m.botId} size={11} />
+        <button
+          type="button"
+          onClick={task.sessionID ? onOpen : undefined}
+          title={task.sessionID ? t("workgroup.taskOpen") : t("workgroup.taskNoSession")}
+          aria-label={task.title || t("workgroup.taskTitle")}
+          className={cn("flex min-w-0 flex-1 flex-col gap-0.5 text-left text-[12.5px]", !task.sessionID && "cursor-default")}
+        >
+          <span className="flex w-full min-w-0 items-center gap-1.5">
+            <span className="flex h-1.5 w-1.5 shrink-0 items-center justify-center">
+              {isRunningStatus(task.status) ? null : (
+                <span
+                  className={cn(
+                    "block h-1.5 w-1.5 rounded-full",
+                    isDoneStatus(task.status) ? "bg-ok" : isErrorStatus(task.status) ? "bg-err" : "bg-warn/60",
+                  )}
+                />
+              )}
             </span>
-          ))}
-        </div>
-      ) : null}
-      <button
-        onClick={onAskDelete}
-        title={t("workgroup.taskDelete")}
-        aria-label={t("workgroup.taskDelete")}
-        className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-faint opacity-0 transition-opacity hover:bg-raised hover:text-err group-hover/row:opacity-100"
-      >
-        <Trash2 size={12} />
-      </button>
+            <span className={cn("min-w-0 flex-1 truncate", (!isDoneStatus(task.status) || isRunningStatus(task.status)) && "text-fg")}>
+              {task.title || t("workgroup.taskTitle")}
+            </span>
+          </span>
+          <span className="flex w-full min-w-0 items-center gap-1.5 pl-3">
+            <span className="min-w-0 truncate font-mono text-[10px] text-faint">{fmtWhen(task.updatedAt || task.createdAt)}</span>
+            {isErrorStatus(task.status) ? <span className="shrink-0 text-[10px] text-err">{t("workgroup.statusError")}</span> : null}
+          </span>
+        </button>
+        <button
+          onClick={onAskDelete}
+          title={t("workgroup.taskDelete")}
+          aria-label={t("workgroup.taskDelete")}
+          className="shrink-0 rounded p-0.5 text-faint opacity-0 transition-opacity hover:bg-raised hover:text-err focus-visible:opacity-100 group-hover/row:opacity-100"
+        >
+          <Trash2 size={12} />
+        </button>
+      </div>
+      {task.stateNote ? <p className="px-2.5 pb-1 pl-7 text-[10.5px] leading-snug text-warn">{task.stateNote}</p> : null}
     </div>
-  );
-}
-
-// 任务状态徽标：完成态只在标题前画绿点，失败才在这里留文字。运行中由标题旁的
-// 转圈表达，本地旧卡（无 status）什么都不画。
-function TaskStatusBadge({ status }: { status?: string }) {
-  const t = useStore((s) => s.t);
-  if (!status || isRunningStatus(status) || isDoneStatus(status)) return null;
-  return (
-    <span className="flex shrink-0 items-center gap-1 rounded bg-err/15 px-1.5 py-0.5 text-[10px] font-medium text-err">
-      {t("workgroup.statusError")}
-    </span>
   );
 }
 
@@ -647,17 +715,15 @@ export function WorkgroupPanel({ zone = "c" }: { zone?: "a" | "c" }) {
   const pickWorkspaceDir = useStore((s) => s.pickWorkspaceDir);  const allModels = useStore((s) => s.models);
   const [state, setState] = useState<WorkgroupState>(() => loadState());
   const [formOpen, setFormOpen] = useState(false);
-  // 内置 Bot 区可以收起：群成员与群任务的显示空间优先，需要加人时再展开。
-  const [builtinOpen, setBuiltinOpen] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(BUILTIN_OPEN_KEY) !== "0";
-    } catch {
-      return true;
-    }
-  });
+  // 「新建群任务」按钮：分配角色表单向上弹出时要以它为锚点。
+  const taskBtnRef = useRef<HTMLButtonElement>(null);
   // 正在等二次确认的那条任务（TaskRow 里换成「确认删除」那一版）。只存一条：
   // 任务列表一行一个确认条，同时开两个没有意义。
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  // 顶部 Bot 属性浮层：点击图标打开并固定，点外面或 Esc 关闭。只开一个。
+  const [openBot, setOpenBot] = useState<string | null>(null);
+  // 大厅拖拽高亮：dragover 时给一圈强调边框，明确「这里可以松手」。
+  const [hallDragOver, setHallDragOver] = useState(false);
   const [desktop, setDesktop] = useState(false);
   // 桌面原生壳判定：壳里群列的标题已经上提到顶栏那颗槽位（TopBar 的
   // topbar-group-slot），列内不再画标题带，内容与右侧对话框从同一条水平线开始。
@@ -694,14 +760,6 @@ export function WorkgroupPanel({ zone = "c" }: { zone?: "a" | "c" }) {
     }
   }, [state]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(BUILTIN_OPEN_KEY, builtinOpen ? "1" : "0");
-    } catch {
-      /* 写入失败不阻断交互，只是下次打开恢复默认展开 */
-    }
-  }, [builtinOpen]);
-
   const bots = useMemo(() => {
     const map: Record<string, BuiltinBot> = {};
     for (const b of BUILTIN_BOTS) map[b.id] = b;
@@ -717,12 +775,13 @@ export function WorkgroupPanel({ zone = "c" }: { zone?: "a" | "c" }) {
 
   const memberSet = useMemo(() => new Set(state.members.map((m) => m.botId)), [state.members]);
 
-  const addBot = useCallback((botId: string) => {
+  const addBot = useCallback((botId: string, modelOverride?: string) => {
     setState((s) => {
       if (s.members.some((m) => m.botId === botId)) return s;
       // 能力矩阵：入群时按该 Bot 擅长的角色预选，用户可再改。
       const role = BOT_CAPABILITIES[botId]?.preferred ?? null;
-      const model = BOT_CAPABILITIES[botId]?.defaultModel ?? "";
+      // 从顶部图标的属性浮层添加时会带上用户先选好的模型；拖拽进来则用默认值。
+      const model = modelOverride !== undefined ? modelOverride : BOT_CAPABILITIES[botId]?.defaultModel ?? "";
       return { ...s, members: [...s.members, { botId, role, model }] };
     });
   }, []);
@@ -790,7 +849,8 @@ export function WorkgroupPanel({ zone = "c" }: { zone?: "a" | "c" }) {
     const brief = buildDelegatePrompt(task.desc, members, dir);
     // 本地先插一条带 pending 任务的卡，会话建好后补 sessionID。
     const localID = `t_${Date.now()}`;
-    const pending: GroupTask = { ...task, id: localID, status: "running", progress: "正在建会话…" };
+    const now = new Date().toISOString();
+    const pending: GroupTask = { ...task, id: localID, createdAt: now, updatedAt: now, status: "running", progress: "正在建会话…" };
     setState((s) => ({ ...s, tasks: [...s.tasks, pending] }));
     try {
       // 只建一条普通会话，不提交 wake 任务：wake 任务一建好后端就会起 build 会话、
@@ -874,7 +934,7 @@ export function WorkgroupPanel({ zone = "c" }: { zone?: "a" | "c" }) {
         const [sessionPage, statuses] = await Promise.all([
           // 这个接口回的是分页对象 { sessions, next }，不是数组：按数组解会直接
           // TypeError，被下面的 catch 吞掉，卡片就永远停在旧状态。
-          api<{ sessions?: { id: string; status?: string; title?: string }[] }>("/api/sessions?limit=100").catch(
+          api<{ sessions?: { id: string; status?: string; title?: string; updatedAt?: string }[] }>("/api/sessions?limit=100").catch(
             () => ({ sessions: [] }),
           ),
           fetchGroupTaskStatuses().catch(() => [] as GroupTaskStatus[]),
@@ -901,17 +961,16 @@ export function WorkgroupPanel({ zone = "c" }: { zone?: "a" | "c" }) {
         if (stopped) return;
         const byID = new Map<string, GroupTaskStatus>(statuses.map((s) => [s.id, s]));
         setState((s) => {
-          // 标题只跟用户真实指令走：会话标题是后端按那段指令起的，开场语与签到
-          // 从来没进过对话，所以这里直接把会话标题接过来就行。
-          const titleOf = (tk: GroupTask): string => {
-            const live = tk.sessionID ? bySession.get(tk.sessionID)?.title?.trim() : "";
-            return live || tk.title;
-          };
           return {
             ...s,
             tasks: s.tasks.map((tk) => {
               const live = tk.sessionID ? bySession.get(tk.sessionID) : undefined;
               const st = tk.taskID ? byID.get(tk.taskID) : undefined;
+              const patch: Partial<GroupTask> = {};
+              // 会话在用户下令后会由后端取标题；群任务历史行和普通历史任务一样显示。
+              const liveTitle = live?.title?.trim();
+              if (live?.updatedAt && live.updatedAt !== tk.updatedAt) patch.updatedAt = live.updatedAt;
+              if (liveTitle && liveTitle !== tk.title) patch.title = liveTitle;
               let status = tk.status;
               let progress = tk.progress;
               if (st) {
@@ -947,7 +1006,7 @@ export function WorkgroupPanel({ zone = "c" }: { zone?: "a" | "c" }) {
               }
               return {
                 ...tk,
-                title: titleOf(tk),
+                ...patch,
                 status,
                 progress,
                 sessionID: st?.sessionID || tk.sessionID,
@@ -1018,15 +1077,90 @@ export function WorkgroupPanel({ zone = "c" }: { zone?: "a" | "c" }) {
         </header>
       )}
 
-      {/* 三段各占自己的一段高度，整列不再跟着内容一起伸长：群任务钉在上部（定高，
-          超出在段内滚动），群成员占中间余下的高度（段内滚动），新建群任务与内置
-          Bot 钉在下部。以前整列一个滚动条，任务或成员一多，入口就被推到很远的地方。 */}
-      <div className="min-h-0 flex-1 px-4 py-3">
-        <div className="mx-auto flex h-full min-h-0 w-full max-w-[860px] flex-col gap-3">
-          {/* 群任务：任务历史放到最上面（原来的简介卡去掉了，那块白底与下面的
-              群列不同色，正是用户要消掉的那块），这一段只留标题与计数。 */}
-          <section className="flex h-[180px] shrink-0 flex-col">
-            <div className="mb-2 flex shrink-0 items-center gap-2">
+      {/* 新布局：最上方一排内置 Bot（拖进大厅或点选添加）；中间建群大厅；
+          下方一半高度给群任务历史。原来的「群成员」区块已去掉，成员只在大厅里出现。 */}
+      <div className="min-h-0 flex-1 px-3 py-2.5">
+        <div className="mx-auto flex h-full min-h-0 w-full max-w-[860px] flex-col gap-2">
+          {/* 顶部：内置 Bot 图标横排。点击图标弹出属性与模型配置浮层（点外面关闭）；
+              图标可拖到中间建群大厅，或在浮层里点「添加 Bot」入群。 */}
+          <section className="shrink-0">
+            <div className="mb-1.5 flex items-center gap-2">
+              <span className="text-[11.5px] font-medium uppercase tracking-wider text-faint">{t("workgroup.builtin")}</span>
+            </div>
+            <div className="flex items-start justify-between gap-0.5 overflow-x-auto rounded-panel border border-line bg-surface/50 px-1.5 py-2">
+              {BUILTIN_BOTS.map((bot) => (
+                <DockBot
+                  key={bot.id}
+                  bot={bot}
+                  inGroup={memberSet.has(bot.id)}
+                  model={state.members.find((m) => m.botId === bot.id)?.model}
+                  capabilities={capabilities}
+                  models={models}
+                  onAdd={(model) => addBot(bot.id, model)}
+                  onSetModel={(model) => setModel(bot.id, model)}
+                  open={openBot === bot.id}
+                  onOpenChange={(v) => setOpenBot(v ? bot.id : null)}
+                />
+              ))}
+            </div>
+          </section>
+
+          {/* 中间：建群大厅。拖进来的 Bot 与点选添加的 Bot 都落在这里，
+              可继续调角色/模型或移出；空的时候给一句提示。 */}
+          <section
+            className={cn(
+              "flex min-h-0 flex-1 flex-col rounded-panel border border-dashed transition-colors",
+              hallDragOver ? "border-accent bg-accent-soft/30" : "border-line bg-surface/40",
+            )}
+            onDragOver={(e) => { e.preventDefault(); setHallDragOver(true); }}
+            onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setHallDragOver(false); }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setHallDragOver(false);
+              const id = e.dataTransfer.getData("text/copher-bot");
+              if (id) addBot(id);
+            }}
+          >
+            <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 pb-1 pt-2">
+              <span className="text-[11.5px] font-medium uppercase tracking-wider text-faint">
+                {t("workgroup.hall")}
+              </span>
+              <span className="text-[11px] text-faint">{state.members.length}</span>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
+              {state.members.length === 0 ? (
+                <div className="flex h-full min-h-[64px] flex-col items-center justify-center gap-1 text-center text-[11px] text-faint">
+                  <Bot size={16} className="text-faint" />
+                  <span>{t("workgroup.hallHint")}</span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {state.members.map((m) => {
+                    const bot = bots[m.botId];
+                    if (!bot) return null;
+                    return (
+                      <HallCard
+                        key={m.botId}
+                        bot={bot}
+                        role={m.role}
+                        model={m.model}
+                        models={models}
+                        capabilities={capabilities}
+                        onRoleChange={(r) => setRole(m.botId, r)}
+                        onModelChange={(model) => setModel(m.botId, model)}
+                        onRemove={() => removeBot(m.botId)}
+                        onDropBot={(id) => addBot(id)}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 下方：群任务历史，占整个中部区域的一半高度，行样式与 A 区历史任务一致。 */}
+          <section className="flex min-h-0 flex-1 flex-col">
+            <div className="mb-1 flex shrink-0 items-center gap-2">
               <span className="text-[11.5px] font-medium uppercase tracking-wider text-faint">{t("workgroup.tasks")}</span>
               <span className="text-[11px] text-faint">{state.tasks.length}</span>
             </div>
@@ -1037,22 +1171,15 @@ export function WorkgroupPanel({ zone = "c" }: { zone?: "a" | "c" }) {
                   <p className="text-center text-[11px] text-faint">{t("workgroup.tasksEmptyHint")}</p>
                 </div>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-0.5">
                   {state.tasks.map((task) => (
                     <TaskRow
                       key={task.id}
                       task={task}
-                      members={Object.entries(task.roles).map(([botId, role]) => ({
-                        botId,
-                        name: bots[botId]?.name ?? botId,
-                        role,
-                      }))}
+                      active={!!task.sessionID && task.sessionID === currentID}
                       confirming={confirmDelete === task.id}
                       onAskDelete={() => setConfirmDelete(task.id)}
-                      onConfirmDelete={() => {
-                        setConfirmDelete(null);
-                        void deleteTask(task.id);
-                      }}
+                      onConfirmDelete={() => { setConfirmDelete(null); void deleteTask(task.id); }}
                       onCancelDelete={() => setConfirmDelete(null)}
                       onOpen={() => { if (task.sessionID) void openSession(task.sessionID); }}
                     />
@@ -1060,154 +1187,38 @@ export function WorkgroupPanel({ zone = "c" }: { zone?: "a" | "c" }) {
                 </div>
               )}
             </div>
-          </section>
-
-          {/* 群成员：一行两个 Bot，钉在中间并吃掉剩下的高度；成员多了在段内滚动，
-              不会把下面的新建入口与内置 Bot 顶出可视区。 */}
-          <section className="flex min-h-0 flex-1 flex-col">
-            <div className="mb-2 flex shrink-0 items-center gap-2">
-              <span className="text-[11.5px] font-medium uppercase tracking-wider text-faint">{t("workgroup.bots")}</span>
-              <span className="text-[11px] text-faint">{state.members.length}</span>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
-            {state.members.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-1 py-2 text-center text-[11px] text-faint">
-                <Bot size={15} className="text-faint" />
-                <span>{t("workgroup.botsEmptyHint")}</span>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-1.5">
-                {state.members.map((m) => {
-                  const bot = bots[m.botId];
-                  if (!bot) return null;
-                  return (
-                    <MemberRow
-                      key={m.botId}
-                      bot={bot}
-                      role={m.role}
-                      model={m.model}
-                      models={models}
-                      onRoleChange={(r) => setRole(m.botId, r)}
-                      onModelChange={(model) => setModel(m.botId, model)}
-                      onRemove={() => removeBot(m.botId)}
-                    />
-                  );
-                })}
-              </div>
-            )}
-            </div>
-          </section>
-
-          {/* 新建群任务与内置 Bot 一起钉在下部：这两块是「往群里加东西」的入口，
-              位置固定才不用滑动去找。表单展开在按钮下面，太高时自己滚。 */}
-          <section className="shrink-0 border-t border-line pt-3">
-            <button onClick={() => setFormOpen((v) => !v)} className={cn(btnPrimary, "w-full justify-center")}>
-              <Plus size={12} />
-              {t("workgroup.newTask")}
-            </button>
-            {formOpen ? (
-              <div className="mt-2 max-h-[min(50vh,320px)] overflow-y-auto pr-0.5">
-                <TaskForm
-                  members={state.members}
-                  bots={bots}
-                  models={models}
-                  workdir={workdir}
-                  workspaces={workspaces}
-                  onPickWorkspace={pickWorkspace}
-                  onSubmit={addTask}
-                  onCancel={() => setFormOpen(false)}
-                />
-              </div>
-            ) : null}
-
-            {/* 内置 Bot 清单：定高 + 段内滚动，永远贴在这一列的最下面。
-                标题本身是收起/展开的开关，收起后整段不渲染，腾出的高度直接给上方
-                的群成员与群任务列表。 */}
-            <div className="mb-2 mt-3 flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setBuiltinOpen((v) => !v)}
-                aria-expanded={builtinOpen}
-                title={builtinOpen ? t("workgroup.builtinCollapse") : t("workgroup.builtinExpand")}
-                aria-label={builtinOpen ? t("workgroup.builtinCollapse") : t("workgroup.builtinExpand")}
-                className="flex items-center gap-1 text-[11.5px] font-medium uppercase tracking-wider text-faint transition-colors hover:text-muted"
-              >
-                <ChevronDown size={11} className={cn("shrink-0 transition-transform", !builtinOpen && "-rotate-90")} />
-                {t("workgroup.builtin")}
+            <div className="mt-2 shrink-0 pt-1">
+              <button ref={taskBtnRef} onClick={() => setFormOpen((v) => !v)} className={cn(btnPrimary, "w-full justify-center")}>
+                <Plus size={12} />
+                {t("workgroup.newTask")}
               </button>
             </div>
-            {builtinOpen ? (
-            <div className="max-h-[200px] overflow-y-auto pr-0.5">
-            <div className="grid grid-cols-1 gap-1.5">
-              {BUILTIN_BOTS.map((bot) => {
-                const inGroup = memberSet.has(bot.id);
-                // 「可用」看的是后端 /api/agents 里有没有这个 Bot 绑定的 agent：
-                // 能力表是同一份真值，有它才谈得上能力和就绪。读不到就是这个 Bot
-                // 在这台机器上没配 agent，不给绿色。
-                const ready = Boolean(capabilityForBot(bot.id, capabilities));
-                return (
-                  // 卡片本身不再是按钮：整块可点意味着点名字、点空白都会把人拉进群，
-                  // 想看看这个 Bot 是干什么的也会误加。现在只有右侧那颗「添加 Bot」可点。
-                  <div
-                    key={bot.id}
-                    className={cn(
-                      "flex items-center gap-2 rounded-panel border px-3 py-2 text-left transition-colors",
-                      inGroup
-                        ? "border-line bg-sunken opacity-50"
-                        : "border-line bg-surface hover:border-line-strong hover:bg-raised",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border",
-                        bot.tone === "accent" && "border-accent/30 bg-accent-soft text-accent",
-                        bot.tone === "ok" && "border-ok/30 bg-raised text-ok",
-                        bot.tone === "warn" && "border-warn/30 bg-raised text-warn",
-                        bot.tone === "muted" && "border-line bg-sunken text-muted",
-                      )}
-                    >
-                      <BotBrandIcon id={bot.id} size={14} />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1">
-                        <span className="truncate text-[12.5px] font-medium text-fg">{bot.name}</span>
-                        {ready ? (
-                          <span
-                            title={t("workgroup.readyHint")}
-                            className="flex shrink-0 items-center gap-1 text-[9px] leading-4 text-ok"
-                          >
-                            <span className="h-1 w-1 rounded-full bg-ok" />
-                            {t("workgroup.ready")}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="flex items-center gap-1 truncate text-[10px] text-faint">
-                        <span className="truncate">{agentFor(bot.id)}</span>
-                        <CapabilityBadges botId={bot.id} table={capabilities} />
-                      </div>
-                    </div>
-                    {inGroup ? (
-                      <span className="shrink-0 text-[10px] text-muted">{t("workgroup.added")}</span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => addBot(bot.id)}
-                        title={t("workgroup.addBot")}
-                        aria-label={t("workgroup.addBot")}
-                        className="shrink-0 text-[10px] text-accent transition-colors hover:text-accent-strong"
-                      >
-                        {t("workgroup.addBot")}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            </div>
-            ) : null}
           </section>
         </div>
       </div>
+
+      {/* 分配角色表单不再向下展开（会顶出面板、被下方应用页遮住），改为以按钮为锚点
+          向上弹出的浮层：portal 到 body，浮在整个应用之上，高度超限时内部滚动。 */}
+      {formOpen ? (
+        <AnchoredPopover
+          anchorRef={taskBtnRef}
+          placement="top"
+          width={320}
+          onClose={() => setFormOpen(false)}
+          className="max-h-[min(72vh,560px)] overflow-y-auto"
+        >
+          <TaskForm
+            members={state.members}
+            bots={bots}
+            models={models}
+            workdir={workdir}
+            workspaces={workspaces}
+            onPickWorkspace={pickWorkspace}
+            onSubmit={addTask}
+            onCancel={() => setFormOpen(false)}
+          />
+        </AnchoredPopover>
+      ) : null}
     </section>
   );
 }

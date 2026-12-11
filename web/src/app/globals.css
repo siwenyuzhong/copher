@@ -368,6 +368,12 @@ html[data-desktop-native] .topbar-safe .topbar-group-slot {
      从窗口顶一路到底，不再到顶栏就断头。 */
   border-left: 1px solid var(--c-line);
   overflow: hidden;
+  /* 群列槽位要压在 B 区槽位之上。B 槽位（.topbar-chat-slot）是 relative z-10，
+     而它的左内距把群列整段也算进了自己的盒子里 —— 两颗槽位同为 z-10 时，后出现在
+     DOM 里的 B 槽位画在群列标题带之上，右端那颗「关掉这个面板」的钮于是看得见、
+     点不到（工作群模式下退出群列的唯一出口）。抬一层，点击才落得到按钮上；
+     侧栏收起时整条槽位仍是 pointer-events: none（见下一条规则），按钮单独收回点击权。 */
+  z-index: 20;
 }
 
 /* 侧栏收起后（--sidebar-w 只剩群列宽）群列槽位左缘正好落到窗口最左：它于是把

@@ -32,13 +32,13 @@ func (r *Runtime) eventHandler(t *turn) func(u sessionUpdate) {
 			if json.Unmarshal(u.raw, &cc) != nil {
 				return
 			}
-			r.appendText(t, core.PartText, cc.Content.Text)
+			appendText(t, core.PartText, cc.Content.Text)
 		case "agent_thought_chunk":
 			var cc contentChunk
 			if json.Unmarshal(u.raw, &cc) != nil {
 				return
 			}
-			r.appendText(t, core.PartReasoning, cc.Content.Text)
+			appendText(t, core.PartReasoning, cc.Content.Text)
 		case "user_message_chunk":
 			// Our own prompt echoed back. It is already in the transcript as the
 			// user message the actor appended, so appending it again would show
@@ -71,7 +71,11 @@ func (r *Runtime) eventHandler(t *turn) func(u sessionUpdate) {
 
 // appendText streams a chunk onto the message. A chunk with no text is the
 // protocol's way of saying "nothing yet"; it must not create an empty block.
-func (r *Runtime) appendText(t *turn, typ, text string) {
+//
+// It is a free function rather than a method because more than one runtime
+// writes onto the same message model: ACP agents and the Codex app-server
+// differ in their wire vocabulary, not in what the transcript shows.
+func appendText(t *turn, typ, text string) {
 	if text == "" {
 		return
 	}

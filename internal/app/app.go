@@ -83,7 +83,10 @@ type App struct {
 	// Runtimes are the external agent programs a session may run in instead of
 	// the engine, keyed by the name an agent config uses. They are registered
 	// whether or not the program is installed; the routing asks per turn.
-	Runtimes map[string]*agentruntime.Runtime
+	// The map holds both protocol kinds — ACP agents and the Codex app-server
+	// — behind one interface, so a row in the registry is all it takes to add
+	// another program.
+	Runtimes map[string]agentruntime.Runner
 	Jobs     *job.Scheduler
 	// Triggers is the event intake, built only when the configuration enables it;
 	// nil means the HTTP layer never registers /api/triggers.

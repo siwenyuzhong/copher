@@ -14,22 +14,67 @@ import (
 // runtimeRegistry is the built-in table of external agent programs. A runtime
 // only enters it as a name, a command and the arguments that put the program
 // into its agent-protocol mode; whether the program is installed is decided per
-// turn by agentruntime.Runtime.Available, not here.
+// turn by the runtime's own Available, not here.
 //
 // The list is short on purpose. A runtime is worth a row only if the program
-// speaks ACP, because that is the protocol this client implements: anything
-// else would need its own adapter and its own idea of what a turn is.
-var runtimeRegistry = []struct {
+// speaks a protocol this server can drive: ACP for OpenCode, Claude Code and
+// Antigravity, and the Codex app-server for Codex. Anything else would need its
+// own client and its own idea of what a turn is.
+// runtimeDef is one row of the registry: the name an agent config uses, the
+// protocol the program speaks, the program itself and the arguments that put
+// it into that protocol's agent mode.
+type runtimeDef struct {
 	name    string
+	kind    string
 	command string
 	args    []string
 	hint    string
-}{
+}
+
+var runtimeRegistry = []runtimeDef{
 	{
 		name:    "opencode",
+		kind:    "acp",
 		command: "opencode",
 		args:    []string{"acp"},
 		hint:    "install with `curl -fsSL https://opencode.ai/install | bash`",
+	},
+	{
+		// Codex speaks its own protocol: the `app-server` subcommand is a
+		// JSON-RPC program with a different vocabulary from ACP, so it gets
+		// its own client rather than an ACP adapter.
+		name:    "codex",
+		kind:    "codex",
+		command: "codex",
+		args:    nil,
+		hint:    "install with `npm i -g @openai/codex`",
+	},
+	{
+		// Claude Code ships an ACP server; the adapter is run through npx so
+		// the user does not have to install anything but Node.
+		name:    "claude-code",
+		kind:    "acp",
+		command: "npx",
+		args:    []string{"--yes", "@agentclientprotocol/claude-agent-acp"},
+		hint:    "install with `npm i -g @agentclientprotocol/claude-agent-acp`",
+	},
+	{
+		// Antigravity's own CLI speaks ACP through its `acp` subcommand.
+		name:    "antigravity",
+		kind:    "acp",
+		command: "agy",
+		args:    []string{"acp"},
+		hint:    "install the Antigravity CLI, then run `agy acp`",
+	},
+	{
+		// Qoder's CLI speaks the Claude Code stream-json protocol, but as a
+		// one-shot print-mode program rather than a long-lived server, so it gets
+		// its own client (qoder.go).
+		name:    "qoder",
+		kind:    "qoder",
+		command: "qodercli",
+		args:    nil,
+		hint:    "install the Qoder CLI so `qodercli` is on your PATH",
 	},
 }
 
@@ -43,14 +88,14 @@ var runtimeRegistry = []struct {
 // the app that most needs it.
 func (a *App) registerRuntimes(mgr *session.Manager) {
 	if a.Runtimes == nil {
-		a.Runtimes = map[string]*agentruntime.Runtime{}
+		a.Runtimes = map[string]agentruntime.Runner{}
 	}
 	for _, def := range runtimeRegistry {
 		command := resolveRuntimeCommand(def.command)
 		if command == "" {
 			command = def.command
 		}
-		rt := agentruntime.New(agentruntime.Spec{Command: command, Args: def.args})
+		rt := a.newRuntime(def, command)
 		a.Runtimes[def.name] = rt
 		log := a.Log
 		rt.SetEventSink(func(sessionID, kind string, data any) {
@@ -77,6 +122,21 @@ func (a *App) registerRuntimes(mgr *session.Manager) {
 				"runtime", def.name, "command", command, "hint", def.hint)
 			return false
 		})
+	}
+}
+
+// newRuntime builds the runtime a registry row describes.
+//
+// The kind is part of the row rather than a guess: two protocols are in play,
+// and a program that speaks one of them will not answer the other.
+func (a *App) newRuntime(def runtimeDef, command string) agentruntime.Runner {
+	switch def.kind {
+	case "codex":
+		return agentruntime.NewCodex(agentruntime.CodexSpec{Command: command})
+	case "qoder":
+		return agentruntime.NewQoder(agentruntime.QoderSpec{Command: command, Args: def.args})
+	default:
+		return agentruntime.New(agentruntime.Spec{Command: command, Args: def.args})
 	}
 }
 

@@ -469,6 +469,11 @@ func startChrome(ctx context.Context, bin string, br config.Browser) (*browserIn
 	if err != nil {
 		return nil, err
 	}
+	// The launch is under a context of its own so that cancelling it while the browser is
+	// still starting kills the process, while the process itself outlives this call once
+	// the session owns it: a turn that ends is not a reason to close a page the next turn
+	// reads. launchCtx carries the deadline and the values, not the caller's cancellation.
+	launchCtx, stopLaunch := context.WithCancel(context.WithoutCancel(ctx))
 	args := []string{
 		"--remote-debugging-port=0",
 		"--user-data-dir=" + profile,
@@ -488,14 +493,16 @@ func startChrome(ctx context.Context, bin string, br config.Browser) (*browserIn
 	if br.Headless {
 		args = append([]string{"--headless=new"}, args...)
 	}
-	cmd := exec.Command(bin, args...)
+	cmd := exec.CommandContext(launchCtx, bin, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
+		stopLaunch()
 		os.RemoveAll(profile)
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		stopLaunch()
 		os.RemoveAll(profile)
 		return nil, fmt.Errorf("starting %s: %w", bin, err)
 	}
@@ -505,15 +512,38 @@ func startChrome(ctx context.Context, bin string, br config.Browser) (*browserIn
 		close(inst.exited)
 	}()
 
-	wsURL, tail, ok := readDevToolsURL(stderr, 15*time.Second)
+	// From here on the caller's cancellation is what stops the wait: a stop button must
+	// not hang on a browser that never prints its address. Cancelling it also kills the
+	// half-started process, which nobody owns yet.
+	abort := context.AfterFunc(ctx, stopLaunch)
+	defer abort()
+
+	wsURL, tail, ok := readDevToolsURL(ctx, stderr, 15*time.Second)
 	if !ok {
 		inst.shutdown()
+		stopLaunch()
+		if err := ctx.Err(); err != nil {
+			// The call was cancelled while the browser was starting. Nobody owns this
+			// process yet — it never reached the session's map — so it is stopped here;
+			// leaving it would be a Chromium with no one to close it.
+			return nil, fmt.Errorf("starting %s: %w", bin, err)
+		}
 		return nil, fmt.Errorf("the browser never reported a devtools address within 15s: %s", tail)
 	}
 	conn, err := dialCDP(ctx, wsURL)
 	if err != nil {
 		inst.shutdown()
+		stopLaunch()
 		return nil, err
+	}
+	// The launch succeeded and the session owns the process now: release it from any
+	// cancellation still to come, so the browser survives the end of this turn.
+	if !abort() {
+		// The caller was already cancelled while the launch was finishing: the process
+		// is about to die with it, so it is not handed out.
+		inst.shutdown()
+		stopLaunch()
+		return nil, fmt.Errorf("starting %s: %w", bin, ctx.Err())
 	}
 	inst.wsURL = wsURL
 	inst.conn = conn
@@ -523,7 +553,12 @@ func startChrome(ctx context.Context, bin string, br config.Browser) (*browserIn
 // readDevToolsURL scans the launch output for the socket line. It also keeps the pipe
 // drained, because an unread stderr fills the pipe buffer and the browser stops
 // writing — a browser that stops writing is a browser that stops.
-func readDevToolsURL(r io.Reader, budget time.Duration) (url, tail string, ok bool) {
+//
+// The caller's context ends the wait as well as the budget: a fresh Chromium is
+// the slowest thing a browser call does, and a stopped turn should not keep
+// waiting on one, let alone hold the call open while the browser tries to start.
+// The caller shuts the process down when this reports failure.
+func readDevToolsURL(ctx context.Context, r io.Reader, budget time.Duration) (url, tail string, ok bool) {
 	lines := make(chan string, 64)
 	go func() {
 		sc := bufio.NewScanner(r)
@@ -537,6 +572,8 @@ func readDevToolsURL(r io.Reader, budget time.Duration) (url, tail string, ok bo
 	var seen []string
 	for {
 		select {
+		case <-ctx.Done():
+			return "", strings.Join(seen, " | "), false
 		case <-deadline:
 			return "", strings.Join(seen, " | "), false
 		case l, more := <-lines:

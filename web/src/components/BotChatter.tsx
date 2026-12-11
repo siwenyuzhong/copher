@@ -27,6 +27,10 @@ export function BotChatter({ feeds, sessionID }: { feeds: SubagentFeed[]; sessio
         // 画一个空气泡比不画更让人以为这个 Bot 什么也没干。
         if (feed.finished && !text) return null;
         const trail = feed.trail[feed.trail.length - 1];
+        // 认领：feed 刚冒头、正文还没来，先发一条「{who} 接单」的冒头气泡，让对话里
+        // 看得清「谁接了活」；正文随后流进来时它自然接上，不再让对话里只出现一行
+        // 思考过程里的委派自述。
+        const claiming = !text && !feed.finished && !feed.waiting;
         return (
           <div key={feed.sessionID} className="my-3 flex gap-2.5">
             <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-[6px]" title={feed.agent}>
@@ -48,8 +52,17 @@ export function BotChatter({ feeds, sessionID }: { feeds: SubagentFeed[]; sessio
                 )}
                 {trail && !feed.finished ? <span className="truncate font-mono">{trail}</span> : null}
               </div>
+              {/* 认领冒头：正文还没来、正文还没来，先立一条「{who} 接单」的小气泡，
+                  让对话里看得清谁接了活；正文流进来时它自然接上，不再让对话里只出现
+                  一行思考过程里的委派自述。 */}
+              {claiming ? (
+                <div className="mb-1.5 inline-flex items-center gap-1 rounded-md border border-accent/30 bg-accent/5 px-2 py-0.5 text-[10.5px] text-accent">
+                  <span>{who}</span>
+                  <span>接单</span>
+                </div>
+              ) : null}
               <div className="whitespace-pre-wrap break-words rounded-lg border border-line/60 bg-surface/60 px-2.5 py-1.5 text-[12px] leading-5 text-fg/90">
-                {text || (feed.waiting ? "在等你确认…" : "已接单，正在执行…")}
+                {text || (feed.waiting ? "在等你确认…" : "正在执行…")}
               </div>
             </div>
           </div>

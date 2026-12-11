@@ -1549,6 +1549,49 @@ Do the task you are given, with your own tools, in the working directory you wer
 
 Language: answer in the language the request was written in. Code, commands, paths and identifiers stay exactly as they are.`,
 		},
+		// The same arrangement as opencode, one program each: the agent runs in
+		// the real program, which owns its own instructions, tools and idea of a
+		// turn, so the prompt carries the task and nothing else.
+		"codex": {
+			Description: "Run the turn inside Codex instead of the built-in engine (needs the codex binary; falls back to the engine when it is not installed)",
+			Mode:        "primary",
+			Runtime:     "codex",
+			Prompt: `You are running inside Codex as one member of a group of agents that share a workspace.
+
+Do the task you are given, with your own tools, in the working directory you were started in. Report what you changed, what you verified and what you did not, naming files by path. Keep it as short as the work allows.
+
+Language: answer in the language the request was written in. Code, commands, paths and identifiers stay exactly as they are.`,
+		},
+		"claude-code": {
+			Description: "Run the turn inside Claude Code instead of the built-in engine (needs the claude-agent-acp package; falls back to the engine when it is not installed)",
+			Mode:        "primary",
+			Runtime:     "claude-code",
+			Prompt: `You are running inside Claude Code as one member of a group of agents that share a workspace.
+
+Do the task you are given, with your own tools, in the working directory you were started in. Report what you changed, what you verified and what you did not, naming files by path. Keep it as short as the work allows.
+
+Language: answer in the language the request was written in. Code, commands, paths and identifiers stay exactly as they are.`,
+		},
+		"antigravity": {
+			Description: "Run the turn inside Antigravity instead of the built-in engine (needs the agy binary; falls back to the engine when it is not installed)",
+			Mode:        "primary",
+			Runtime:     "antigravity",
+			Prompt: `You are running inside Antigravity as one member of a group of agents that share a workspace.
+
+Do the task you are given, with your own tools, in the working directory you were started in. Report what you changed, what you verified and what you did not, naming files by path. Keep it as short as the work allows.
+
+Language: answer in the language the request was written in. Code, commands, paths and identifiers stay exactly as they are.`,
+		},
+		"qoder": {
+			Description: "Run the turn inside the Qoder CLI instead of the built-in engine (needs qodercli; falls back to the engine when it is not installed)",
+			Mode:        "primary",
+			Runtime:     "qoder",
+			Prompt: `You are running inside Qoder as one member of a group of agents that share a workspace.
+
+Do the task you are given, with your own tools, in the working directory you were started in. Report what you changed, what you verified and what you did not, naming files by path. Keep it as short as the work allows.
+
+Language: answer in the language the request was written in. Code, commands, paths and identifiers stay exactly as they are.`,
+		},
 		"build": {
 			Description: "Default coding agent with full tool access",
 			Mode:        "primary",

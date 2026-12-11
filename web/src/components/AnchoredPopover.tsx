@@ -17,6 +17,7 @@ export function AnchoredPopover({
   onClose,
   width,
   className,
+  placement = "auto",
 }: {
   anchorRef?: RefObject<HTMLElement | null>;
   anchorEl?: HTMLElement | null;
@@ -24,6 +25,8 @@ export function AnchoredPopover({
   onClose: () => void;
   width?: number;
   className?: string;
+  /** 默认 auto（下方放不下就翻到上方）；top 强制向上弹出，用于贴近面板底部的触发器。 */
+  placement?: "auto" | "top";
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -37,8 +40,11 @@ export function AnchoredPopover({
     const w = box.offsetWidth || width || 260;
     const pad = 8;
     let top = a.bottom + 6;
-    if (top + h > window.innerHeight - pad) top = a.top - h - 6;
-    if (top < pad) top = Math.max(pad, window.innerHeight - h - pad);
+    if (placement === "top") top = a.top - h - 6;
+    else if (top + h > window.innerHeight - pad) top = a.top - h - 6;
+    // 顶端放不下时，强制向上弹出的贴着顶边（高度已由调用方 max-height 限住，内部滚动），
+    // 其余情况沿用旧行为往视口底边兜底。
+    if (top < pad) top = placement === "top" ? pad : Math.max(pad, window.innerHeight - h - pad);
     let left = a.left;
     if (width && left + w > window.innerWidth - pad) left = window.innerWidth - w - pad;
     if (left < pad) left = pad;

@@ -141,7 +141,7 @@ func (b EgoBrowser) Execute(ctx context.Context, env *Env, raw json.RawMessage) 
 		return Result{}, err
 	}
 	if in.Action == "status" {
-		return b.status(env)
+		return b.status(ctx, env)
 	}
 	if in.Action == "close" {
 		// There is no explicit close in the ego-browser API; releasing the Space is
@@ -212,7 +212,14 @@ func (b EgoBrowser) run(ctx context.Context, env *Env, bin, space, script string
 
 // status reports whether ego-lite and its CLI are installed and reachable, so a
 // model can check the environment before trying an action.
-func (b EgoBrowser) status(env *Env) (Result, error) {
+//
+// It runs under the caller's context and a budget of its own. This tool is
+// Untimed, so the engine's per-call ceiling never applies to it: without a
+// deadline here a wedged app — the very thing status is asked about — would hang
+// the call until the turn's own clock, and the person watching would see a page
+// that stopped moving (see awaitTool in internal/agent, which is the guard that
+// keeps even this from holding the turn).
+func (b EgoBrowser) status(ctx context.Context, env *Env) (Result, error) {
 	cfg := egoBrowserConfig(env)
 	bin, err := resolveEgoBrowser(cfg)
 	if err != nil {
@@ -221,7 +228,9 @@ func (b EgoBrowser) status(env *Env) (Result, error) {
 	// A lightweight script confirms the app, the bridge, and the runtime are all
 	// wired up: list the profiles the browser can use.
 	script := scriptStatus()
-	cmd := exec.Command(bin)
+	cctx, cancel := context.WithTimeout(ctx, statusBudget)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin)
 	cmd.Stdin = strings.NewReader(script)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -235,6 +244,11 @@ func (b EgoBrowser) status(env *Env) (Result, error) {
 	}
 	return Result{Output: "ego-browser is available.\n" + strings.TrimSpace(stdout.String())}, nil
 }
+
+// statusBudget bounds the status probe. It is short on purpose: status exists to
+// answer "is this thing alive" quickly, and an app that cannot answer in this
+// long is already the answer.
+const statusBudget = 15 * time.Second
 
 // screenshot captures a page image through ego-browser, which writes the PNG to a
 // path the script reports; the file is read back and attached to the result the way

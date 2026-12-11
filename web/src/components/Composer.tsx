@@ -56,7 +56,8 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   const currentID = useStore((s) => s.currentID);
   const cancelQueued = useStore((s) => s.cancelQueued);
   const patchSession = useStore((s) => s.patchSession);
-  const interrupt = useStore((s) => s.interrupt);
+  const halt = useStore((s) => s.halt);
+  const halting = useStore((s) => s.halting);
   const forceSteer = useStore((s) => s.forceSteer);
   const wait = useStore((s) => s.wait);
   const inbox = useStore((s) => s.inbox);
@@ -490,12 +491,13 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
             </button>
             {running ? (
               <button
-                onClick={() => interrupt()}
-                className="flex h-8 shrink-0 items-center rounded-lg border border-line bg-surface px-2 text-err transition-colors hover:bg-err-soft"
+                onClick={() => void halt()}
+                disabled={halting}
+                className="flex h-8 shrink-0 items-center rounded-lg border border-line bg-surface px-2 text-err transition-colors hover:bg-err-soft disabled:cursor-not-allowed disabled:opacity-70"
                 title={t("composer.interrupt")}
                 aria-label={t("composer.interrupt")}
               >
-                <Square size={11} fill="currentColor" />
+                {halting ? <Spin><Loader size={11} /></Spin> : <Square size={11} fill="currentColor" />}
               </button>
             ) : null}
           </div>
@@ -987,11 +989,13 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
                   {waiting ? <Spin><Loader size={13} /></Spin> : <Timer size={13} />}
                 </button>
                 <button
-                  onClick={() => interrupt()}
-                  className="flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[12.5px] text-err transition-colors hover:bg-err-soft"
+                  onClick={() => void halt()}
+                  disabled={halting}
+                  className="flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[12.5px] text-err transition-colors hover:bg-err-soft disabled:cursor-not-allowed disabled:opacity-70"
                   title={t("composer.interrupt")}
                 >
-                  <Square size={11} fill="currentColor" />
+                  {halting ? <Spin><Loader size={11} /></Spin> : <Square size={11} fill="currentColor" />}
+                  {halting ? <span>{t("composer.interrupting")}</span> : null}
                 </button>
               </>
             ) : null}

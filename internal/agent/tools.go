@@ -1190,7 +1190,7 @@ func (e *Engine) runToolSteered(ctx context.Context, t tool.Tool, env *tool.Env,
 	if tool.SteerModeOf(t) == tool.SteerHold && force > 0 {
 		steerForce(callCtx.Done(), force, env.SteerWake, env.SteerWaiting, env.SteerForceNow, cancel)
 	}
-	res, err := e.runTool(callCtx, t, env, in)
+	res, err := e.awaitTool(callCtx, cancel, t, env, in)
 	if err != nil && ctx.Err() == nil {
 		switch cause := context.Cause(callCtx); {
 		case errors.Is(cause, errSteered):
@@ -1207,6 +1207,98 @@ func (e *Engine) runToolSteered(ctx context.Context, t tool.Tool, env *tool.Env,
 		}
 	}
 	return res, err
+}
+
+// errAbandoned is the cause a call carries when the engine stopped waiting on
+// it: its own ceiling (or the turn) closed and Execute still had not returned,
+// which only happens for a tool that does not read its context. Distinct from
+// errUserKilled — nobody pressed this call's button — and distinct from a plain
+// timeout, because the call did not report its own end: its result is unknown.
+var errAbandoned = errors.New("abandoned after its ceiling")
+
+// abandonGrace is how long the engine waits past a call's own ceiling for a tool
+// that watched its context to hand back what it has, before it stops waiting
+// entirely. It has to clear the longest sane post-cancel drain (the shell's
+// orphan-pipe grace is 2s) so a well-behaved tool is never mistaken for a deaf
+// one; a tool that ignores cancellation simply pays it once and then the turn
+// moves on instead of hanging the whole session on it.
+const abandonGrace = 3 * time.Second
+
+// awaitTool runs one call with the abandon guard the deadline alone cannot give.
+// runTool's ceiling is a deadline on the context, not a killer (see its comment):
+// for a tool that stops when its context stops that is enough, but a tool that
+// ignores cancellation (a wedged MCP server, a codemode sandbox inside a stuck
+// syscall, a browser whose process will not die) would otherwise keep Execute
+// blocked forever — and with it the wave's g.Wait, the turn's run goroutine, and
+// the status the page is showing. So the call runs in its own goroutine and this
+// function stops *waiting* on it once its clock is spent, rather than waiting for
+// it to stop *running*. The goroutine is left to finish on its own (its result
+// lands in a buffered channel nobody reads); the turn is not its hostage.
+func (e *Engine) awaitTool(ctx context.Context, cancel context.CancelCauseFunc, t tool.Tool, env *tool.Env, in json.RawMessage) (tool.Result, error) {
+	type callResult struct {
+		res tool.Result
+		err error
+	}
+	done := make(chan callResult, 1)
+	go func() {
+		res, err := e.runTool(ctx, t, env, in)
+		done <- callResult{res, err}
+	}()
+
+	// The clock the call was handed: its per-tool ceiling for a timed tool, or
+	// whatever is left of the turn for an untimed one (a subagent, a question).
+	// The engine only stops waiting abandonGrace *past* that clock, so a tool
+	// that is merely finishing its drain keeps its own honest timeout message.
+	var deadline time.Duration
+	armed, ownCeiling := false, false
+	if max := e.cfg.Limits.ToolTimeout; max > 0 && !tool.IsUntimed(t) {
+		deadline, armed, ownCeiling = max, true, true
+	} else if dl, ok := ctx.Deadline(); ok {
+		deadline, armed = time.Until(dl), true
+	}
+	var over <-chan time.Time
+	if armed {
+		timer := time.NewTimer(deadline + abandonGrace)
+		defer timer.Stop()
+		over = timer.C
+	}
+	abandoned := func() (tool.Result, error) {
+		cancel(errAbandoned)
+		return tool.Result{}, fmt.Errorf("%s stopped responding: it did not return within %s of its ceiling and does not watch its context, so this call was abandoned and its outcome is unknown — the process it started may still be running; do not retry it blindly: %w", t.Name(), deadline+abandonGrace, errAbandoned)
+	}
+	withinGrace := func() (tool.Result, error, bool) {
+		select {
+		case r := <-done:
+			return r.res, r.err, true
+		case <-time.After(abandonGrace):
+			return tool.Result{}, nil, false
+		}
+	}
+
+	select {
+	case r := <-done:
+		return r.res, r.err
+	case <-ctx.Done():
+		// The turn ended, a steer arrived, or the call's own ceiling closed:
+		// cancel already told the call to stop. Give it a moment to return, then
+		// stop waiting on it too — the same guard as the ceiling, and the same
+		// guard the stop button needs, not only the timeout path.
+		if res, err, ok := withinGrace(); ok {
+			return res, err
+		}
+		// Its own ceiling closed with the tool still silent: report the abandonment
+		// rather than a bare "context deadline exceeded", which reads like a bug.
+		if ownCeiling && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return abandoned()
+		}
+		return tool.Result{}, ctx.Err()
+	case <-over:
+		// Its own ceiling closed, plus a grace period, and Execute is still not
+		// back: it does not read its context. Stop waiting; the deadline the
+		// context already carries told it to stop, and if it ever does return it
+		// writes into a buffer nobody reads.
+		return abandoned()
+	}
 }
 
 // runTool applies the per-call ceiling this configuration asks for. It is a deadline on

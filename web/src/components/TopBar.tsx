@@ -102,14 +102,12 @@ export function TopBar() {
         // 这颗槽位是绝对定位、盖在顶栏上的，它自己不带 data-tauri-drag-region 就
         // 会把底下顶栏的拖动区整块遮掉——工作群模式一下窗口就拖不动了。属性必须
         // 挂在这颗元素上（Tauri 只认事件命中的那个元素，子元素同样会挡住）。
-        <div className="topbar-group-slot relative z-10 flex items-center gap-2">
-          {/* 拖动区只铺在图标与标题这一段。整条槽位都挂 data-tauri-drag-region 时，
-              右端那颗关闭钮也落在拖动区里，Tauri 把 mouse-down 当窗口拖动吞掉，
-              按钮于是看着在、点不动。把属性收进这段纯展示内容，按钮才能收到点击。 */}
-          <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2">
-            <Bot size={15} className="shrink-0 text-accent" />
-            <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg">{t("nav.workgroup")}</span>
-          </div>
+        <div data-tauri-drag-region className="topbar-group-slot relative z-10 flex items-center gap-2">
+          {/* 整条槽位都是拖动区。Tauri 的 isDragRegion 遍历 composedPath 时遇到
+              BUTTON 这类可点元素就停住（CLICKABLE_TAGS），所以右端那颗关闭钮即使
+              落在拖动区里也能收到点击——属性挂父层反而保住了按钮。 */}
+          <Bot size={15} className="shrink-0 text-accent" />
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg">{t("nav.workgroup")}</span>
           {/* 「关掉这个面板」那颗钮。工作群模式把 C 区让给了对话框，PanelHost 不渲染，
               钮也就跟着消失，用户切进来找不到出路。放在群列槽位右端：它就在 C 区旁边，
               宽度归群列，不会被顶栏的弹性分配挤走。 */}
