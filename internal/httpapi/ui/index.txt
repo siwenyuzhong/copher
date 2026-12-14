@@ -2,7 +2,7 @@
 3:I[9766,[],""]
 4:I[98924,[],""]
 5:I[81959,[],"ClientPageRoot"]
-6:I[65982,["321","static/chunks/321-ca993754cf5f2a2c.js","974","static/chunks/app/page-15f5dda31a168d84.js"],"default"]
+6:I[65982,["321","static/chunks/321-ca993754cf5f2a2c.js","974","static/chunks/app/page-ada70615450c83ff.js"],"default"]
 b:I[57150,[],""]
 :HL["/_next/static/css/37bd92d8f8bf3e71.css","style"]
 :HL["/_next/static/css/659eccb5db697b76.css","style"]

@@ -411,8 +411,12 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
       if (!sent) {
         setText(body);
         setAttachments(prevAttachments);
-      } else if (quote) {
-        setQuote(null);
+      } else {
+        // 发出去了：附件已经随这一轮消息交给后端，输入框上方不该再留一份。
+        // 以前这里只摘引用不清附件，文件标签就一直挂在输入框上，新建对话也跟着过去。
+        setAttachments([]);
+        setHoverImage(null);
+        if (quote) setQuote(null);
       }
     } finally {
       setBusy(false);
