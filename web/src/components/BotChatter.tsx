@@ -61,7 +61,10 @@ export function BotChatter({ feeds, sessionID }: { feeds: SubagentFeed[]; sessio
                   <span>接单</span>
                 </div>
               ) : null}
-              <div className="whitespace-pre-wrap break-words rounded-lg border border-line/60 bg-surface/60 px-2.5 py-1.5 text-[12px] leading-5 text-fg/90">
+              {/* 正文最长会攒到 6000 字；不给高度上限的话，一个话多的子代理会把
+                  整条对话一直往下顶，翻不到后面的消息。钉一个上限、内容在里面滚，
+                  行高就固定了。与 ToolCard 里那段 pre 的 160px 是同一种取舍。 */}
+              <div className="max-h-[200px] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-line/60 bg-surface/60 px-2.5 py-1.5 text-[12px] leading-5 text-fg/90">
                 {text || (feed.waiting ? "在等你确认…" : "正在执行…")}
               </div>
             </div>

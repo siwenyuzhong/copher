@@ -1871,10 +1871,6 @@ func (e *Engine) promptAttachments(h core.Host, p core.Prompt) (string, []*core.
 	budget := attach.MaxTextBytes
 	var parts []*core.Part
 	for _, a := range p.Attachments {
-		if budget <= 0 {
-			b.WriteString("\n\n[attachment budget exhausted]")
-			break
-		}
 		name := a.Name
 		if name == "" {
 			name = a.Path
@@ -1898,10 +1894,24 @@ func (e *Engine) promptAttachments(h core.Host, p core.Prompt) (string, []*core.
 		if c.Note != "" {
 			b.WriteString("\n\n[" + c.Note + "]")
 		}
+		// The text budget only limits how much of each document gets inlined into
+		// the prompt. It must NOT decide whether a file lands on disk: a prompt
+		// carrying four uploads still owes the tools four copies, even when the
+		// first one was big enough to spend the whole budget. A `break` here used
+		// to drop every attachment after the budget ran out — the reported "only
+		// the first file landed" bug. Clip with a zero budget to keep the note
+		// ("truncated after N bytes") honest, but keep going for the copy below.
+		// Nothing readable (e.g. a path the OS refused to open) never had bytes to
+		// copy, so keep the old behaviour of saying only what went wrong via the
+		// note above and emitting no marker. This is distinct from a big file:
+		// that has Raw bytes to copy even though its text is over budget.
+		if c.Text == "" && c.Raw == nil {
+			continue
+		}
 		text := attach.Clip(c.Text, name, budget)
 		budget -= len(text)
-		if text == "" {
-			continue
+		if budget < 0 {
+			budget = 0
 		}
 		// A file the prompt pointed at is already somewhere a tool can go; only the
 		// one that arrived as a bare payload has to be put down first. Nothing is
