@@ -472,12 +472,15 @@ export function Sidebar() {
         {goldBadge ? (
           // 徽章高度由上下内距给出来，不再只靠 leading-none 贴着字：那样盒子只有
           // 10px 高、金底在字的上下两沿就没了，看上去是一条扁黄条而不是一枚徽章。
+          // -translate-y-[2px]：金色块的盒子明明与文字居中（items-center），但 1px 的下投影
+          // 与上缘高光让视觉重心偏下，单看就像坠在基线下面；上移 2px 才与「Copher Aide」
+          // 的帽高中心对得上。未填徽章的虚线提示用同一偏移，两态切换时不会跳一下。
           // 字色用固定的深棕而非 text-white：白字压在渐变最亮的 #ffd86b 上对比度只有
           // 1.37:1（WCAG 正文要 4.5:1），浅色主题下几乎看不见。深棕在这条渐变的三档
           // 分别是 10.1 / 7.4 / 4.9，最暗的那一档也过线；徽章底色是固定的，所以字色
           // 也固定，不随主题走。
           <span
-            className="inline-flex shrink-0 items-center rounded-[4px] px-1.5 py-[3px] font-mono text-[10px] font-semibold leading-none text-[#3d2900]"
+            className="inline-flex shrink-0 -translate-y-[2px] items-center rounded-[4px] px-1.5 py-[3px] font-mono text-[10px] font-semibold leading-none text-[#3d2900]"
             style={{ background: "linear-gradient(135deg, #ffd86b 0%, #f0b429 55%, #c98f12 100%)", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.55), 0 1px 2px rgba(120,80,0,0.35)" }}
           >
             {goldBadge}
@@ -489,7 +492,7 @@ export function Sidebar() {
             type="button"
             onClick={() => setPanel(panel === "settings" ? (welcomePersistent ? "welcome" : null) : "settings")}
             title={t("settings.goldBadgeHint")}
-            className="shrink-0 rounded-[4px] border border-dashed border-line px-1.5 py-[3px] text-[10px] leading-none text-faint transition-colors hover:border-line-strong hover:text-fg"
+            className="shrink-0 -translate-y-[2px] rounded-[4px] border border-dashed border-line px-1.5 py-[3px] text-[10px] leading-none text-faint transition-colors hover:border-line-strong hover:text-fg"
           >
             {t("sidebar.goldBadgeUnset")}
           </button>
