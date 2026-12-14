@@ -121,7 +121,7 @@ export COPHER_TOKEN="$(openssl rand -hex 24)"
 
 ### 贡献
 
-欢迎提交 Issue 和 Pull Request。
+欢迎提交 Issue 和 Pull Request。发现安全漏洞时请不要开公开 Issue，按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ```bash
 go test ./...          # 单元与集成测试

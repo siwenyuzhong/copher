@@ -1,21 +1,106 @@
-# Security Policy
+# 安全策略
 
-## Supported Versions
+Copher 是一个会在你本机执行命令、读写文件、连接模型服务商的编码智能体。我们认真对待它的安全边界，也感谢每一个负责任的漏洞报告。
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+## 支持的版本
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+Copher 目前按 `main` 分支滚动发布，尚未维护长期支持分支。安全修复只进入最新代码与最新构建。
 
-## Reporting a Vulnerability
+| 版本 | 是否支持安全修复 |
+| --- | --- |
+| 最新 `main` / 最新构建 | ✅ |
+| 更旧的构建或分支 | ❌ |
 
-Use this section to tell people how to report a vulnerability.
+如果你使用的是自己修改过的版本，请先在最新 `main` 上复现。
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+## 报告漏洞
+
+**请不要为安全漏洞开公开 Issue。**
+
+请使用 GitHub 的私密漏洞报告：
+
+1. 打开 <https://github.com/siwenyuzhong/copher/security/advisories/new>
+2. 或者进入仓库的 **Security → Report a vulnerability**
+
+报告中请尽量包含：
+
+- 受影响的提交、版本或构建产物
+- 操作系统与运行方式（TUI / `serve` / 桌面应用 / 容器）
+- 最小复现步骤或 PoC
+- 实际影响，以及攻击者需要具备的前提
+- 相关配置、日志或请求（**先删掉 API Key、token 和其他凭据**）
+- 如果知道，附上建议的修复方向
+
+如果无法使用 GitHub 的私密报告，请开一个不含漏洞细节的 Issue，只说明「需要私密沟通渠道」，我们会再约定联系方式。
+
+## 响应方式
+
+这是一个由维护者利用业余时间推进的项目，没有付费漏洞赏金，也没有合同级别的 SLA。我们会尽力做到：
+
+- **7 天内**确认收到报告
+- **14 天内**完成初步判断，说明是否在范围内、大致严重程度
+- 修复发布后，在报告中或发布说明里致谢（除非你希望匿名）
+
+默认采用协同披露：在修复发布或报告提交 **90 天**后（以较早者为准）再公开细节。如果你有更严格的时限，请在报告中说明。
+
+## 安全模型与信任边界
+
+理解下面这些设计，能帮你判断一个问题是不是漏洞。
+
+### 默认暴露面
+
+- `copher serve` 默认只监听 `127.0.0.1`。
+- token 是可选的，但**强烈建议始终设置**。不设 token 时，任何能访问该端口的本地进程都能创建会话、调用工具。
+- 内置 Web UI 会把 token 存在浏览器 `localStorage`；桌面壳通过 URL fragment 传递 token，并尽量只监听 loopback。
+
+### 命令执行不是默认沙箱
+
+- `shell` 工具默认以**当前用户权限**执行任意命令。审批规则和权限模式是策略护栏，不是针对恶意模型的强隔离。
+- `shell.sandbox = workspace | strict` 约束的是**能写哪里、能否联网、能占多少资源**，不约束能读什么，也不是虚拟机级隔离。
+- `container.enabled` 才把模型写的命令搬进 Docker 容器，使用独立文件系统、进程表、网络命名空间，默认 `--network none`、`--cap-drop ALL`、`no-new-privileges` 和非 root 用户。
+- 如果把整个 Copher 放进容器（阶段一部署），容器里的 `shell` 会继承 Copher 的环境变量，包括 provider API Key。要隐藏密钥，应使用「harness 留在宿主、命令进容器」的阶段二模式。
+- Code Mode（`execute`）在 Node 子进程里运行模型写的 JavaScript。超时、内存、环境白名单都是策略，**不是安全边界**；不想要这个面就设置 `codeMode.enabled: false`。
+
+### 受信扩展
+
+以下内容以你的用户权限运行，等同于你亲自安装并信任的代码：
+
+- `plugins` 中配置的插件子进程（JSON-RPC 没有鉴权）
+- 本地 MCP 服务器（会启动任意子进程）
+- `AGENTS.md`、Skills 与自定义命令（会成为系统提示的一部分）
+- 你配置的模型服务商与远程 MCP 服务器
+
+这些来源本身被攻破导致的影响，通常属于「用户主动信任了恶意扩展」，不在本项目漏洞范围内；但 Copher 在加载、隔离、传递凭据过程中的缺陷仍然在范围内。
+
+### 已经做了的缓解
+
+- 工具结果进入模型上下文前做凭据掩码（`redact`）
+- `webfetch` / `websearch` / MCP / 插件输出包进 `<untrusted>` 框，并转义其中伪造的闭合标签
+- `webfetch` 与 `browser` 对 loopback、私网、link-local 做 SSRF 检查（`browser` 按设计放行 loopback）
+- `/api/fs` 限制在项目根内，并解析符号链接后再校验
+- 配置中的 API Key、MCP header/env、OAuth client secret 以 `secret:v1:` 加密保存
+- 权限规则覆盖文件工具、shell 分段、Git、MCP、插件与 Code Mode；外部目录默认 `ask`
+
+### 明确不属于漏洞的情况
+
+- 需要**同一操作系统用户权限**才能读取 SQLite、`master.key` 或状态目录中的明文记录 —— 这是文档中写明的限制，不是 KMS。
+- 模型按照你批准的权限执行了命令、修改了文件或发起了网络请求。
+- 没有实际影响的加固建议、扫描器告警或依赖版本提示。
+- 第三方模型服务商、模型输出内容或第三方 MCP 服务器自身的行为。
+- 你自己把 `serve` 暴露到公网、没有设置 token、没有 TLS 反代而造成的风险。
+
+## 安全使用建议
+
+- 始终设置 `COPHER_TOKEN`，不要把监听地址改成 `0.0.0.0` 裸露到公网；需要远程访问时放在 TLS 反代之后。
+- 审查项目里的 `.copher/`、`AGENTS.md`、Skills、插件和 MCP 配置，再让 agent 运行。
+- 高风险命令用权限规则强制 `ask` 或 `deny`；不信任的任务使用 `plan` 模式或沙箱/容器。
+- 不要把数据库、状态目录或含 `secret:v1:` 的配置提交进仓库或同步到公共云盘。
+- 定期轮换 provider API Key，并用 `copher secrets status` 检查密钥是否仍能在本机解开。
+
+## 致谢
+
+感谢所有通过私密渠道报告问题、帮助我们收紧边界的人。修复发布后，我们会在征得同意的前提下公开致谢。
+
+---
+
+最后更新：2026-12-14
