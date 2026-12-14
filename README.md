@@ -3,7 +3,7 @@
     <img src="web/public/icon.svg" width="96" alt="Copher">
   </a>
 </p>
-<p align="center">用 Go 写的开源 AI 编码智能体。</p>
+<p align="center">用 Go 开发的开源 AI 编码工作智能体。</p>
 
 <p align="center">
   <a href="https://github.com/siwenyuzhong/copher/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/siwenyuzhong/copher/ci.yml?style=flat-square&branch=main" /></a>
