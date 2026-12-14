@@ -10,6 +10,8 @@ copher.db
 .DS_Store
 dist/
 
+.dockerignore
+
 # 本地调试用的自编译二进制（go build -o copher-dev），不是发行产物。
 /copher-dev
 
@@ -17,8 +19,14 @@ dist/
 .idea/
 .qoder/
 .copher/
+.next
+.workbuddy
 
+dl_代理.sh
 sync_packages.sh
+tiny_command.sh
+
+README_BAKUP.md
 
 # 桌面壳：依赖、Rust 构建产物，以及由 go build 生成的 sidecar 二进制
 # （externalBin 要求文件名带 target triple，属于产物而不是源文件）。
