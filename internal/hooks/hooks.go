@@ -18,16 +18,33 @@ import (
 	"copher/internal/core"
 )
 
-// Event names the config can bind to.
+// Event names the config can bind to. Names follow Claude Code's hook surface
+// so skills and hook scripts can be reused across both runtimes.
 const (
-	PreToolUse       = "PreToolUse"
-	PostToolUse      = "PostToolUse"
-	SessionStart     = "SessionStart"
-	UserPromptSubmit = "UserPromptSubmit"
+	PreToolUse         = "PreToolUse"
+	PostToolUse        = "PostToolUse"
+	PostToolUseFailure = "PostToolUseFailure"
+	PostToolBatch      = "PostToolBatch"
+	PermissionRequest  = "PermissionRequest"
+	SessionStart       = "SessionStart"
+	SessionEnd         = "SessionEnd"
+	UserPromptSubmit   = "UserPromptSubmit"
+	PreCompact         = "PreCompact"
+	PostCompact        = "PostCompact"
+	SubagentStart      = "SubagentStart"
+	SubagentStop       = "SubagentStop"
+	Stop               = "Stop"
+	StopFailure        = "StopFailure"
+	Notification       = "Notification"
 )
 
 // Events lists every lifecycle event a hook can bind to.
-var Events = []string{PreToolUse, PostToolUse, SessionStart, UserPromptSubmit}
+var Events = []string{
+	PreToolUse, PostToolUse, PostToolUseFailure, PostToolBatch,
+	PermissionRequest, SessionStart, SessionEnd, UserPromptSubmit,
+	PreCompact, PostCompact, SubagentStart, SubagentStop, Stop,
+	StopFailure, Notification,
+}
 
 // Payload is what a hook receives on stdin.
 type Payload struct {

@@ -120,6 +120,13 @@ func toolTokens(specs []provider.ToolSpec) int {
 // the same width until its budget dies.
 func (e *Engine) buildRequest(ag config.Agent, system, model string, msgs []*core.Message, specs []provider.ToolSpec, limit, outCap int) provider.Request {
 	maxTok, reasoning, effort := e.requestTuning(model)
+	// A per-agent effort override wins over the model registry. "off" also clears
+	// the reasoning flag so a model the agent silenced is not advertised as a
+	// thinker to the panel; every other tier keeps the model's reasoning flag on.
+	if ag.ReasoningEffort != "" {
+		effort = ag.ReasoningEffort
+		reasoning = effort != "off"
+	}
 	if outCap > maxTok {
 		maxTok = outCap
 	}

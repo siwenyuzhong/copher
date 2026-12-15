@@ -105,8 +105,9 @@ export COPHER_TOKEN="$(openssl rand -hex 24)"
 
 - **三种工作环境**：终端 TUI、内置 Web UI、Tauri 桌面壳，共用同一份会话与事件日志
 - **任意模型**：OpenAI、Anthropic、Gemini 原生、任意 OpenAI 兼容网关，以及离线 `fake`
+<!-- metrics:hook_events=15 --><!-- metrics:hook_config_buckets=15 -->
 - **看得见的执行**：思考过程逐行流式上屏，工具卡片带参数与耗时，子智能体进度实时回传
-- **权限与安全**：规则化审批、计划模式、只读审计、Linux 沙箱、每回合 undo 快照
+- **权限与安全**：规则化审批、计划模式、只读审计、Linux 下 Landlock/rlimit/seccomp 进程沙箱、每回合 undo 快照
 - **可扩展**：MCP（stdio / Streamable HTTP / OAuth）、Skills、自定义命令、事件钩子、插件与 Code Mode
 - **离开键盘也在干活**：子智能体、定时任务、事件触发、持久记忆、工作流与 `copher quest`
 - **长回合可靠**：上下文自动压缩、429 退避重试、截断续写、SSE 断线重放

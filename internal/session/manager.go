@@ -605,6 +605,12 @@ func (m *Manager) List(ctx context.Context, projectID string, limit int, cursor 
 
 // Delete stops a session and removes its persisted data.
 func (m *Manager) Delete(ctx context.Context, sid string) error {
+	// SessionEnd is a notification hook: the session is already being torn down,
+	// so a verdict cannot keep it alive. Best effort — a broken hook never leaves
+	// a session undeleted.
+	if m.hooks != nil && m.hooks.Enabled() {
+		_ = m.hooks.Run(ctx, hooks.SessionEnd, hooks.Payload{SessionID: sid, Workdir: m.cfg.Root})
+	}
 	if a, ok := m.reg.get(sid); ok {
 		a.Stop()
 		select {

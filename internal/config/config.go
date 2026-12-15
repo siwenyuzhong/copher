@@ -224,6 +224,13 @@ type Agent struct {
 	Permissions  []policy.Rule `json:"permissions"`
 	Temperature  *float64      `json:"temperature"`
 	Steps        int           `json:"steps"`
+	// MaxToolCalls overrides the global limits.maxToolCalls for this agent alone.
+	// Zero keeps the global value; a positive number is this agent's own ceiling.
+	MaxToolCalls int `json:"maxToolCalls,omitempty"`
+	// ReasoningEffort overrides the model registry's thinking budget for this
+	// agent alone. Empty uses the model's setting; "off" disables thinking; the
+	// other tiers (minimal|low|medium|high) pin a shorter or longer budget.
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	// SubagentDepth is how many levels of subagents this agent may open: 0 or unset
 	// means one level (a child may not spawn), -1 means unlimited. Set
 	// disableTools:["subagent"] instead to take the tool away entirely.
@@ -429,12 +436,23 @@ type Undo struct {
 type Hooks struct {
 	Enabled bool `json:"enabled"`
 	// Timeout is the default per-hook deadline.
-	Timeout          time.Duration `json:"-"`
-	TimeoutText      string        `json:"timeout"`
-	PreToolUse       []Hook        `json:"PreToolUse"`
-	PostToolUse      []Hook        `json:"PostToolUse"`
-	SessionStart     []Hook        `json:"SessionStart"`
-	UserPromptSubmit []Hook        `json:"UserPromptSubmit"`
+	Timeout            time.Duration `json:"-"`
+	TimeoutText        string        `json:"timeout"`
+	PreToolUse         []Hook        `json:"PreToolUse"`
+	PostToolUse        []Hook        `json:"PostToolUse"`
+	PostToolUseFailure []Hook        `json:"PostToolUseFailure"`
+	PostToolBatch      []Hook        `json:"PostToolBatch"`
+	PermissionRequest  []Hook        `json:"PermissionRequest"`
+	SessionStart       []Hook        `json:"SessionStart"`
+	SessionEnd         []Hook        `json:"SessionEnd"`
+	UserPromptSubmit   []Hook        `json:"UserPromptSubmit"`
+	PreCompact         []Hook        `json:"PreCompact"`
+	PostCompact        []Hook        `json:"PostCompact"`
+	SubagentStart      []Hook        `json:"SubagentStart"`
+	SubagentStop       []Hook        `json:"SubagentStop"`
+	Stop               []Hook        `json:"Stop"`
+	StopFailure        []Hook        `json:"StopFailure"`
+	Notification       []Hook        `json:"Notification"`
 }
 
 // Hook is one command bound to an event. It receives the event payload as JSON
@@ -461,10 +479,32 @@ func (h *Hooks) For(event string) []Hook {
 		list = h.PreToolUse
 	case "PostToolUse":
 		list = h.PostToolUse
+	case "PostToolUseFailure":
+		list = h.PostToolUseFailure
+	case "PostToolBatch":
+		list = h.PostToolBatch
+	case "PermissionRequest":
+		list = h.PermissionRequest
 	case "SessionStart":
 		list = h.SessionStart
+	case "SessionEnd":
+		list = h.SessionEnd
 	case "UserPromptSubmit":
 		list = h.UserPromptSubmit
+	case "PreCompact":
+		list = h.PreCompact
+	case "PostCompact":
+		list = h.PostCompact
+	case "SubagentStart":
+		list = h.SubagentStart
+	case "SubagentStop":
+		list = h.SubagentStop
+	case "Stop":
+		list = h.Stop
+	case "StopFailure":
+		list = h.StopFailure
+	case "Notification":
+		list = h.Notification
 	}
 	out := make([]Hook, 0, len(list))
 	for _, item := range list {
@@ -534,6 +574,10 @@ type Memory struct {
 	// MaxEntries bounds how many notes are read before the budget is applied, so a
 	// project with thousands of notes still answers a turn in one query.
 	MaxEntries int `json:"maxEntries"`
+	// AutoCapture asks the model to distill one durable note at the end of a turn.
+	// Opt-in: it costs one extra small-model call per turn. Injection is always
+	// automatic when notes exist; only the writing side is opt-in.
+	AutoCapture bool `json:"autoCapture"`
 }
 
 // Jobs configures the scheduler that fires stored prompts on a cron pattern.
@@ -1931,18 +1975,20 @@ func loadAgentFile(path string) (namedAgent, bool) {
 	}
 	text := string(raw)
 	var meta struct {
-		Name          string        `yaml:"name"`
-		Description   string        `yaml:"description"`
-		Mode          string        `yaml:"mode"`
-		Model         string        `yaml:"model"`
-		Tools         []string      `yaml:"tools"`
-		DisableTools  []string      `yaml:"disableTools"`
-		Permissions   []policy.Rule `yaml:"permissions"`
-		Temperature   *float64      `yaml:"temperature"`
-		Steps         int           `yaml:"steps"`
-		SubagentDepth int           `yaml:"subagentDepth"`
-		Verification  *bool         `yaml:"verification"`
-		Review        *bool         `yaml:"review"`
+		Name            string        `yaml:"name"`
+		Description     string        `yaml:"description"`
+		Mode            string        `yaml:"mode"`
+		Model           string        `yaml:"model"`
+		Tools           []string      `yaml:"tools"`
+		DisableTools    []string      `yaml:"disableTools"`
+		Permissions     []policy.Rule `yaml:"permissions"`
+		Temperature     *float64      `yaml:"temperature"`
+		Steps           int           `yaml:"steps"`
+		MaxToolCalls    int           `yaml:"maxToolCalls"`
+		ReasoningEffort string        `yaml:"reasoningEffort"`
+		SubagentDepth   int           `yaml:"subagentDepth"`
+		Verification    *bool         `yaml:"verification"`
+		Review          *bool         `yaml:"review"`
 	}
 	body := text
 	if front, b, ok := frontmatter.Parse(text); ok {
@@ -1956,24 +2002,33 @@ func loadAgentFile(path string) (namedAgent, bool) {
 		name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	}
 	ag := Agent{
-		Description:   strings.TrimSpace(meta.Description),
-		Mode:          strings.TrimSpace(meta.Mode),
-		Model:         strings.TrimSpace(meta.Model),
-		Tools:         meta.Tools,
-		DisableTools:  meta.DisableTools,
-		Permissions:   meta.Permissions,
-		Temperature:   meta.Temperature,
-		Steps:         meta.Steps,
-		SubagentDepth: meta.SubagentDepth,
-		Verification:  meta.Verification,
-		Review:        meta.Review,
-		Prompt:        strings.TrimSpace(body),
+		Description:     strings.TrimSpace(meta.Description),
+		Mode:            strings.TrimSpace(meta.Mode),
+		Model:           strings.TrimSpace(meta.Model),
+		Tools:           meta.Tools,
+		DisableTools:    meta.DisableTools,
+		Permissions:     meta.Permissions,
+		Temperature:     meta.Temperature,
+		Steps:           meta.Steps,
+		MaxToolCalls:    meta.MaxToolCalls,
+		ReasoningEffort: meta.ReasoningEffort,
+		SubagentDepth:   meta.SubagentDepth,
+		Verification:    meta.Verification,
+		Review:          meta.Review,
+		Prompt:          strings.TrimSpace(body),
 	}
 	if ag.Description == "" {
 		ag.Description = firstLine(ag.Prompt)
 	}
 	if ag.Mode == "" {
 		ag.Mode = "primary"
+	}
+	if ag.ReasoningEffort != "" {
+		if normalized, ok := NormalizeReasoningEffort(ag.ReasoningEffort); ok {
+			ag.ReasoningEffort = normalized
+		} else {
+			ag.ReasoningEffort = "" // unknown tier: fall back to the model's setting
+		}
 	}
 	return namedAgent{Name: name, Agent: ag}, ag.Prompt != "" || ag.Description != ""
 }
@@ -2310,7 +2365,13 @@ func (c *Config) finalize(workdir string) error {
 	if c.Hooks.Timeout, err = parseDuration(c.Hooks.TimeoutText, 10*time.Second); err != nil {
 		return fmt.Errorf("hooks.timeout: %w", err)
 	}
-	for _, bucket := range []*[]Hook{&c.Hooks.PreToolUse, &c.Hooks.PostToolUse, &c.Hooks.SessionStart, &c.Hooks.UserPromptSubmit} {
+	for _, bucket := range []*[]Hook{
+		&c.Hooks.PreToolUse, &c.Hooks.PostToolUse, &c.Hooks.PostToolUseFailure,
+		&c.Hooks.PostToolBatch, &c.Hooks.PermissionRequest, &c.Hooks.SessionStart,
+		&c.Hooks.SessionEnd, &c.Hooks.UserPromptSubmit, &c.Hooks.PreCompact,
+		&c.Hooks.PostCompact, &c.Hooks.SubagentStart, &c.Hooks.SubagentStop,
+		&c.Hooks.Stop, &c.Hooks.StopFailure, &c.Hooks.Notification,
+	} {
 		for i := range *bucket {
 			h := &(*bucket)[i]
 			h.Timeout, err = parseDuration(h.TimeoutText, 0)

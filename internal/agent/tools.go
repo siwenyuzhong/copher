@@ -321,6 +321,17 @@ func (e *Engine) gate(ctx context.Context, h core.Host, t tool.Tool, raw json.Ra
 	if pre.Block {
 		return gatedCall{}, errors.New("blocked by hook: " + pre.Reason)
 	}
+	// PermissionRequest runs just before the person is asked. A hook may veto with
+	// exit 2 (same floor as PreToolUse) but never approve on the person's behalf;
+	// its stdout is carried into the prompt as context, not into the decision.
+	if e.hooks != nil && e.hooks.Enabled() {
+		if pv := e.hooks.Run(ctx, hooks.PermissionRequest, hooks.Payload{
+			SessionID: h.ID(), Workdir: h.Workdir(), Tool: t.Name(),
+			Resources: askResources, Input: askTitle,
+		}); pv.Block {
+			return gatedCall{}, errors.New("permission blocked by hook: " + pv.Reason)
+		}
+	}
 	decision, err := h.Ask(ctx, core.PermissionCheck{
 		Action:    action,
 		Resources: askResources,
@@ -673,6 +684,9 @@ func (e *Engine) runTools(ctx context.Context, h core.Host, asst *core.Message, 
 		// outcome.
 		recordOutcome(ctx, h, tp.CallID, res)
 		e.postToolHook(ctx, h, j, tp)
+		if err != nil {
+			e.postToolFailureHook(ctx, h, j, tp)
+		}
 		// Diagnostics belong to a write: the model asked what the language server
 		// thinks of the file it just changed. A read reports what it read.
 		if j.t.Mutating() {
@@ -788,6 +802,17 @@ func (e *Engine) runTools(ctx context.Context, h core.Host, asst *core.Message, 
 			}
 			_ = g.Wait() // tool failures become tool results; they never abort here
 		}
+	}
+	if e.hooks != nil && e.hooks.Enabled() {
+		var names []string
+		for _, p := range ran {
+			if p != nil && p.Tool != nil {
+				names = append(names, p.Tool.Name)
+			}
+		}
+		_ = e.hooks.Run(ctx, hooks.PostToolBatch, hooks.Payload{
+			SessionID: h.ID(), Workdir: h.Workdir(), Resources: names,
+		})
 	}
 	return ran, ctx.Err()
 }
@@ -905,6 +930,22 @@ func (e *Engine) postToolHook(ctx context.Context, h core.Host, j toolJob, tp *c
 		return
 	}
 	v := e.hooks.Run(ctx, hooks.PostToolUse, hooks.Payload{
+		SessionID: h.ID(), Workdir: h.Workdir(), Tool: tp.Name, Resources: j.paths,
+		Input: string(j.input), Output: tp.Output, Error: tp.Error,
+	})
+	if len(v.Notes) == 0 {
+		return
+	}
+	tp.Output = e.clampOutput(tp.Output + "\n\n" + strings.Join(v.Notes, "\n"))
+}
+
+// postToolFailureHook reports a call that ended in an error. Like PostToolUse it
+// cannot refuse after the fact; its notes are appended to what the model reads.
+func (e *Engine) postToolFailureHook(ctx context.Context, h core.Host, j toolJob, tp *core.ToolPart) {
+	if e.hooks == nil || !e.hooks.Enabled() {
+		return
+	}
+	v := e.hooks.Run(ctx, hooks.PostToolUseFailure, hooks.Payload{
 		SessionID: h.ID(), Workdir: h.Workdir(), Tool: tp.Name, Resources: j.paths,
 		Input: string(j.input), Output: tp.Output, Error: tp.Error,
 	})

@@ -25,6 +25,53 @@ func shell(script string) config.Hook {
 	return config.Hook{Command: "sh", Args: []string{"-c", script}}
 }
 
+// TestFullLifecycleEventsAreRegistered guards the expanded hook surface: every
+// event a client can bind must be both advertised and dispatchable. A missing
+// entry here silently turns a configured hook into a no-op.
+func TestFullLifecycleEventsAreRegistered(t *testing.T) {
+	want := []string{
+		PreToolUse, PostToolUse, PostToolUseFailure, PostToolBatch,
+		PermissionRequest, SessionStart, SessionEnd, UserPromptSubmit,
+		PreCompact, PostCompact, SubagentStart, SubagentStop, Stop,
+		StopFailure, Notification,
+	}
+	seen := map[string]bool{}
+	for _, e := range Events {
+		seen[e] = true
+	}
+	for _, e := range want {
+		if !seen[e] {
+			t.Errorf("event %q missing from Events", e)
+		}
+	}
+}
+
+func TestConfigResolvesEveryEvent(t *testing.T) {
+	cmd := shell("true")
+	h := config.Hooks{
+		Enabled:            true,
+		PostToolUseFailure: []config.Hook{cmd},
+		PostToolBatch:      []config.Hook{cmd},
+		PermissionRequest:  []config.Hook{cmd},
+		SessionEnd:         []config.Hook{cmd},
+		PreCompact:         []config.Hook{cmd},
+		PostCompact:        []config.Hook{cmd},
+		SubagentStart:      []config.Hook{cmd},
+		SubagentStop:       []config.Hook{cmd},
+		Stop:               []config.Hook{cmd},
+		StopFailure:        []config.Hook{cmd},
+		Notification:       []config.Hook{cmd},
+	}
+	for _, event := range []string{
+		PostToolUseFailure, PostToolBatch, PermissionRequest, SessionEnd,
+		PreCompact, PostCompact, SubagentStart, SubagentStop, Stop, StopFailure, Notification,
+	} {
+		if got := h.For(event); len(got) != 1 || got[0].Event != event {
+			t.Errorf("For(%q) = %+v, want one hook tagged with the event", event, got)
+		}
+	}
+}
+
 func TestExitTwoBlocks(t *testing.T) {
 	r := runner(t, config.Hooks{PreToolUse: []config.Hook{
 		{Command: "sh", Args: []string{"-c", "echo refused >&2; exit 2"}},

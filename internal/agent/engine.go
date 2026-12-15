@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"copher/internal/hooks"
 	"copher/internal/id"
 	"copher/internal/lsp"
+	"copher/internal/memory"
 	"copher/internal/metrics"
 	"copher/internal/provider"
 	"copher/internal/redact"
@@ -118,11 +120,48 @@ func New(cfg *config.Config, reg *provider.Registry, tools *tool.Registry, sk *s
 // may be nil, in which case the corresponding tool reports that subagents are not
 // configured instead of failing inside the child.
 func (e *Engine) SetSpawner(fn func(ctx context.Context, parent core.Session, agent, prompt string, opts core.SpawnOptions) (core.SpawnResult, error)) {
-	e.spawn = fn
+	if fn == nil {
+		e.spawn = nil
+		return
+	}
+	// One seam for SubagentStart/Stop covers every caller (tool, workflow step,
+	// review line, background skill) without touching each site. The hook may see
+	// the child's name and prompt, but cannot refuse a spawn after the fact.
+	e.spawn = func(ctx context.Context, parent core.Session, agent, prompt string, opts core.SpawnOptions) (core.SpawnResult, error) {
+		e.subagentHook(ctx, parent, hooks.SubagentStart, agent, prompt)
+		res, err := fn(ctx, parent, agent, prompt, opts)
+		e.subagentHook(ctx, parent, hooks.SubagentStop, agent, errText(err))
+		return res, err
+	}
 }
 
 func (e *Engine) SetFanOut(fn func(ctx context.Context, parent core.Session, tasks []core.SubagentTask, opts core.SpawnOptions, limit int) ([]core.SpawnOutcome, error)) {
-	e.spawnAll = fn
+	if fn == nil {
+		e.spawnAll = nil
+		return
+	}
+	e.spawnAll = func(ctx context.Context, parent core.Session, tasks []core.SubagentTask, opts core.SpawnOptions, limit int) ([]core.SpawnOutcome, error) {
+		for _, t := range tasks {
+			e.subagentHook(ctx, parent, hooks.SubagentStart, t.Agent, t.Prompt)
+		}
+		out, err := fn(ctx, parent, tasks, opts, limit)
+		for _, t := range tasks {
+			e.subagentHook(ctx, parent, hooks.SubagentStop, t.Agent, errText(err))
+		}
+		return out, err
+	}
+}
+
+// subagentHook fires a subagent lifecycle hook. Hooks here are notifications: a
+// verdict cannot cancel a child that is already running, so only errors are logged.
+func (e *Engine) subagentHook(ctx context.Context, parent core.Session, event, agent, detail string) {
+	if e.hooks == nil || !e.hooks.Enabled() {
+		return
+	}
+	_ = e.hooks.Run(ctx, event, hooks.Payload{
+		SessionID: parent.ID, Workdir: parent.Location, Tool: agent,
+		Input: detail, Output: detail,
+	})
 }
 
 // SetNoticeSink wires where a background skill's finished result is filed for
@@ -225,6 +264,17 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 		// A turn is over (success, error, or cancellation); the browser it opened
 		// must not linger as an invisible Chrome process on the user's machine.
 		tool.StopBrowserForSession(h.ID())
+		// Stop/StopFailure fire on every exit path. Both are notification hooks:
+		// the turn is already finished, so a hook's verdict cannot change it.
+		if e.hooks != nil && e.hooks.Enabled() {
+			ev := hooks.Stop
+			if err != nil {
+				ev = hooks.StopFailure
+			}
+			_ = e.hooks.Run(context.Background(), ev, hooks.Payload{
+				SessionID: h.ID(), Workdir: h.Workdir(), Error: errText(err),
+			})
+		}
 	}()
 	agentCfg, ok := e.cfg.Agent(agentName)
 	if !ok {
@@ -417,6 +467,9 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// tools that produce a deliverable; only the last step of a turn goes
 	// tool-free, where an answer is the sole way out.
 	callLimit := e.cfg.Limits.MaxToolCalls
+	if agentCfg.MaxToolCalls > 0 {
+		callLimit = agentCfg.MaxToolCalls // per-agent limit wins over the global one
+	}
 	callsRun := 0
 	// callsAsked counts from the last "keep going" rather than from the start of the
 	// turn: an answer has to buy something, and a stretch can never outrun an
@@ -1139,6 +1192,12 @@ turn:
 		"reason":     turnReason,
 		"durationMs": time.Since(started).Milliseconds(),
 	})
+	// Auto memory: ask the model to distill one durable note from this turn, then
+	// let the normal prompt builder inject it next session. Best-effort and off
+	// by default — a note that fails to save never fails a finished turn.
+	if e.cfg.Memory.Enabled && e.cfg.Memory.AutoCapture && e.memory != nil && err == nil {
+		e.autoRemember(ctx, h, model, p.Text)
+	}
 	return nil
 }
 
@@ -1355,37 +1414,6 @@ func failureSignature(name, msg string) string {
 	return name + "\x00" + b.String()
 }
 
-// injectSteers turns the prompts the user handed to the running turn into user
-// messages, so the next request reads them. It reports how many were folded in.
-func (e *Engine) injectSteers(ctx context.Context, h core.Host, agentName, model string) int {
-	st := h.TakeSteers()
-	if len(st) == 0 {
-		return 0
-	}
-	for _, p := range st {
-		text, attachments := e.promptAttachments(h, p)
-		msg := &core.Message{
-			ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleUser,
-			Agent: agentName, Model: model,
-			Parts:     append([]*core.Part{{ID: id.New("prt"), Type: core.PartText, Text: text, State: core.StateDone}}, attachments...),
-			CreatedAt: time.Now().UTC(),
-		}
-		h.AppendMessage(msg)
-		e.describeAttachedImages(ctx, h, model, attachments)
-		// A steer is the same kind of decision as a prompt: an @id in it names a
-		// procedure for this turn, and the composer offers the list mid-turn too.
-		e.appendSkillMentions(ctx, h, text)
-	}
-	ids := make([]string, 0, len(st))
-	for _, p := range st {
-		ids = append(ids, p.ID)
-	}
-	h.Save(core.EvInboxInjected, map[string]any{
-		"sessionID": h.ID(), "prompts": len(st), "promptIDs": ids, "inTurn": true,
-	})
-	return len(st)
-}
-
 // approvePlan asks the client to turn a finished plan into work. Outside plan
 // mode it does nothing. Approval retargets the session onto an agent that can
 // write, so the same turn carries on into execution instead of waiting for a
@@ -1482,6 +1510,14 @@ func (e *Engine) compact(ctx context.Context, h core.Host, model string) (bool, 
 		return false, nil
 	}
 
+	if e.hooks != nil && e.hooks.Enabled() {
+		if v := e.hooks.Run(ctx, hooks.PreCompact, hooks.Payload{
+			SessionID: h.ID(), Workdir: h.Workdir(),
+			Input: strconv.Itoa(provider.EstimateTokens(buildTranscript(src, 180000))),
+		}); v.Block {
+			return false, errors.New("compaction blocked by hook: " + v.Reason)
+		}
+	}
 	transcript := buildTranscript(src, 180000)
 	// The transcript size is what the client times the progress bar against.
 	h.Save(core.EvCompactionStarted, map[string]any{
@@ -1634,6 +1670,11 @@ done:
 		"sessionID": h.ID(), "summaryOf": len(src), "tokens": provider.EstimateTokens(summary),
 		"contextTokens": occ, "window": e.modelWindow(sessionModel),
 	})
+	if e.hooks != nil && e.hooks.Enabled() {
+		_ = e.hooks.Run(ctx, hooks.PostCompact, hooks.Payload{
+			SessionID: h.ID(), Workdir: h.Workdir(), Input: summary, Output: summary,
+		})
+	}
 	return true, nil
 }
 
@@ -1693,6 +1734,84 @@ func (e *Engine) Title(ctx context.Context, text, model string) (string, error) 
 	return "", lastErr
 }
 
+// autoRemember distills one durable note from the finished turn. It mirrors Title's
+// one-shot, best-effort pattern: a small model is tried first, a malformed or empty
+// answer is dropped, and nothing here can fail the turn it observes. Notes are saved
+// in the project scope and picked up by the next prompt through memory.Render.
+func (e *Engine) autoRemember(ctx context.Context, h core.Host, model, prompt string) {
+	msgs := h.Messages()
+	if len(msgs) == 0 {
+		return
+	}
+	// Only the tail matters: a note is about what this turn did, not the whole
+	// session history. Cap it so the capture call stays cheap and predictable.
+	tail := buildTranscript(msgs, 6000)
+	if strings.TrimSpace(tail) == "" {
+		return
+	}
+	req := provider.Request{
+		System: "You extract one durable note from a completed work session. " +
+			"Reply with exactly one line in the form KIND|text where KIND is one of " +
+			"fact, decision, preference, gotcha. Write the note for a future session: " +
+			"a non-obvious fact, a decision and why, a stated preference, or a gotcha " +
+			"that cost time. Do not summarize the task itself. If there is nothing " +
+			"worth remembering, reply with the single word NONE.",
+		Messages:  []provider.Message{{Role: "user", Text: "User asked: " + truncateLabel(prompt) + "\n\n<session tail>\n" + tail + "\n</session tail>"}},
+		MaxTokens: 128,
+	}
+	ref := e.cfg.SmallModel
+	if ref == "" {
+		ref = model
+	}
+	out, err := e.sayOnce(ctx, ref, req)
+	if err != nil {
+		if ctx.Err() == nil {
+			e.log.Debug("auto-memory: capture call failed", "err", err)
+		}
+		return
+	}
+	kind, text, ok := parseAutoNote(out)
+	if !ok {
+		return
+	}
+	m := memory.Memory{
+		ID: id.New("mem"), ProjectID: e.cfg.Project, Scope: memory.ScopeProject,
+		Kind: kind, Text: text, Source: h.ID(),
+	}
+	m.Normalize()
+	if err := m.Validate(); err != nil {
+		return
+	}
+	if existing, found, err := e.memory.MemoryByText(ctx, e.cfg.Project, m.Scope, m.Text); err == nil && found {
+		existing.Source = h.ID()
+		_ = e.memory.SaveMemory(ctx, existing)
+		return
+	}
+	_ = e.memory.SaveMemory(ctx, m)
+}
+
+// parseAutoNote reads a KIND|text reply from autoRemember. Junk and NONE are a
+// no-op; an unknown kind falls back to fact so a chatty model cannot derail it.
+func parseAutoNote(out string) (kind, text string, ok bool) {
+	line := strings.TrimSpace(strings.SplitN(strings.TrimSpace(out), "\n", 2)[0])
+	if line == "" || strings.EqualFold(line, "NONE") || strings.EqualFold(line, "none.") {
+		return "", "", false
+	}
+	kind, text, found := strings.Cut(line, "|")
+	if !found {
+		return "", "", false
+	}
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", "", false
+	}
+	if !memory.ValidKind(kind) {
+		kind = memory.KindFact
+	}
+	return kind, text, true
+}
+
 // sayOnce runs a one-shot request and returns its text.
 func (e *Engine) sayOnce(ctx context.Context, model string, req provider.Request) (string, error) {
 	st, err := e.providers.Stream(ctx, model, req)
@@ -1718,43 +1837,6 @@ func (e *Engine) sayOnce(ctx context.Context, model string, req provider.Request
 		}
 	}
 	return strings.TrimSpace(b.String()), nil
-}
-
-// cleanTitle normalizes a model reply into something a session list can show. It
-// returns "" when the reply is too long to be a title.
-// cleanTitle folds the model's answer into something the session list can
-// carry. A chatty model is rescued, not rejected: the first non-empty line
-// wins, lead-ins like "标题：" go, the sentence after the first terminator
-// goes, and a still-too-long head is cut to 40 runes at a word boundary —
-// the same kind of head-clipping the first-prompt placeholder already does,
-// so a shortened title from the model is strictly better than the fallback.
-// Only an answer that survives all of that empty counts as a failure.
-func cleanTitle(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	s = strings.Trim(s, "\"'“”「」`")
-	lower := strings.ToLower(s)
-	for _, lead := range []string{"标题是", "标题为", "标题：", "标题:", "题目：", "题目:", "the title is", "title is", "title:", "name:"} {
-		if strings.HasPrefix(lower, lead) {
-			s = strings.TrimSpace(s[len(lead):])
-			break
-		}
-	}
-	s = strings.TrimSpace(strings.TrimLeft(s, ":："))
-	if i := strings.IndexAny(s, "。！？!?；;"); i > 0 {
-		if head := strings.TrimSpace(s[:i]); head != "" {
-			s = head
-		}
-	}
-	s = strings.Trim(s, "\"'“”「」`")
-	s = strings.TrimRight(s, ".,:;!?。，：；！？ ")
-	if r := []rune(s); len(r) > 40 {
-		cut := string(r[:40])
-		if j := strings.LastIndexByte(cut, ' '); j > 20 {
-			cut = cut[:j]
-		}
-		s = strings.TrimRight(cut, ".,:;!?。，：；！？ ")
-	}
-	return strings.TrimSpace(s)
 }
 
 func (e *Engine) account(h core.Host, model string, u *provider.Usage, occupancy int) core.Usage {
@@ -2044,51 +2126,15 @@ func displayName(a core.Attachment) string {
 	return name
 }
 
-// answered says whether a reply carries something the user can act on. Reasoning
-// is deliberately not part of it: a model that thinks and then stops has produced
-// no answer and no call, and a turn that ends there leaves the person with a
-// thinking block and nothing else. Tool parts count even when no call parsed —
-// the error they carry is something the next step has to read.
-func answered(m *core.Message) bool {
-	for _, p := range m.Parts {
-		if p == nil {
-			continue
-		}
-		switch p.Type {
-		case core.PartText:
-			if strings.TrimSpace(p.Text) != "" {
-				return true
-			}
-		case core.PartTool:
-			return true
-		}
-	}
-	return false
-}
-
-func hasReasoning(m *core.Message) bool {
-	for _, p := range m.Parts {
-		if p != nil && p.Type == core.PartReasoning && strings.TrimSpace(p.Text) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// emptyReplyNudge chooses what to say to a reply that carried no answer and no
-// call. A blank reply is a hiccup and only needs asking again; a reasoning-only
-// reply is a model that never moved from thinking to doing, so it is told in
-// words what thinking alone did not do.
-func emptyReplyNudge(m *core.Message) (nudge, notice string) {
-	if hasReasoning(m) {
-		return "[系统] 上一条回复只有思考，没有给出回答，也没有调用工具。思考不会到达用户，也不会改变任何东西。请加快进度、结束空转的思考并做出动作：先用一两句话说明结论和接下来 2–4 步的计划，然后直接回答，或调用完成第一步所需的工具；不要跳过必要的验证与交付步骤，也不要在未确认的事实上给出结论。",
-			"上一条回复只有思考，自动要求继续"
-	}
-	return "[系统] 上一条回复是空的（没有文字、思考，也没有工具调用）。请就当前情况直接给出回答，或调用工具继续；不要输出空内容。",
-		"上一条回复为空，自动重问"
-}
-
 var _ core.Runner = (*Engine)(nil)
 var _ core.Compactor = (*Engine)(nil)
+
+// errText is the error string a hook payload carries; a nil error is empty.
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
 
 func newPartID() string { return id.New("prt") }

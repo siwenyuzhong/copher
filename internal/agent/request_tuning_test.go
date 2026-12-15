@@ -25,6 +25,25 @@ func tuningEngine(t *testing.T) *Engine {
 	return &Engine{cfg: cfg, providers: reg}
 }
 
+// TestAgentReasoningEffortOverride checks the per-agent override wins over the
+// model registry, including "off" clearing the reasoning flag.
+func TestAgentReasoningEffortOverride(t *testing.T) {
+	e := tuningEngine(t)
+	req := e.buildRequest(config.Agent{ReasoningEffort: "high"}, "", "fake/thinker", nil, nil, 128000, 0)
+	if req.ReasoningEffort != "high" || !req.Reasoning {
+		t.Fatalf("high override: effort=%q reasoning=%v", req.ReasoningEffort, req.Reasoning)
+	}
+	req = e.buildRequest(config.Agent{ReasoningEffort: "off"}, "", "fake/thinker", nil, nil, 128000, 0)
+	if req.ReasoningEffort != "off" || req.Reasoning {
+		t.Fatalf("off override: effort=%q reasoning=%v", req.ReasoningEffort, req.Reasoning)
+	}
+	// No override keeps the model registry's setting.
+	req = e.buildRequest(config.Agent{}, "", "fake/thinker", nil, nil, 128000, 0)
+	if req.ReasoningEffort != "low" || !req.Reasoning {
+		t.Fatalf("no override: effort=%q reasoning=%v", req.ReasoningEffort, req.Reasoning)
+	}
+}
+
 func TestRequestTuningUsesModelCapability(t *testing.T) {
 	e := tuningEngine(t)
 	if maxTok, r, ef := e.requestTuning("fake/echo"); maxTok != 8192 || r || ef != "" {
