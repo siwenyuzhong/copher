@@ -213,11 +213,18 @@ type SpawnOptions struct {
 	// has to be delegated to a model whose catalog entry says it receives them,
 	// whichever model that conversation happens to be using.
 	Model string
-	// FreshLine detaches the child from the caller's subagent chain: it is a new
-	// top-level line (depth 0) rather than one level deeper. Background skills
-	// such as @watch-task use it: they watch work elsewhere on their own line
-	// and must not inherit a depth budget the caller has already spent.
+	// FreshLine detaches the child from the caller's subagent budget: it is a new
+	// top-level line rather than one the caller's spent budget limits. Background
+	// skills such as @watch-task use it: they watch work elsewhere on their own line
+	// and must not inherit a depth budget the caller has already spent. The child is
+	// still stamped one level below its caller, because the hard nesting ceiling
+	// counts the real tree — a skill must not be able to descend forever by
+	// re-spawning itself.
 	FreshLine bool
+	// SkillLine marks the child as the execution line of a background skill. Its
+	// prompt carries the skill body, and any @id quoted there is documentation, not
+	// a request to run that skill again.
+	SkillLine bool
 }
 
 // SpawnResult is what a finished subagent hands back.
@@ -311,11 +318,19 @@ type Session struct {
 	// Depth counts the subagent chain above this session: 0 for a session the user
 	// opened, 1 for a child, and so on. It is stored rather than walked because the
 	// tool list needs it on every request, and walking would mean reading the store.
-	Depth int    `json:"depth,omitempty"`
-	Title string `json:"title"`
-	Agent string `json:"agent"`
-	Model string `json:"model"`
-	Mode  string `json:"mode,omitempty"`
+	Depth int `json:"depth,omitempty"`
+	// SkillLine marks a session spawned to run a background skill's body. Its
+	// prompt is machine text — the skill body often quotes its own @id in prose —
+	// so a mention found there must not be read as a new request. Without this a
+	// body quoting "@watch-task" makes the child spawn another watch line, which
+	// spawns another, until the nesting ceiling refuses the last one: one person's
+	// single command then arrives as a start notice, the depth-limit error and a
+	// stack of notifications from every level in between.
+	SkillLine bool   `json:"skillLine,omitempty"`
+	Title     string `json:"title"`
+	Agent     string `json:"agent"`
+	Model     string `json:"model"`
+	Mode      string `json:"mode,omitempty"`
 	// PlanReturn is the agent an approved plan hands the work back to. Planning
 	// usually swaps the persona, and the session that started on a custom agent
 	// must come back to it rather than to the built-in default.

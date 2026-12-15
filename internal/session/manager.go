@@ -49,6 +49,9 @@ type CreateInput struct {
 	GroupID string `json:"-"`
 	// Depth is the subagent chain length above the new session; 0 for a top-level one.
 	Depth int `json:"depth"`
+	// SkillLine marks the new session as a background skill's execution line; its
+	// prompts are machine text whose @ids are documentation, not new requests.
+	SkillLine bool `json:"skillLine,omitempty"`
 }
 
 // Manager owns session actors and their persistence lifecycle.
@@ -387,6 +390,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (core.Session, err
 		SandboxRoot: in.SandboxRoot,
 		ParentID:    in.ParentID,
 		Depth:       in.Depth,
+		SkillLine:   in.SkillLine,
 		Title:       in.Title,
 		Agent:       agentName,
 		Model:       model,
@@ -815,6 +819,7 @@ func (m *Manager) spawn(ctx context.Context, parent core.Session, agentName, pro
 		SandboxRoot: at.root,
 		ProjectID:   parent.ProjectID,
 		Depth:       childDepth(parent),
+		SkillLine:   opts.SkillLine,
 	})
 	if err != nil {
 		return core.SpawnResult{}, err

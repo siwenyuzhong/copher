@@ -40,6 +40,9 @@ type fakeHost struct {
 	// each publish. Both stay nil unless a test asks for them.
 	deltas []toolDelta
 	snaps  []*core.Message
+	// skillLine marks the session as a background skill's execution line, where the
+	// body's own @ids are documentation rather than new requests.
+	skillLine bool
 }
 
 // toolDelta is one EvToolDelta as the engine emitted it, with the clock reading it
@@ -53,7 +56,7 @@ type toolDelta struct {
 
 func (h *fakeHost) ID() string { return h.id }
 func (h *fakeHost) Meta() core.Session {
-	return core.Session{ID: h.id, Status: core.StatusRunning}
+	return core.Session{ID: h.id, Status: core.StatusRunning, SkillLine: h.skillLine}
 }
 func (h *fakeHost) Messages() []*core.Message   { return h.msgs }
 func (h *fakeHost) Workdir() string             { return h.workdir }

@@ -78,6 +78,13 @@ func (e *Engine) appendSkillMentions(ctx context.Context, h core.Host, text stri
 	if e.skills == nil || !strings.ContainsRune(text, '@') {
 		return
 	}
+	// 后台技能执行线的正文是从用户那条 @ 复制过来的技能正文 + 原始指令，属机器
+	// 文本。正文里引用自己的 @watch-task 是说明书，不是又一次请求；在这里再派生
+	// 一条后台线会让同样的正文层层复制下去，直到 depth 上限拒绝最内层——一条指令
+	// 弹出启动提示、上限报错和沿途每一层的通知。用户手动输入仍走正常路径。
+	if h.Meta().SkillLine {
+		return
+	}
 	// A role that cannot open a skill cannot be given one by an @ either: the
 	// index and the tool travel together, and an internal prompt has neither.
 	if !hasTool(e.toolsFor(e.agentFor(h), h), "skill") {
@@ -146,7 +153,7 @@ func (e *Engine) appendSkillMentions(ctx context.Context, h core.Host, text stri
 // regular appendSkillMentions path still backgrounds the skill while the rest
 // of the text runs as a normal turn.
 func (e *Engine) InstantSkill(ctx context.Context, h core.Host, text string) bool {
-	if e.skills == nil || !strings.ContainsRune(text, '@') {
+	if e.skills == nil || !strings.ContainsRune(text, '@') || h.Meta().SkillLine {
 		return false
 	}
 	mentions := FindSkillMentions(text)
@@ -266,7 +273,11 @@ func (e *Engine) spawnBackgroundSkill(h core.Host, s skills.Skill, body, agent, 
 		// 继承调用方的深度预算。调用方（例如已经派到一层下级的 general）预算已
 		// 用尽时，沿用 parent.Depth 会让这条线在动手前就被 depth limit 拒绝，
 		// 于是通知卡立刻弹「失败」、却没有报告——正是 watch-task 要避免的情形。
-		res, err := e.spawn(bctx, parent, agent, prompt, core.SpawnOptions{FreshLine: true})
+		// SkillLine 则告诉引擎：这条线里的正文是机器指令，正文中出现的 @id
+		// （技能正文常以自己的 @watch-task 举例）不能再被当成一次新的技能调用，
+		// 否则每层子会话都会再派生一条，直到撞上 depth 上限——用户只发了一条
+		// 指令，却收到启动、上限报错和沿途每一层的通知。
+		res, err := e.spawn(bctx, parent, agent, prompt, core.SpawnOptions{FreshLine: true, SkillLine: true})
 		level, title := "info", note+" 已完成"
 		text := strings.TrimSpace(res.Text)
 		// 子会话若把派给它的指令原文当结果吐回来（失败时常见），那不是报告：它

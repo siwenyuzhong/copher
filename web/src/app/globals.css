@@ -2051,6 +2051,10 @@ html[data-ambient='1'] body > div {
   display: flex;
   align-items: stretch;
   padding: 0;
+  /* 与壳侧 clip_window_corners 的 28px、卡片的 28px 三者一致。没有这一行的
+     平台（非 macOS 的 clip_window_corners 是空实现）里，外层的方形渐变底会
+     从圆角卡片四角露出来，看起来就是「方背景上摆了一张圆角卡」。 */
+  border-radius: 28px;
   cursor: grab;
   animation: notch-drop 440ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
 }

@@ -213,10 +213,11 @@ func TestBackgroundSkillRunsOnItsOwnLine(t *testing.T) {
 	type spawnCall struct {
 		agent, prompt string
 		freshLine     bool
+		skillLine     bool
 	}
 	spawned := make(chan spawnCall, 1)
 	e.SetSpawner(func(_ context.Context, _ core.Session, agent, prompt string, opts core.SpawnOptions) (core.SpawnResult, error) {
-		spawned <- spawnCall{agent: agent, prompt: prompt, freshLine: opts.FreshLine}
+		spawned <- spawnCall{agent: agent, prompt: prompt, freshLine: opts.FreshLine, skillLine: opts.SkillLine}
 		return core.SpawnResult{SessionID: "sub_1", Text: "BACKGROUND-REPORT"}, nil
 	})
 	type pushedNotice struct {
@@ -257,6 +258,11 @@ func TestBackgroundSkillRunsOnItsOwnLine(t *testing.T) {
 		if !got.freshLine {
 			t.Fatal("background skill must spawn as a fresh line, not a nested delegation")
 		}
+		// 子会话的正文里带着技能原文，正文用它自己的 @id 举例；必须打上 skillLine，
+		// 否则引擎会把说明书里的 @ 当成新请求，层层派生出新的后台会话。
+		if !got.skillLine {
+			t.Fatal("background skill child must be marked as a skill line")
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the background skill never spawned a child")
 	}
@@ -285,6 +291,39 @@ func TestBackgroundSkillRunsOnItsOwnLine(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the result never reached the desktop notice queue")
+	}
+}
+
+// A background skill's body is pasted into the child prompt, and a skill that
+// describes how it is invoked quotes its own @id. The child's engine must not
+// read that mention as a new request: doing so spawns another background line
+// with the same body, then another, until the nesting ceiling refuses the last
+// one — so one command produces the start notice, a depth-limit error and a
+// notification from every level in between.
+func TestSkillLineDoesNotRespawnItself(t *testing.T) {
+	e, h, _ := mentionEngine(t, "watcher",
+		"description: Use when a background mention runs.\nmetadata:\n  run: \"background\"\n  tools: \"read\"",
+		"# Watcher\n\nUse `@watcher` to start this line.\n")
+	h.skillLine = true
+	spawned := make(chan struct{}, 1)
+	e.SetSpawner(func(_ context.Context, _ core.Session, _, _ string, _ core.SpawnOptions) (core.SpawnResult, error) {
+		spawned <- struct{}{}
+		return core.SpawnResult{SessionID: "sub_2", Text: "unexpected"}, nil
+	})
+	e.SetNoticeSink(func(_, _, _ string, _ bool) {})
+
+	e.appendSkillMentions(context.Background(), h, "本会话是技能 watcher 的后台执行线\n\n# Watcher\n\nUse `@watcher` to start this line.\n")
+
+	h.mu.Lock()
+	appended := len(h.appended)
+	h.mu.Unlock()
+	if appended != 0 {
+		t.Fatalf("a skill line loaded another copy of its own body: %d synthetic messages", appended)
+	}
+	select {
+	case <-spawned:
+		t.Fatal("a skill line spawned another background line from its own body")
+	case <-time.After(150 * time.Millisecond):
 	}
 }
 
