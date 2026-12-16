@@ -1004,7 +1004,8 @@ turn:
 			// acted on. Every guard still leaves the turn one step to answer, so the
 			// force-answer path below keeps the last word.
 			if pg != nil && room(2) && wrap == 0 {
-				if nudge, notice := pg.nudge(asst, h.Meta().Mode == core.ModePlan, toolMap["todo"] != nil, taskListOpen(ctx, e.tasks, h)); nudge != "" {
+				taskListExists, taskListOpen := taskListStatus(ctx, e.tasks, h)
+				if nudge, notice := pg.nudge(asst, h.Meta().Mode == core.ModePlan, toolMap["todo"] != nil, taskListExists, taskListOpen); nudge != "" {
 					h.AppendMessage(&core.Message{
 						ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
 						Agent: agentName, Model: model,

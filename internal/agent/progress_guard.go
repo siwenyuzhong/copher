@@ -17,10 +17,12 @@ import (
 //
 //  1. plan gate    — a substantive prose reply that executed nothing and has no
 //     task list gets a "write a 2–5 step plan and do step one" nudge (prose plan
-//     when the todo tool is unavailable).
-//  2. action gate  — once work (or a plan) exists and the model keeps answering in
-//     prose without calling anything, it is bounced back to action; after the
-//     budget is spent the reply is accepted as the final answer.
+//     when the todo tool is unavailable). A task list whose steps are all done or
+//     skipped is a finished turn, not a missing plan: the reply stands.
+//  2. action gate  — once a plan was demanded and ignored, and the turn still has
+//     no visible progress and unfinished work, the model is bounced back to action;
+//     once it has acted, or its task list is fully closed, the reply is accepted as
+//     the final answer instead of being asked to "act immediately" again.
 //  3. no-progress  — consecutive steps that changed nothing (no write-class call,
 //     no todo state change) earn a nudge; once the streak reaches the longer
 //     threshold the correction turns into a focus nudge that sends the model back
@@ -126,19 +128,21 @@ func openTasks(tasks []core.Task) int {
 	return n
 }
 
-// taskListOpen reports whether the session's task list has pending/in_progress
-// steps. A nil task store means no list to check.
-func taskListOpen(ctx context.Context, tasks tool.TaskStore, h core.Host) bool {
+// taskListStatus reports whether the session has a task list at all and whether
+// any of its steps are still pending/in_progress. A nil task store or a read error
+// means there is no list to reason about. "Fully closed" (exists but not open) is
+// distinct from "no list": the former is finished work, the latter is unplanned.
+func taskListStatus(ctx context.Context, tasks tool.TaskStore, h core.Host) (exists, open bool) {
 	if tasks == nil {
-		return false
+		return false, false
 	}
 	c, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	list, err := tasks.ListTasks(c, h.ID())
 	if err != nil {
-		return false
+		return false, false
 	}
-	return openTasks(list) > 0
+	return len(list) > 0, openTasks(list) > 0
 }
 
 // todoSnapshot renders the task list into something comparable, so a step that
@@ -173,10 +177,21 @@ func todoSnapshot(ctx context.Context, tasks tool.TaskStore, h core.Host) string
 // needs a plan — it is a turn that is done, and the reply stands. The plan-gate
 // bounce fires once when the model ignored that nudge and talked again, and the
 // todo close-out fires once when a task list is left open.
-func (pg *progressGuard) nudge(asst *core.Message, inPlan, hasTodo, todoOpen bool) (nudge, notice string) {
+//
+// Both action gates depend on the state of the work, not just on the shape of the
+// reply: a task list whose steps are all done/skipped means the work is finished,
+// so a prose reply is its conclusion and no plan or immediate-action demand is
+// injected. The bounce also stands down once the turn has shown real progress —
+// an answer after acting is a conclusion, not a model dodging its task.
+func (pg *progressGuard) nudge(asst *core.Message, inPlan, hasTodo, hasTaskList, todoOpen bool) (nudge, notice string) {
 	if inPlan || !textOnly(asst) {
 		// Plan mode's prose is a proposal the person is being asked to approve;
 		// pushing the model back to work there would pre-empt that decision.
+		return "", ""
+	}
+	if hasTaskList && !todoOpen {
+		// A finished task list is a finished turn; the prose is its conclusion.
+		// Do not ask for a plan or for immediate action that is no longer due.
 		return "", ""
 	}
 	if !pg.planNudged && !pg.sawProgress && !pg.todoSeen && pg.noProgress >= planGateAt {
@@ -192,6 +207,10 @@ func (pg *progressGuard) nudge(asst *core.Message, inPlan, hasTodo, todoOpen boo
 	}
 	if pg.planNudged && !pg.planBounced {
 		pg.planBounced = true
+		if pg.sawProgress {
+			// It acted after the plan nudge; this reply is the conclusion.
+			return "", ""
+		}
 		if hasTodo {
 			return actionNudgeTodo, "只说了没做，要求立即行动"
 		}

@@ -111,7 +111,9 @@ export default function Login() {
               ? " 在「设置」里维护 PAT（Qoder 网页创建），网关自动换票。"
               : cur.kind === "anthropic" || cur.kind === "openaiapp"
                 ? " 在「设置」的 config.json 里填 api_key 即可，长期有效。"
-                : " 无需登录操作。"}
+                : cur.kind === "deveco"
+                  ? " 用华为账号登录 DevEco Code，启动 deveco serve 后，在 config.json 填 endpoint 和 password。"
+                  : " 无需登录操作。"}
           </div>
         )}
 
@@ -152,6 +154,11 @@ export default function Login() {
               <td><span className="ft-tag" style={{ color: "light-dark(#b45309, #fcd34d)" }}>openaiapp / anthropic</span></td>
               <td>API key</td>
               <td>厂商控制台创建，填到「设置」页 config.json 的 api_key 字段，长期有效</td>
+            </tr>
+            <tr>
+              <td><span className="ft-tag" style={{ color: "light-dark(#7c3aed, #c4b5fd)" }}>deveco</span></td>
+              <td>本地 DevEco Code 登录态 + deveco serve</td>
+              <td>先 `npm i -g @deveco/deveco-code` 并用华为账号登录，再带 `DEVECO_SERVER_PASSWORD` 启动 `deveco serve`，在 config.json 填 endpoint（如 http://127.0.0.1:4096）和 password</td>
             </tr>
           </tbody>
         </table>
