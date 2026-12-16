@@ -740,19 +740,26 @@ async fn pick_folder(app: AppHandle, title: Option<String>) -> Result<String, St
 /// allow-* 权限名，一个「没见过」的 allow-pick-folder 会让整个构建在 build.rs 里 panic。
 /// 与其给远端页面开一条读本机路径的通道，不如让 Rust 自己弹框：
 /// 侧栏那颗加号改调 `show_workspace_picker`，选完用 `workspace_picker_event` 发回来。
-/// 和命令一样，取消（`Err("cancelled")`）不算错，前端安静收场。
-/// 旧版 Tauri 在 WebView 里 `emit` 不到远端 origin（页面停在 127.0.0.1:<port>），
-/// 所以这里同时把路径写进临时文件，让前端在事件没到时也能读到选中的目录。
+/// 和命令一样，取消（`error: "cancelled"`）不算错，前端安静收场。
+///
+/// 载荷必须是页面看得懂的 JSON（`{request, dir, error}`），不能直接发 `Result`：
+/// serde 把 `Result<String, String>` 序列化成 `{"Ok": "<路径>"}`，页面按目录收的时候
+/// 认不出这个形状，于是每次成功都被当成取消——选了目录回来什么都没发生，用户只能
+/// 反复重点。`request` 是页面这次点击生成的标记，事件和兜底文件两路都带着它回去，
+/// 页面只认领自己的那一条，上一次选择残留在文件里也冒充不了这次的结果。
 #[cfg(not(target_os = "android"))]
 #[tauri::command]
-fn show_workspace_picker(app: AppHandle) -> Result<(), String> {
+fn show_workspace_picker(app: AppHandle, request: Option<String>) -> Result<(), String> {
     let start_dir = {
         let current = settings::load(&app);
         saved_workspace(&app, &current)
     };
+    let request = request.unwrap_or_default();
+    let result_file = std::env::temp_dir().join("copher-workspace-picker.txt");
     // 清掉上一次的选择：事件偶发到不了时前端会轮询兜底文件，旧文件会让这次对话框
     // 还没选完就先把上次的目录当成结果，用户看到「加了个我没选的工作区」。
-    let _ = std::fs::remove_file(std::env::temp_dir().join("copher-workspace-picker.txt"));
+    // 有 request 在，就算清空慢了一步，页面也不会把旧内容当成这次的结果。
+    let _ = std::fs::remove_file(&result_file);
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let picked = {
@@ -766,20 +773,24 @@ fn show_workspace_picker(app: AppHandle) -> Result<(), String> {
             })
             .await
         };
-        let result = match picked {
+        let (dir, error) = match picked {
             Ok(Some(tauri_plugin_dialog::FilePath::Path(dir))) => {
-                Ok(dir.to_string_lossy().into_owned())
+                (Some(dir.to_string_lossy().into_owned()), None)
             }
-            Ok(Some(_)) => Err("cancelled".to_string()),
-            Ok(None) => Err("cancelled".to_string()),
-            Err(e) => Err(e.to_string()),
+            Ok(Some(_)) | Ok(None) => (None, Some("cancelled".to_string())),
+            Err(e) => (None, Some(e.to_string())),
         };
+        let payload = serde_json::json!({
+            "request": request,
+            "dir": dir,
+            "error": error,
+        });
         // 事件先发，文件兜底：只要有一个通道到得了前端，添加工作区就不会再「点了没反应」。
-        if let Ok(dir) = &result {
-            let path = std::env::temp_dir().join("copher-workspace-picker.txt");
-            let _ = std::fs::write(path, dir.as_bytes());
+        // 取消/出错也写进去——只守着事件的话，事件一旦丢了这次 promise 永远落地不了。
+        if let Ok(text) = serde_json::to_string(&payload) {
+            let _ = std::fs::write(&result_file, text.as_bytes());
         }
-        let _ = tauri::Emitter::emit(&handle, "workspace_picker_event", result);
+        let _ = tauri::Emitter::emit(&handle, "workspace_picker_event", payload);
     });
     Ok(())
 }

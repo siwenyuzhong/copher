@@ -87,74 +87,152 @@ export function chooseWorkspace(): Promise<void> {
 // http://127.0.0.1:<port> 这个远端 origin 上，壳只放行 capabilities 里点名的命令，
 // 而给远端页面开一条读本机路径的通道不划算。Rust 那边自己弹框，结果从
 // workspace_picker_event 发回来；取消视为 null，调用方安静收场。
-// 壳侧 workspace_picker_event 的载荷：成功是目录字符串，取消/出错是 Err。
-// 用 unknown 收：这个值来自壳的 IPC，编译期看不见，运行时要接受任何形状。
-type PickerPayload = unknown;
+// 壳侧结果的一条：`dir` 是选中的目录，取消时两者都空。
+type PickResult = { dir: string | null; error?: string };
 
-// 把事件载荷收成一个真目录：取消（"cancelled" / {kind:"Err"}）、读不到、空串都回
-// null，绝不让非字符串往下传 —— 调用方会对它 trim()。
-export function pickedDir(payload: PickerPayload): string | null {
-  if (typeof payload === "string") {
-    const dir = payload.trim();
-    return dir === "" || dir === "cancelled" ? null : dir;
+// 一次点击的结果标记。事件和轮询兜底文件都带着它回来，页面只认领自己的那一条：
+// 临时文件里的上一次选择，哪怕清空慢了一步，也冒充不了这次的结果。
+function newPickRequest(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch {
+    // 非安全上下文里 randomUUID 不存在，走下面的兜底即可。
   }
-  if (payload && typeof payload === "object" && (payload as { kind?: string }).kind === "Ok") {
-    const message = (payload as { message?: unknown }).message;
-    return typeof message === "string" && message.trim() !== "" ? message.trim() : null;
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// 把任何形状的目录值收成一个真目录：空串、非字符串、以及历史的 "cancelled" 都回 null，
+// 绝不让非字符串往下传 —— 调用方会对它 trim()。
+function dirOf(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const dir = value.trim();
+  return dir === "" || dir === "cancelled" ? null : dir;
+}
+
+function errorOf(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const msg = value.trim();
+  return msg === "" ? undefined : msg;
+}
+
+// 壳侧的载荷（当前版本）：{request, dir, error}。request 不匹配就是别人的结果，
+// 一律不认领 —— 否则上一次选择残留在文件里会让这次点开一条别的目录。
+function fromEnvelope(payload: unknown, request: string): PickResult | null {
+  if (!payload || typeof payload !== "object") return null;
+  const map = payload as Record<string, unknown>;
+  if (typeof map.request !== "string" || map.request !== request) return null;
+  const dir = dirOf(map.dir);
+  if (dir) return { dir };
+  return { dir: null, error: errorOf(map.error) ?? "cancelled" };
+}
+
+// 把事件/文件名下的各种历史形状收成一条结果。旧壳没有 request，形状是 serde 的
+// `{"Ok": "<路径>"}` / `{"Err": "cancelled"}`；更早的还发过 `{kind, message}`。
+function parsePickPayload(payload: unknown, request: string): PickResult | null {
+  const own = fromEnvelope(payload, request);
+  if (own) return own;
+  if (typeof payload === "string") {
+    const dir = dirOf(payload);
+    return dir ? { dir } : payload.trim().toLowerCase() === "cancelled" ? { dir: null } : null;
+  }
+  if (payload && typeof payload === "object") {
+    const map = payload as Record<string, unknown>;
+    const dir = dirOf(map.Ok) ?? (map.kind === "Ok" ? dirOf(map.message) : null);
+    if (dir) return { dir };
+    if ("Err" in map || map.kind === "Err") return { dir: null };
   }
   return null;
 }
+
+// 轮询兜底的响应：content 是壳写进临时文件的那一条（现在的版本是上面的 JSON，
+// 旧壳直接写路径），mtime 让没有 request 的旧格式也能按"这是不是这次写的"认领。
+function parsePickFile(body: unknown, request: string, started: number): PickResult | null {
+  const map = (body && typeof body === "object" ? body : {}) as { content?: unknown; mtime?: unknown };
+  const content = typeof map.content === "string" ? map.content.trim() : "";
+  if (!content) return null;
+  if (content.startsWith("{")) {
+    try {
+      return fromEnvelope(JSON.parse(content), request);
+    } catch {
+      return null;
+    }
+  }
+  // 旧壳只在选中时写文件（取消不写），所以路径本身就是"选了"的意思；时间兜住
+  // 上一次选择残留在文件里的那一份。
+  const mtime = Number(map.mtime);
+  if (!Number.isFinite(mtime) || mtime < started - 1500) return null;
+  const dir = dirOf(content);
+  return dir ? { dir } : null;
+}
+
+// 原生目录框是阻塞的，连点两下会弹两个框，第二个的取消又会把第一个的真实结果盖掉。
+// 同一时刻只允许一个。
+let picking = false;
 
 export function pickFolder(): Promise<string | null> {
   const tauri = (window as any).__TAURI__;
   const call = invoke();
   const listen = tauri?.event?.listen;
   if (!call || typeof listen !== "function") return Promise.resolve(null);
+  if (picking) return Promise.resolve(null);
+  picking = true;
+  const request = newPickRequest();
+  const started = Date.now();
   return new Promise<string | null>((resolve, reject) => {
     let unlisten: (() => void) | null = null;
-    let done = false;
-    const finish = (value: string | null, err?: unknown) => {
-      if (done) return;
-      done = true;
-      unlisten?.();
-      if (err !== undefined) reject(err);
-      else resolve(value);
-    };
-    // 有些桌面壳版本 emit 到不了远端 origin（页面停在 127.0.0.1:<port>），事件 listener
-    // 会一直沉默。Rust 侧同时把选中目录写到临时文件，后端只暴露那个固定文件给这个页面
-    // 轮询；两边只要有一个通道到得了，添加工作区就不会「点了没反应」。
     let poll: ReturnType<typeof setInterval> | null = null;
+    let done = false;
     const stopPoll = () => {
       if (poll) clearInterval(poll);
       poll = null;
     };
-    // 壳侧发的是 Result<String, String>，取消与出错都走 Err。Tauri 把 Err 变成
-    // `{ kind: "Err", message }` 这个对象交到 listener 手里 —— 旧代码只认字符串
-    // "cancelled"，于是取消时把一个对象当目录往下传，addWorkspace 里 dir.trim()
-    // 直接抛 TypeError。两种形状都在这里收成「路径字符串或 null」。
-    void listen("workspace_picker_event", (e: { payload: unknown }) => {
+    const finish = (value: string | null, err?: unknown) => {
+      if (done) return;
+      done = true;
+      picking = false;
       stopPoll();
-      finish(pickedDir(e?.payload));
+      unlisten?.();
+      if (err !== undefined) reject(err);
+      else resolve(value);
+    };
+    // 一条结果到手：取消安静收场，真错误交给调用方 toast —— 不能像以前那样把
+    // 认不出来的载荷当成取消吞掉，那正是"选了目录没反应"的来源。
+    const settle = (r: PickResult) => {
+      if (r.dir) finish(r.dir);
+      else if (r.error && r.error !== "cancelled") finish(null, new Error(r.error));
+      else finish(null);
+    };
+    // 有些桌面壳版本 emit 到不了远端 origin（页面停在 127.0.0.1:<port>），事件 listener
+    // 会一直沉默。Rust 侧同时把结果写到临时文件，后端只暴露那个固定文件给这个页面
+    // 轮询；两边只要有一个通道到得了，添加工作区就不会「点了没反应」。
+    void listen("workspace_picker_event", (e: { payload: unknown }) => {
+      const r = parsePickPayload(e?.payload, request);
+      // 认不出来 / 不是这次点击的结果：继续等事件或轮询，别停下。
+      if (r) settle(r);
     }).then((off: () => void) => {
       unlisten = off;
-      // 监听器就绪之前的取消事件会丢，所以先等 listen 返回再发命令。
-      const started = Date.now();
-      void call("show_workspace_picker");
+      if (done) {
+        off();
+        return;
+      }
+      // 监听器就绪之前的取消事件会丢，所以先等 listen 返回再发命令。命令本身被拒
+      // （壳不认识这条、权限没给）也要让 promise 落地，否则调用方永远等下去。
+      void call("show_workspace_picker", { request }).catch((e: unknown) => {
+        const msg = typeof e === "string" ? e : ((e as Error)?.message ?? "");
+        if (msg === "cancelled") finish(null);
+        else finish(null, e);
+      });
       poll = setInterval(async () => {
         try {
           const { api } = await import("@/lib/api");
-          const body = await api<{ content?: unknown }>("/api/fs/pick-result");
-          const dir = pickedDir(typeof body.content === "string" ? body.content : null);
-          if (dir && Date.now() - started < 60000) {
-            stopPoll();
-            finish(dir);
-          }
+          const body = await api<{ content?: unknown; mtime?: unknown }>("/api/fs/pick-result");
+          const r = parsePickFile(body, request, started);
+          if (r) settle(r);
         } catch {
           // 读不到就继续等事件或下一轮；原生对话框本身是阻塞的，多等一两秒不影响体验。
         }
-      }, 500);
+      }, 400);
     }).catch((e: unknown) => {
-      stopPoll();
       const msg = typeof e === "string" ? e : ((e as Error)?.message ?? "");
       if (msg === "cancelled") finish(null);
       else finish(null, e);
