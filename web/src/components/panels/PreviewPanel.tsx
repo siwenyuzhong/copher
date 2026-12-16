@@ -69,10 +69,12 @@ export function PreviewPanel() {
   // 只有取得到正文的格式才谈得上复制：图片/pdf/office 的"正文"根本不存在
   const canCopy = needsText && !!file.data && !file.data.binary;
 
+  // C 列可拖拽变窄：这一条默认单行，7 颗 shrink-0 按钮在窄列里会把路径压到 0 后
+  // 继续往外挤。改成可换行，路径窄到一定程度就独占一行，按钮整体落到下一行。
   const bar = (
-    <div className="flex items-center gap-1.5 rounded-[10px] border border-line bg-sunken px-2 py-1.5">
+    <div className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-line bg-sunken px-2 py-1.5">
       <ShieldCheck size={12} className="shrink-0 text-ok" />
-      <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted" title={path}>
+      <span className="min-w-[5rem] flex-1 truncate font-mono text-[11.5px] text-muted" title={path}>
         {path}
       </span>
       {canCopy ? (

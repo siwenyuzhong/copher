@@ -212,11 +212,11 @@ export function TreePanel() {
 
   return (
     <div className="anim-fade space-y-2">
-      <div className={cn("flex items-center gap-1.5 rounded-[10px] border border-line bg-sunken px-1.5 py-1")}>
+      <div className={cn("flex flex-wrap items-center gap-1.5 rounded-[10px] border border-line bg-sunken px-1.5 py-1")}>
         <button onClick={goUp} disabled={!dir} className={cn(btnGhost, "px-1.5 disabled:opacity-30")} title={t("files.up")}>
           <ArrowUp size={12} />
         </button>
-        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted" title={dir || "."}>{dir || "/"}</span>
+        <span className="min-w-[5rem] flex-1 truncate font-mono text-[11.5px] text-muted" title={dir || "."}>{dir || "/"}</span>
         <button onClick={list.reload} className={cn(btnGhost, "px-1.5")} title={t("files.refresh")}>
           <RefreshCw size={12} className={list.loading ? "anim-spin" : undefined} />
         </button>

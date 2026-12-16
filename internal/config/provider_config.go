@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"copher/internal/core"
 	"copher/internal/secret"
@@ -88,6 +89,26 @@ func applyVision(mm map[string]any, vision *bool) {
 	mm["vision"] = *vision
 }
 
+// applyProxy writes a provider's proxy. nil leaves the file alone — a client that
+// never learned the field must not silently send a provider back through whatever
+// HTTPS_PROXY the launch environment happens to carry — while an explicit empty
+// string removes the key, which is how the panel says "back to the environment".
+func applyProxy(entry map[string]any, proxy *string) {
+	if proxy == nil {
+		return
+	}
+	if v := strings.TrimSpace(*proxy); v != "" {
+		entry["proxy"] = v
+		return
+	}
+	delete(entry, "proxy")
+}
+
+func proxyOf(entry map[string]any) *string {
+	v, _ := entry["proxy"].(string)
+	return &v
+}
+
 // StoredModel is what the edit form prefills from the global JSON config: the
 // provider-level connection settings plus the per-model thinking choice and vision
 // flag. APIKey comes back exactly as the file holds it — still sealed when it was
@@ -95,6 +116,7 @@ func applyVision(mm map[string]any, vision *bool) {
 type StoredModel struct {
 	BaseURL         string
 	APIKey          string
+	Proxy           string
 	Reasoning       bool
 	ReasoningEffort string
 	Vision          bool
@@ -137,6 +159,7 @@ func GlobalModelEntry(pid, modelID string) (m StoredModel, found bool, path stri
 	}
 	m.BaseURL, _ = entry["baseURL"].(string)
 	m.APIKey, _ = entry["apiKey"].(string)
+	m.Proxy, _ = entry["proxy"].(string)
 	m.Reasoning, _ = mm["reasoning"].(bool)
 	m.ReasoningEffort, _ = mm["reasoningEffort"].(string)
 	// What the effective answer would be, not just what the file wrote: a form that
@@ -153,11 +176,13 @@ func GlobalModelEntry(pid, modelID string) (m StoredModel, found bool, path stri
 // moves the model to that provider, carrying the connection settings over when the
 // caller did not supply new ones. effort nil leaves the thinking settings untouched;
 // *effort == "" clears the pinned level while keeping the reasoning flag. vision nil
-// leaves the flag alone and a non-nil one is written as given.
+// leaves the flag alone and a non-nil one is written as given. proxy nil leaves the
+// provider's proxy alone, an empty *proxy removes it (back to the environment), and a
+// non-empty one is written as given.
 // The model must already exist in the file this writer owns — a model from a .jsonc
 // or a project config cannot be edited here because rewriting those would destroy
 // comments the user wrote on purpose.
-func UpdateModel(stateDir, pid, oldModelID, newPid, baseURL, apiKey, newModelID string, effort *string, vision *bool) (path string, updated bool, err error) {
+func UpdateModel(stateDir, pid, oldModelID, newPid, baseURL, apiKey, newModelID string, effort *string, vision *bool, proxy *string) (path string, updated bool, err error) {
 	path, err = GlobalProviderConfigPath()
 	if err != nil {
 		return path, false, err
@@ -247,6 +272,12 @@ func UpdateModel(stateDir, pid, oldModelID, newPid, baseURL, apiKey, newModelID 
 			if sealed != "" {
 				target["apiKey"] = sealed
 			}
+			if proxy == nil {
+				// Same carry-over as the key and the URL: a move should not quietly
+				// undo a proxy the model needed to reach its vendor.
+				proxy = proxyOf(entry)
+			}
+			applyProxy(target, proxy)
 			tmodels, _ := target["models"].([]any)
 			replaced := false
 			for i, mv := range tmodels {
@@ -272,6 +303,7 @@ func UpdateModel(stateDir, pid, oldModelID, newPid, baseURL, apiKey, newModelID 
 		if sealed != "" {
 			entry["apiKey"] = sealed
 		}
+		applyProxy(entry, proxy)
 		entry["models"] = keep
 		data["providers"] = providers
 		return true, nil
@@ -357,9 +389,10 @@ func GlobalProviderKind(pid string) (kind string, configured bool, err error) {
 // preserving everything already present. effort pins the model's thinking level
 // ("" leaves it at the provider default); re-adding an existing model applies the
 // new level to it. vision nil leaves the visual flag alone; a non-nil one is written
-// as given. stateDir is passed in rather than resolved here because the secret store
+// as given. proxy nil leaves the provider's proxy alone and an empty one removes it.
+// stateDir is passed in rather than resolved here because the secret store
 // lives beside the database, and this package must not import the one that owns it.
-func SaveProvider(stateDir, pid, baseURL, apiKey, modelID, effort string, vision *bool) (string, error) {
+func SaveProvider(stateDir, pid, baseURL, apiKey, modelID, effort string, vision *bool, proxy *string) (string, error) {
 	path, err := GlobalProviderConfigPath()
 	if err != nil {
 		return "", err
@@ -392,6 +425,7 @@ func SaveProvider(stateDir, pid, baseURL, apiKey, modelID, effort string, vision
 		if sealed != "" {
 			entry["apiKey"] = sealed
 		}
+		applyProxy(entry, proxy)
 		models, _ := entry["models"].([]any)
 		hasModel := false
 		for _, mv := range models {

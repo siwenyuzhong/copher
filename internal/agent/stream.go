@@ -26,6 +26,7 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 	tools := map[int]*core.Part{}
 	var order []int
 	lastSave := time.Now()
+	started := time.Now()
 	var textWatch, reasonWatch loopWatch
 	looping := false
 
@@ -99,12 +100,67 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 		}
 	}
 
+	// The provider stream is read on its own goroutine so a stalled Recv can be
+	// bounded by the idle timer and by the turn context without leaking a reader
+	// per delta: one loop owns the channel for the whole stream and exits when the
+	// consumer's done channel closes.
+	type recv struct {
+		d   provider.Delta
+		err error
+	}
+	ch := make(chan recv)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			d, err := st.Recv()
+			select {
+			case ch <- recv{d: d, err: err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	idle := e.streamIdleTimeout()
+	recvTimer := time.NewTimer(idle)
+	defer recvTimer.Stop()
 	for {
 		if err := ctx.Err(); err != nil {
 			settle(false)
 			return collectTools(tools, order), usage, outLen, false, err
 		}
-		d, err := st.Recv()
+		var (
+			d   provider.Delta
+			err error
+		)
+		if idle > 0 {
+			recvTimer.Reset(idle)
+			select {
+			case r := <-ch:
+				d, err = r.d, r.err
+			case <-ctx.Done():
+				settle(false)
+				return collectTools(tools, order), usage, outLen, false, ctx.Err()
+			case <-recvTimer.C:
+				// No bytes from the provider for too long. Close the stream so the
+				// blocked Recv goroutine drains, then report a real error the turn
+				// loop can name instead of silently waiting until the turn times out.
+				_ = st.Close()
+				settle(false)
+				waited := time.Since(started).Round(time.Second)
+				if outLen == 0 && len(tools) == 0 && reasonPart == nil {
+					return collectTools(tools, order), usage, outLen, false, fmt.Errorf("model stream produced no output for %s (waited %s); the provider may be stalled or the model is taking too long to start — try a faster model, lower reasoning effort, or narrow the prompt", idle, waited)
+				}
+				return collectTools(tools, order), usage, outLen, false, fmt.Errorf("model stream went idle for %s after producing output (waited %s total); the provider may have stalled mid-reply", idle, waited)
+			}
+		} else {
+			r := <-ch
+			d, err = r.d, r.err
+		}
+		recvTimer.Stop()
 		if err == io.EOF {
 			break
 		}

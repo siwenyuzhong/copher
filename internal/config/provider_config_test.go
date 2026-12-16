@@ -176,7 +176,7 @@ func TestSaveProviderSealsTheKeyAndKeepsSiblings(t *testing.T) {
 	t.Setenv("COPHER_KEYCHAIN", "off")
 
 	plantGlobalConfig(t, twoModelConfig())
-	if _, err := SaveProvider(state, "demo", "https://demo.test/v1", "sk-secret", "gamma", "", nil); err != nil {
+	if _, err := SaveProvider(state, "demo", "https://demo.test/v1", "sk-secret", "gamma", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(mustGlobalConfigPath(t))
@@ -207,7 +207,7 @@ func TestSaveAndUpdateModelKeepTheVisionFlag(t *testing.T) {
 	t.Setenv("COPHER_KEYCHAIN", "off")
 
 	yes := true
-	if _, err := SaveProvider(state, "xiaomi", "https://mimo.test/v1", "", "xiaomi/mimo-v2.6-pro", "", &yes); err != nil {
+	if _, err := SaveProvider(state, "xiaomi", "https://mimo.test/v1", "", "xiaomi/mimo-v2.6-pro", "", &yes, nil); err != nil {
 		t.Fatal(err)
 	}
 	if m, found, _, _ := GlobalModelEntry("xiaomi", "xiaomi/mimo-v2.6-pro"); !found || !m.Vision {
@@ -216,7 +216,7 @@ func TestSaveAndUpdateModelKeepTheVisionFlag(t *testing.T) {
 
 	// An id-only entry is answered from the published table rather than from the
 	// file's silence, so the form prefills what the model actually is.
-	if _, err := SaveProvider(state, "xiaomi", "", "", "mimo-v2.6-flash", "", nil); err != nil {
+	if _, err := SaveProvider(state, "xiaomi", "", "", "mimo-v2.6-flash", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if m, _, _, _ := GlobalModelEntry("xiaomi", "mimo-v2.6-flash"); !m.Vision {
@@ -227,7 +227,7 @@ func TestSaveAndUpdateModelKeepTheVisionFlag(t *testing.T) {
 	}
 
 	// An edit with no vision in the body keeps the flag...
-	if _, updated, err := UpdateModel("", "xiaomi", "xiaomi/mimo-v2.6-pro", "", "", "", "xiaomi/mimo-v2.6-pro", nil, nil); err != nil || !updated {
+	if _, updated, err := UpdateModel("", "xiaomi", "xiaomi/mimo-v2.6-pro", "", "", "", "xiaomi/mimo-v2.6-pro", nil, nil, nil); err != nil || !updated {
 		t.Fatalf("edit: updated=%v err=%v", updated, err)
 	}
 	if m, _, _, _ := GlobalModelEntry("xiaomi", "xiaomi/mimo-v2.6-pro"); !m.Vision {
@@ -236,7 +236,7 @@ func TestSaveAndUpdateModelKeepTheVisionFlag(t *testing.T) {
 	// ...and one that says false writes the operator's answer, read back from the
 	// file rather than through the published table that would keep saying yes.
 	no := false
-	if _, updated, err := UpdateModel("", "xiaomi", "xiaomi/mimo-v2.6-pro", "", "", "", "xiaomi/mimo-v2.6-pro", nil, &no); err != nil || !updated {
+	if _, updated, err := UpdateModel("", "xiaomi", "xiaomi/mimo-v2.6-pro", "", "", "", "xiaomi/mimo-v2.6-pro", nil, &no, nil); err != nil || !updated {
 		t.Fatalf("edit: updated=%v err=%v", updated, err)
 	}
 	entry, err := nested(readConfigFile(t, mustGlobalConfigPath(t)), "providers", "xiaomi")
@@ -265,7 +265,7 @@ func TestSaveProviderKeepsExistingConnectionAndFields(t *testing.T) {
 		},
 	})
 
-	if _, err := SaveProvider(state, "demo", "", "", "beta", "", nil); err != nil {
+	if _, err := SaveProvider(state, "demo", "", "", "beta", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(mustGlobalConfigPath(t))
@@ -288,7 +288,7 @@ func TestSaveProviderPinsThinkingLevelAndDetailReturnsIt(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("COPHER_KEYCHAIN", "off")
 
-	if _, err := SaveProvider(state, "demo", "https://demo.test/v1", "", "alpha", "low", nil); err != nil {
+	if _, err := SaveProvider(state, "demo", "https://demo.test/v1", "", "alpha", "low", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	m, found, _, err := GlobalModelEntry("demo", "alpha")
@@ -300,7 +300,7 @@ func TestSaveProviderPinsThinkingLevelAndDetailReturnsIt(t *testing.T) {
 	}
 
 	off := "off"
-	if _, updated, err := UpdateModel("", "demo", "alpha", "demo", "", "", "alpha", &off, nil); err != nil || !updated {
+	if _, updated, err := UpdateModel("", "demo", "alpha", "demo", "", "", "alpha", &off, nil, nil); err != nil || !updated {
 		t.Fatalf("turn thinking off: updated=%v err=%v", updated, err)
 	}
 	if m, _, _, _ = GlobalModelEntry("demo", "alpha"); m.Reasoning || m.ReasoningEffort != "off" {
@@ -308,7 +308,7 @@ func TestSaveProviderPinsThinkingLevelAndDetailReturnsIt(t *testing.T) {
 	}
 
 	clear := ""
-	if _, updated, err := UpdateModel("", "demo", "alpha", "demo", "", "", "alpha", &clear, nil); err != nil || !updated {
+	if _, updated, err := UpdateModel("", "demo", "alpha", "demo", "", "", "alpha", &clear, nil, nil); err != nil || !updated {
 		t.Fatalf("clear level: updated=%v err=%v", updated, err)
 	}
 	if m, _, _, _ = GlobalModelEntry("demo", "alpha"); m.ReasoningEffort != "" {

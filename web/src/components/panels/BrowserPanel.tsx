@@ -179,10 +179,10 @@ export function BrowserPanel() {
 
   const inner = (
     <>
-      {/* 顶部：页面地址 + 手动刷新 */}
-      <div className="flex items-center gap-2">
+      {/* 顶部：页面地址 + 手动刷新。C 列变窄时地址独占一行，刷新/全屏落到下一行 */}
+      <div className="flex flex-wrap items-center gap-2">
         <Monitor size={15} className="text-muted shrink-0" />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[5rem] flex-1">
           {status?.open && status.url ? (
             <span className="block truncate font-mono text-[12px] text-fg/80">{status.url}</span>
           ) : (

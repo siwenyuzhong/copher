@@ -318,13 +318,13 @@ export function ModelsPanel() {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ provider: "", baseURL: "", apiKey: "", model: "", effort: "", vision: false });
+  const [form, setForm] = useState({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false });
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
   const [armed, setArmed] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [editingRef, setEditingRef] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState({ provider: "", baseURL: "", apiKey: "", model: "", effort: "", vision: false });
+  const [editForm, setEditForm] = useState({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false });
   const [editSaving, setEditSaving] = useState(false);
   const [editLoading, setEditLoading] = useState(false);
   const [editError, setEditError] = useState("");
@@ -445,10 +445,19 @@ export function ModelsPanel() {
     try {
       const res = await api<{ reloadError?: string }>("/api/models", {
         method: "POST",
-        body: { provider, baseURL, apiKey: form.apiKey.trim(), model, reasoningEffort: form.effort, vision: form.vision },
+        body: {
+          provider,
+          baseURL,
+          apiKey: form.apiKey.trim(),
+          // 留空就不发：现有 provider 上的 proxy 是「保持原样」，而不是被清掉。
+          proxy: form.proxy.trim() || undefined,
+          model,
+          reasoningEffort: form.effort,
+          vision: form.vision,
+        },
       });
       setAdding(false);
-      setForm({ provider: "", baseURL: "", apiKey: "", model: "", effort: "", vision: false });
+      setForm({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false });
       toast(res?.reloadError || t("models.added"), res?.reloadError ? "error" : "success");
       reload();
       void refreshModels();
@@ -502,6 +511,9 @@ export function ModelsPanel() {
           model: newModelID,
           baseURL: editForm.baseURL.trim(),
           apiKey: editForm.apiKey.trim(),
+          // 编辑里总是发：表单回填的就是文件里的值，清空即「回到环境变量」。
+          // 新增表单相反，留空表示不动这个 provider 已有的代理。
+          proxy: editForm.proxy.trim(),
           reasoningEffort: editForm.effort,
           // 总是发，表单回填的就是详细接口给出的有效值：这样把一个印在模型表里的
           // 多模态模型取消勾选才会真的写进配置，而不是被表又一次盖回来。
@@ -509,7 +521,7 @@ export function ModelsPanel() {
         },
       });
       setEditingRef(null);
-      setEditForm({ provider: "", baseURL: "", apiKey: "", model: "", effort: "", vision: false });
+      setEditForm({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false });
       toast(res?.reloadError || t("models.edited"), res?.reloadError ? "error" : "success");
       reload();
       void refreshModels();
@@ -526,11 +538,11 @@ export function ModelsPanel() {
     // 编辑表单和新增表单共用同一份网关候选（provider / 可路由模型 / 密钥）
     void ensureGateway();
     setEditingRef(m.ref);
-    setEditForm({ provider: m.ref.slice(0, slash), baseURL: "", apiKey: "", model: m.ref.slice(slash + 1), effort: "", vision: !!m.vision });
+    setEditForm({ provider: m.ref.slice(0, slash), baseURL: "", apiKey: "", proxy: "", model: m.ref.slice(slash + 1), effort: "", vision: !!m.vision });
     setEditError("");
     setEditLoading(true);
     try {
-      const d = await api<{ provider: string; baseURL: string; apiKey: string; reasoningEffort?: string; vision?: boolean }>(
+      const d = await api<{ provider: string; baseURL: string; apiKey: string; proxy?: string; reasoningEffort?: string; vision?: boolean }>(
         `/api/models/detail?ref=${encodeURIComponent(m.ref)}`,
       );
       if (seq !== editSeq.current) return;
@@ -538,6 +550,7 @@ export function ModelsPanel() {
         ...f,
         provider: d.provider || f.provider,
         baseURL: d.baseURL || "",
+        proxy: d.proxy || "",
         apiKey: d.apiKey || "",
         effort: d.reasoningEffort || "",
         vision: !!(d.vision ?? m.vision),
@@ -617,6 +630,14 @@ export function ModelsPanel() {
               value={form.baseURL}
               onChange={(e) => setField("baseURL", e.target.value)}
               placeholder={existingProvider ? t("models.optional") : "https://api.deepseek.com/v1"}
+              className={cn(inputCls, "font-mono")}
+            />
+          </Field>
+          <Field label={t("models.proxy")} hint={t("models.proxyHint")}>
+            <input
+              value={form.proxy}
+              onChange={(e) => setField("proxy", e.target.value)}
+              placeholder={existingProvider ? t("models.optional") : "http://127.0.0.1:7897"}
               className={cn(inputCls, "font-mono")}
             />
           </Field>
@@ -869,6 +890,15 @@ export function ModelsPanel() {
                             className={cn(inputCls, "font-mono")}
                           />
                         )}
+                      </Field>
+                      <Field label={t("models.proxy")} hint={editLoading ? t("panel.loading") : t("models.proxyHint")}>
+                        <input
+                          value={editForm.proxy}
+                          onChange={(e) => setEditForm((f) => ({ ...f, proxy: e.target.value }))}
+                          placeholder={t("models.optional")}
+                          disabled={editLoading}
+                          className={cn(inputCls, "font-mono")}
+                        />
                       </Field>
                       <Field label={t("models.effort")} hint={t("models.effortHint")}>
                         <EffortSelect

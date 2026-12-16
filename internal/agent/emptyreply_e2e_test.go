@@ -73,10 +73,10 @@ func blankHarness(t *testing.T, blanks int, answer string) (*harness, *blankProv
 
 // blankRun prompts and waits for the turn to settle, returning the actor, the
 // failure it ended with ("" when it finished cleanly) and the notices it emitted.
-func blankRun(t *testing.T, h *harness, prompt string) (*session.Actor, string, []string) {
+func modelRun(t *testing.T, h *harness, model, prompt string) (*session.Actor, string, []string) {
 	t.Helper()
 	ctx := context.Background()
-	meta, err := h.mgr.Create(ctx, session.CreateInput{Title: "blank", Model: "blank/b1"})
+	meta, err := h.mgr.Create(ctx, session.CreateInput{Title: "blank", Model: model})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +132,11 @@ func blankRun(t *testing.T, h *harness, prompt string) (*session.Actor, string, 
 	a.Unsubscribe(sub)
 	wg.Wait()
 	return a, msg, notices
+}
+
+// blankRun prompts the blank provider's model and waits for the turn to settle.
+func blankRun(t *testing.T, h *harness, prompt string) (*session.Actor, string, []string) {
+	return modelRun(t, h, "blank/b1", prompt)
 }
 
 func answerText(a *session.Actor) (text string, errs []string, synthetic int) {

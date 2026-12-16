@@ -5638,7 +5638,7 @@ func (m *fullModel) wizardInput(v string) tea.Cmd {
 		}
 		m.wizard = nil
 		m.textarea.Placeholder = inputPlaceholder
-		path, err := config.SaveProvider(app.StateDir(), w.id, w.baseURL, w.apiKey, w.modelID, w.effort, nil)
+		path, err := config.SaveProvider(app.StateDir(), w.id, w.baseURL, w.apiKey, w.modelID, w.effort, nil, nil)
 		if err != nil {
 			m.push(errStyle.Render("could not save provider: " + err.Error()))
 			return nil

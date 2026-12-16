@@ -31,12 +31,13 @@ var providerIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
 // the file (and the published table behind it) already answers, while an explicit
 // false is a model the operator knows is blind.
 type addModelBody struct {
-	Provider        string `json:"provider"`
-	BaseURL         string `json:"baseURL"`
-	APIKey          string `json:"apiKey"`
-	Model           string `json:"model"`
-	ReasoningEffort string `json:"reasoningEffort"`
-	Vision          *bool  `json:"vision"`
+	Provider        string  `json:"provider"`
+	BaseURL         string  `json:"baseURL"`
+	APIKey          string  `json:"apiKey"`
+	Model           string  `json:"model"`
+	ReasoningEffort string  `json:"reasoningEffort"`
+	Vision          *bool   `json:"vision"`
+	Proxy           *string `json:"proxy"`
 }
 
 // updateModelBody carries the edit form. ReasoningEffort is a pointer so an absent
@@ -51,6 +52,7 @@ type updateModelBody struct {
 	NewModelID      string  `json:"model"`
 	ReasoningEffort *string `json:"reasoningEffort"`
 	Vision          *bool   `json:"vision"`
+	Proxy           *string `json:"proxy"`
 }
 
 // reasoningEffortOrBad normalizes the effort field and answers the request itself
@@ -117,8 +119,14 @@ func (s *Server) addModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if in.Proxy != nil {
+		if err := validProxy(*in.Proxy); err != nil {
+			s.bad(w, err.Error())
+			return
+		}
+	}
 
-	path, err := config.SaveProvider(s.d.StateDir, pid, baseURL, key, modelID, effort, in.Vision)
+	path, err := config.SaveProvider(s.d.StateDir, pid, baseURL, key, modelID, effort, in.Vision, in.Proxy)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -221,8 +229,14 @@ func (s *Server) updateModel(w http.ResponseWriter, r *http.Request) {
 		}
 		effort = &normalized
 	}
+	if in.Proxy != nil {
+		if err := validProxy(*in.Proxy); err != nil {
+			s.bad(w, err.Error())
+			return
+		}
+	}
 
-	path, updated, err := config.UpdateModel(s.d.StateDir, pid, oldModelID, npid, baseURL, key, newModelID, effort, in.Vision)
+	path, updated, err := config.UpdateModel(s.d.StateDir, pid, oldModelID, npid, baseURL, key, newModelID, effort, in.Vision, in.Proxy)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -281,6 +295,7 @@ func (s *Server) modelDetail(w http.ResponseWriter, r *http.Request) {
 		"model":           modelID,
 		"baseURL":         m.BaseURL,
 		"apiKey":          apiKey,
+		"proxy":           m.Proxy,
 		"reasoning":       m.Reasoning,
 		"reasoningEffort": m.ReasoningEffort,
 		// The file's own answer, so a form that sends it back cannot turn a model
@@ -441,4 +456,23 @@ func validBaseURL(raw string) error {
 		return fmt.Errorf("baseURL 不是一个可用的地址")
 	}
 	return nil
+}
+
+// validProxy checks a provider's proxy before it reaches the file: an unparsable one
+// would otherwise be written and then fail every reload, leaving the panel with a
+// saved-looking entry that cannot build a client. Empty is fine — it clears the field.
+func validProxy(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("代理地址需要像 http://127.0.0.1:7897 或 socks5://127.0.0.1:1080 这样")
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5":
+		return nil
+	}
+	return fmt.Errorf("代理只支持 http、https 或 socks5，收到的是 %q", u.Scheme)
 }

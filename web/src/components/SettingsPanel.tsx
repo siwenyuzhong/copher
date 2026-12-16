@@ -17,10 +17,11 @@ import {
 import { useFetch } from "@/lib/useFetch";
 import { fmtTokens } from "@/lib/format";
 import { api as adminApi } from "./freetokens/api";
+import { AgentSettings } from "./AgentSettings";
 import { fontStack, useStore, type Theme } from "@/store/useStore";
 
-// 设置面板集中放「这个界面怎么显示」与「这个界面连的是谁」两类信息，
-// 服务端的模型/agent 配置只读展示 —— 改配置属于 CLI 的职责。
+// 设置面板集中放「这个界面怎么显示」与「这个界面连的是谁」两类信息；
+// 桌面端额外提供 Agent 参数编辑（写回本机 copher.json）。
 export function SettingsPanel() {
   const t = useStore((s) => s.t);
   const theme = useStore((s) => s.theme);
@@ -331,6 +332,9 @@ export function SettingsPanel() {
         </div>
       </Group>
       {isDesktopNative() ? <AmbientSection toast={toast} /> : null}
+
+      {/* Agent 参数编辑是桌面端设置页的能力：写入本机 copher.json，留空即回落内置默认。 */}
+      {isDesktopNative() ? <AgentSettings toast={toast} /> : null}
 
       <Group label={t("settings.fontUI")}>
         <FontField

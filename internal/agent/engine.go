@@ -449,6 +449,14 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// deliverables exactly like a turn that searches forever.
 	failCounts := map[string]int{}
 	const failCorrectAt, failConcludeAt = 3, 6
+	// Progress guard: weak models search and reason forever without ever moving
+	// the task forward. nil when limits.progressGuard says off for this agent —
+	// the agent's own switch first, the global one otherwise — see
+	// progress_guard.go for the four bounded checks.
+	var pg *progressGuard
+	if agentCfg.ProgressGuardWanted(e.cfg.Limits.ProgressGuardWanted()) {
+		pg = &progressGuard{todoState: todoSnapshot(ctx, e.tasks, h)}
+	}
 	// A retrieval agent can fire many tool calls inside one step, so the step
 	// ceiling alone lets a stuck turn search a hundred times and still never
 	// answer: the news collection that ran 75 web calls made 60 searches and 15
@@ -987,6 +995,23 @@ turn:
 			if room(1) && e.injectSteers(ctx, h, agentName, model) > 0 {
 				continue
 			}
+			// Progress guard: a weak model answers in prose with no tool call and no
+			// work behind it. One nudge sends it back to work; after that the turn
+			// concludes with whatever it has instead of stopping on a plan it never
+			// acted on. Every guard still leaves the turn one step to answer, so the
+			// force-answer path below keeps the last word.
+			if pg != nil && room(2) && wrap == 0 {
+				if nudge, notice := pg.nudge(asst, h.Meta().Mode == core.ModePlan, toolMap["todo"] != nil, taskListOpen(ctx, e.tasks, h)); nudge != "" {
+					h.AppendMessage(&core.Message{
+						ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
+						Agent: agentName, Model: model,
+						Parts:     []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone, Text: nudge}},
+						CreatedAt: time.Now().UTC(),
+					})
+					h.Emit(core.EvNotice, map[string]any{"level": "info", "message": notice})
+					continue
+				}
+			}
 			// In plan mode the answer is a proposal, not work. The client decides
 			// whether it becomes work; approving retargets the session and this same
 			// turn carries on into execution.
@@ -1115,6 +1140,30 @@ turn:
 			sawMutation = sawMutation || m
 			acceptanceRan = acceptanceRan || v
 			touched = appendUnique(touched, touchedPaths(ran, toolMap))
+		}
+		if pg != nil && wrap == 0 {
+			ranAny := false
+			for _, part := range ran {
+				if part != nil && part.Tool != nil {
+					ranAny = true
+					break
+				}
+			}
+			if concludeReason, nudge := pg.step(ranAny, stepMadeProgress(ran, toolMap), todoSnapshot(ctx, e.tasks, h)); concludeReason != "" {
+				conclude(concludeReason)
+			} else if nudge {
+				h.AppendMessage(&core.Message{
+					ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
+					Agent: agentName, Model: model,
+					Parts: []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone,
+						Text: noProgressNudge}},
+					CreatedAt: time.Now().UTC(),
+				})
+				h.Emit(core.EvNotice, map[string]any{
+					"level":   "warn",
+					"message": fmt.Sprintf("连续 %d 步没有实际进展，已注入纠偏提示", emptyNudgeAt),
+				})
+			}
 		}
 		for _, part := range ran {
 			if part == nil || part.Tool == nil || part.Tool.State != core.StateError {
@@ -1456,6 +1505,22 @@ func (e *Engine) approvePlan(ctx context.Context, h core.Host) bool {
 // them": a turn ends when the model stops asking for tools. A per-agent `steps:`
 // in an agents/*.md still bounds that agent, which is what a read-only subagent
 // wants and a coding agent does not.
+// streamIdleTimeout bounds how long the turn will wait for any stream progress
+// (first byte or next delta). Weak/overloaded models and flaky gateways can
+// accept a request and then go silent; without this the turn sits until the
+// whole TurnTimeout (default 60m), which looks like "thinking forever".
+// The shipped 90s default is resolved in config.Default(); zero or a negative
+// value disables the guard, which is what the config loader produces for "0s".
+func (e *Engine) streamIdleTimeout() time.Duration {
+	if e == nil || e.cfg == nil {
+		return 0
+	}
+	if d := e.cfg.Limits.StreamIdleTimeout; d > 0 {
+		return d
+	}
+	return 0
+}
+
 func (e *Engine) stepLimit(agent config.Agent) int {
 	n := e.cfg.Limits.MaxSteps
 	if agent.Steps > 0 {

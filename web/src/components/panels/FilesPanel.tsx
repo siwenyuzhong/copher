@@ -102,7 +102,7 @@ export function FilesPanel() {
   // 撑不开、flex-1 又顶着 auto 高度的一列，比原样更难看。
   return (
     <div className={cn("anim-fade", desktop ? "flex h-full min-h-0 flex-col gap-2" : "space-y-2")}>
-      <div className={cn("flex items-center gap-1.5 rounded-[10px] border border-line bg-sunken px-1.5 py-1", desktop && "shrink-0")}>
+      <div className={cn("flex flex-wrap items-center gap-1.5 rounded-[10px] border border-line bg-sunken px-1.5 py-1", desktop && "shrink-0")}>
         <button
           onClick={goUp}
           disabled={!canUp}
@@ -111,7 +111,7 @@ export function FilesPanel() {
         >
           <ArrowUp size={12} />
         </button>
-        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted" title={dir || "."}>
+        <span className="min-w-[5rem] flex-1 truncate font-mono text-[11.5px] text-muted" title={dir || "."}>
           {dir || "/"}
         </span>
         <button

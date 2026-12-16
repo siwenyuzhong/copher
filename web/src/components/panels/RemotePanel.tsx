@@ -151,9 +151,9 @@ export function RemotePanel() {
   return (
     // 和【定时任务】同一套骨架：清单这一格自己滚，头部与表单固定在看得见的地方。
     <div className="flex h-full min-h-0 flex-col gap-2.5">
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Cloud size={13} className="shrink-0 text-accent" />
-        <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted">
+        <span className="min-w-[5rem] flex-1 truncate text-[11.5px] text-muted">
           {t("remote.hostCount", { n: hosts.length })}
         </span>
         <button

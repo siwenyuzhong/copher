@@ -152,6 +152,12 @@ type Provider struct {
 	// MaxConcurrent caps how many inference streams may run against this provider
 	// at the same time; 0 means the default. Sessions and subagents share it.
 	MaxConcurrent int `json:"maxConcurrent,omitempty"`
+	// Proxy is the HTTP proxy this provider's requests go through, e.g.
+	// "http://127.0.0.1:7897". Empty means HTTPS_PROXY/HTTP_PROXY, which is what a
+	// machine-level proxy sets and what a GUI app launched by launchd never inherits.
+	// It exists per provider rather than per program because one endpoint may be
+	// reachable directly while another is refused at this exit address.
+	Proxy string `json:"proxy,omitempty"`
 }
 
 // ModelConfig describes a model exposed by a provider.
@@ -244,6 +250,12 @@ type Agent struct {
 	// pointer from Verification because the two gates are meant to be separable:
 	// running the tests is cheaper than paying a second model to judge them.
 	Review *bool `json:"review,omitempty"`
+	// ProgressGuard overrides limits.progressGuard for this agent alone. A pointer
+	// for the same reason as Verification: silence has to fall through to the
+	// global switch, and a weak model is often the reason a person turned the
+	// guard on in the first place — or the reason they turned it off for one agent
+	// while keeping it for the rest.
+	ProgressGuard *bool `json:"progressGuard,omitempty"`
 	// Runtime names an external agent program that runs this agent's turns instead
 	// of the built-in engine. Empty means the engine, which is the default and the
 	// only runtime every installation has. A name whose program is not installed on
@@ -265,6 +277,15 @@ func (a Agent) VerificationWanted(global bool) bool {
 func (a Agent) ReviewWanted(global bool) bool {
 	if a.Review != nil {
 		return *a.Review
+	}
+	return global
+}
+
+// ProgressGuardWanted reports whether the weak-model progress checks apply to
+// this agent: its own switch when it has one, otherwise limits.progressGuard.
+func (a Agent) ProgressGuardWanted(global bool) bool {
+	if a.ProgressGuard != nil {
+		return *a.ProgressGuard
 	}
 	return global
 }
@@ -344,6 +365,21 @@ type Limits struct {
 	// leaves a steer waiting for the next boundary, as it always did.
 	SteerForce     time.Duration `json:"-"`
 	SteerForceText string        `json:"steerForceAfter"`
+
+	// StreamIdle bounds how long a turn waits for any model-stream progress (the
+	// first byte, or the next delta). A weak/overloaded model or a flaky gateway
+	// can accept a request and then go silent; without this the turn sits until the
+	// whole TurnTimeout, which reads as "thinking forever". Zero disables it; a
+	// negative value means "use the built-in default".
+	StreamIdleTimeout     time.Duration `json:"-"`
+	StreamIdleTimeoutText string        `json:"streamIdleTimeout,omitempty"`
+
+	// ProgressGuard turns on the weak-model progress checks: a multi-step turn
+	// that acts without planning is nudged to write a plan, a reply that only
+	// describes the next step without calling a tool is nudged to act, and a run
+	// of steps that produces no progress is pushed to deliver or explain the
+	// blockage. nil means the shipped yes; false turns all three off.
+	ProgressGuard *bool `json:"progressGuard"`
 }
 
 // TurnAskWanted reports whether the long-turn check-in is on. A configuration
@@ -355,6 +391,16 @@ func (l Limits) TurnAskWanted() bool {
 		return true
 	}
 	return *l.TurnAsk
+}
+
+// ProgressGuardWanted reports whether the weak-model progress checks are on. A
+// configuration assembled in code has no pointer here and gets the shipped yes;
+// an explicit false in the JSON switches every check off.
+func (l Limits) ProgressGuardWanted() bool {
+	if l.ProgressGuard == nil {
+		return true
+	}
+	return *l.ProgressGuard
 }
 
 // Theme overrides the transcript palette. Every value is a colour lipgloss
@@ -1479,6 +1525,11 @@ func Default() *Config {
 			RateWaitText:     "10s",
 			RateWaits:        5,
 			SteerForceText:   "30s",
+			// The shipped patience for a model stream that has gone silent. "0s" is
+			// the explicit request to wait it out (old behaviour); the key's absence
+			// used to mean the same thing because zero was also the zero value, so
+			// the default now lives here as text rather than in a sentinel.
+			StreamIdleTimeoutText: "90s",
 		},
 		Compaction:   Compaction{Auto: true, Keep: 15000, Buffer: 16000},
 		Verification: Verification{MaxRounds: 2},
@@ -1916,6 +1967,35 @@ func (c *Config) PlanExitAgent() string {
 	return c.DefaultAgent
 }
 
+// AgentFileFor reports where agents/*.md defines the named agent, if it does.
+// A markdown file wins over the JSON config at every load — see mergeAgentFiles —
+// so an agent defined by a file cannot be edited through the settings panel:
+// whatever the panel writes would be silently undone at the next reload. The
+// panel uses this to refuse the write and point at the file instead.
+func AgentFileFor(dir, name string) (string, bool) {
+	for _, d := range agentFileDirs(dir) {
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".md") {
+				continue
+			}
+			names = append(names, e.Name())
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			ag, ok := loadAgentFile(filepath.Join(d, n))
+			if ok && ag.Name == name {
+				return filepath.Join(d, n), true
+			}
+		}
+	}
+	return "", false
+}
+
 // agentFileDirs lists the directories holding agents/*.md, least specific first.
 func agentFileDirs(dir string) []string {
 	var out []string
@@ -1989,6 +2069,7 @@ func loadAgentFile(path string) (namedAgent, bool) {
 		SubagentDepth   int           `yaml:"subagentDepth"`
 		Verification    *bool         `yaml:"verification"`
 		Review          *bool         `yaml:"review"`
+		ProgressGuard   *bool         `yaml:"progressGuard"`
 	}
 	body := text
 	if front, b, ok := frontmatter.Parse(text); ok {
@@ -2015,6 +2096,7 @@ func loadAgentFile(path string) (namedAgent, bool) {
 		SubagentDepth:   meta.SubagentDepth,
 		Verification:    meta.Verification,
 		Review:          meta.Review,
+		ProgressGuard:   meta.ProgressGuard,
 		Prompt:          strings.TrimSpace(body),
 	}
 	if ag.Description == "" {
@@ -2181,6 +2263,19 @@ func (c *Config) finalize(workdir string) error {
 		askAfter = d
 	}
 	c.Limits.TurnAskAfter = askAfter
+	// streamIdleTimeout: absent key uses the shipped default (set in Default());
+	// "0s" disables the guard, a positive duration sets the cap. Zero here means
+	// disabled, not unset — the ambiguity is why the default is a text field.
+	if s := strings.TrimSpace(c.Limits.StreamIdleTimeoutText); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil {
+			return fmt.Errorf("limits.streamIdleTimeout: %w", err)
+		}
+		if d < 0 {
+			d = 0
+		}
+		c.Limits.StreamIdleTimeout = d
+	}
 	// steerForceAfter reads like turnAskAfter rather than like turnTimeout: "0s" is
 	// a decision — never interrupt anything for a steer, which is how steering
 	// behaved before this existed — and only an absent key gets the shipped thirty

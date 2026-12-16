@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -309,20 +310,53 @@ func newLimiter(pc config.Provider) *rate.Limiter {
 }
 
 func (r *Registry) build(id string, pc config.Provider) (Provider, error) {
-	switch strings.ToLower(pc.Type) {
-	case "fake":
+	if strings.EqualFold(pc.Type, "fake") {
 		return &Fake{id: id}, nil
+	}
+	client, err := r.clientFor(pc)
+	if err != nil {
+		return nil, err
+	}
+	switch strings.ToLower(pc.Type) {
 	case "openai", "openai-compatible", "openrouter", "azure-openai":
-		return NewOpenAI(id, pc, r.client), nil
+		return NewOpenAI(id, pc, client), nil
 	case "anthropic":
-		return NewAnthropic(id, pc, r.client), nil
+		return NewAnthropic(id, pc, client), nil
 	case "gemini", "google", "gemini-native":
-		return NewGemini(id, pc, r.client), nil
+		return NewGemini(id, pc, client), nil
 	case "":
 		return nil, errors.New("missing type")
 	default:
 		return nil, fmt.Errorf("unknown provider type %q", pc.Type)
 	}
+}
+
+// clientFor picks the HTTP client one provider's requests go through. An empty
+// proxy means the shared client, whose transport reads HTTPS_PROXY/HTTP_PROXY — the
+// one a terminal sets and a GUI app launched by launchd never inherits. A provider
+// that names its own proxy gets a client of its own, because the transport is where
+// a proxy lives and a shared one would send every other provider through it too.
+func (r *Registry) clientFor(pc config.Provider) (*http.Client, error) {
+	raw := strings.TrimSpace(pc.Proxy)
+	if raw == "" {
+		return r.client, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("proxy %q is not a URL like http://127.0.0.1:7897", raw)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" {
+		return nil, fmt.Errorf("proxy %q: unsupported scheme %q (use http, https or socks5)", raw, u.Scheme)
+	}
+	base, _ := r.client.Transport.(*http.Transport)
+	tr := base
+	if tr == nil {
+		tr = &http.Transport{}
+	} else {
+		tr = tr.Clone()
+	}
+	tr.Proxy = http.ProxyURL(u)
+	return &http.Client{Transport: tr, CheckRedirect: r.client.CheckRedirect}, nil
 }
 
 func (r *Registry) rebuildModels() {

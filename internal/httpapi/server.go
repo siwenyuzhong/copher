@@ -175,6 +175,10 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/models", s.updateModel)
 	m.HandleFunc("DELETE /api/models", s.deleteModel)
 	m.HandleFunc("GET /api/agents", s.agents)
+	// The desktop settings page edits agent parameters here. Same owner-only guard
+	// as the model writers: a scoped key must not be able to rewrite what the
+	// engine does on every turn.
+	m.HandleFunc("PATCH /api/agents", s.updateAgent)
 	m.HandleFunc("GET /api/tools", s.tools)
 	// 内置浏览器面板（C 区）：轮询它当前页的状态与截图，看 AI 正在操作的页面。
 	// 只读——它从不替 AI 操作，只是复用 AI 已开的浏览器把画面显示出来。
@@ -902,12 +906,15 @@ func (s *Server) configInfo(w http.ResponseWriter, r *http.Request) {
 			"turnAskAfter": cfg.Limits.TurnAskAfter.String(),
 			// The patience an interjection has before the turn is made to read it:
 			// a client that shows a wait has to say what ends it.
-			"steerForceAfter":  cfg.Limits.SteerForce.String(),
-			"maxParallelTools": cfg.Limits.MaxParallelTools,
-			"toolOutputBytes":  cfg.Limits.ToolOutputBytes,
-			"maxSessions":      cfg.Limits.MaxSessions,
-			"turnTimeout":      cfg.Limits.TurnTimeout.String(),
-			"idleTTL":          cfg.Limits.IdleTTL.String(),
+			"steerForceAfter": cfg.Limits.SteerForce.String(),
+			// How long a turn waits on a silent model stream before calling it a
+			// stall; "0s" means the guard is off and the turn waits for turnTimeout.
+			"streamIdleTimeout": cfg.Limits.StreamIdleTimeout.String(),
+			"maxParallelTools":  cfg.Limits.MaxParallelTools,
+			"toolOutputBytes":   cfg.Limits.ToolOutputBytes,
+			"maxSessions":       cfg.Limits.MaxSessions,
+			"turnTimeout":       cfg.Limits.TurnTimeout.String(),
+			"idleTTL":           cfg.Limits.IdleTTL.String(),
 		},
 		"compaction": cfg.Compaction,
 		"vcs":        cfg.VCS,
@@ -967,7 +974,19 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) agents(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"agents": s.d.Cfg.Agents, "default": s.d.Cfg.DefaultAgent})
+	// A file-defined agent cannot be edited through the panel (its md wins every
+	// reload), so the response names the file and the panel greys the form out.
+	agents := map[string]map[string]any{}
+	for name, ag := range s.d.Cfg.Agents {
+		entry := map[string]any{}
+		raw, _ := json.Marshal(ag)
+		_ = json.Unmarshal(raw, &entry)
+		if file, ok := config.AgentFileFor(s.d.Cfg.Workdir, name); ok {
+			entry["file"] = file
+		}
+		agents[name] = entry
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": agents, "default": s.d.Cfg.DefaultAgent})
 }
 
 func (s *Server) tools(w http.ResponseWriter, r *http.Request) {

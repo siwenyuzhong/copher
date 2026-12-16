@@ -100,6 +100,7 @@ func TestRetentionAndToolTimeoutRejectBadDurations(t *testing.T) {
 		{`{"limits": {"toolTimeout": "5 minutes"}}`, "limits.toolTimeout"},
 		{`{"limits": {"turnAskAfter": "half an hour"}}`, "limits.turnAskAfter"},
 		{`{"limits": {"steerForceAfter": "in a jiffy"}}`, "limits.steerForceAfter"},
+		{`{"limits": {"streamIdleTimeout": "forever"}}`, "limits.streamIdleTimeout"},
 	} {
 		dir := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(dir, ".copher"), 0o755); err != nil {
@@ -209,5 +210,48 @@ func TestSteerForceWindow(t *testing.T) {
 	neg := writeAndLoad(t, `{"limits": {"steerForceAfter": "-1m"}}`)
 	if neg.Limits.SteerForce != 0 {
 		t.Fatalf("steerForceAfter -1m = %v, want forcing off", neg.Limits.SteerForce)
+	}
+}
+
+// How long a turn waits on a model stream that has gone silent. A weak or
+// overloaded model can accept the request and then send nothing, and without
+// this the turn sits on the whole turnTimeout (an hour by default). The shipped
+// window is 90s; "0s" is the explicit request to wait it out, like the old
+// behaviour; a negative value reads the same safe way (off).
+func TestStreamIdleWindow(t *testing.T) {
+	cfg := writeAndLoad(t, `{}`)
+	if cfg.Limits.StreamIdleTimeout != 90*time.Second {
+		t.Fatalf("streamIdleTimeout default = %v, want 90s", cfg.Limits.StreamIdleTimeout)
+	}
+	set := writeAndLoad(t, `{"limits": {"streamIdleTimeout": "2m"}}`)
+	if set.Limits.StreamIdleTimeout != 2*time.Minute {
+		t.Fatalf("streamIdleTimeout = %v, want 2m", set.Limits.StreamIdleTimeout)
+	}
+	off := writeAndLoad(t, `{"limits": {"streamIdleTimeout": "0s"}}`)
+	if off.Limits.StreamIdleTimeout != 0 {
+		t.Fatalf("streamIdleTimeout 0s = %v, want the guard off", off.Limits.StreamIdleTimeout)
+	}
+	neg := writeAndLoad(t, `{"limits": {"streamIdleTimeout": "-1m"}}`)
+	if neg.Limits.StreamIdleTimeout != 0 {
+		t.Fatalf("streamIdleTimeout -1m = %v, want the guard off", neg.Limits.StreamIdleTimeout)
+	}
+}
+
+// The progress guard is on unless the profile explicitly turns it off: a model
+// that only thinks out loud or acts without a plan is the problem it exists
+// for, and a config built in code (no pointer) must behave like the shipped
+// default rather than silently disabling it.
+func TestProgressGuardSwitch(t *testing.T) {
+	cfg := writeAndLoad(t, `{}`)
+	if !cfg.Limits.ProgressGuardWanted() {
+		t.Fatal("progressGuard default = off, want on")
+	}
+	off := writeAndLoad(t, `{"limits": {"progressGuard": false}}`)
+	if off.Limits.ProgressGuardWanted() {
+		t.Fatal("progressGuard false = on, want off")
+	}
+	on := writeAndLoad(t, `{"limits": {"progressGuard": true}}`)
+	if !on.Limits.ProgressGuardWanted() {
+		t.Fatal("progressGuard true = off, want on")
 	}
 }
