@@ -40,11 +40,14 @@ export function UserRow({ msg, enter = false }: { msg: Message; enter?: boolean 
   const t = useStore((s) => s.t);
   const setQuote = useStore((s) => s.setQuote);
   const withdrawMessage = useStore((s) => s.withdrawMessage);
+  const [copied, setCopied] = useState(false);
   const text = (msg.parts || [])
     .filter((p) => p && p.type === "text")
     .map((p) => p.text || "")
     .filter(Boolean)
     .join("\n\n");
+  // 只复制用户敲进去的内容：附件 marker 里带着整份文件正文，粘回去是一堵墙。
+  const copyText = splitAttachments(text).text;
   return (
     <div className={cn("group/msg relative my-4 flex flex-row-reverse gap-2.5", enter && "anim-rise")}>
       <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-user text-muted" title="you">
@@ -67,6 +70,20 @@ export function UserRow({ msg, enter = false }: { msg: Message; enter?: boolean 
         </div>
         {text ? (
           <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity group-hover/msg:opacity-100">
+            {copyText ? (
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(copyText).then(() => {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1400);
+                  });
+                }}
+                className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg"
+              >
+                {copied ? <Check size={11} className="text-ok" /> : <Copy size={11} />}
+                {copied ? t("common.copied") : t("common.copy")}
+              </button>
+            ) : null}
             <button
               onClick={() => setQuote({ name: lang === "zh" ? "你" : "You", text })}
               className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg"

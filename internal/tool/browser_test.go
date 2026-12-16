@@ -297,9 +297,37 @@ func TestBrowserExecuteWithoutAnActionDoesNotTouchTheMachine(t *testing.T) {
 	// Every input error has to be answered before the browser is looked for: a typo
 	// that starts a process is a process the user did not approve.
 	env := &Env{Config: &config.Config{}}
-	for _, in := range []map[string]any{{"action": "launch"}, {"action": "navigate"}} {
+	for _, in := range []map[string]any{{"action": "launch"}, {"action": "navigate"}, {"action": "click"}, {"action": "type"}} {
 		if _, err := (Browser{}).Execute(context.Background(), env, browserJSON(t, in)); err == nil {
 			t.Fatalf("%v was accepted", in)
 		}
+	}
+}
+
+func TestBrowserLocatedAnswerDistinguishesStaleFromMiss(t *testing.T) {
+	loc, err := readLocated(map[string]any{"x": 12.5, "y": 40.0, "desc": "button#go"})
+	if err != nil || loc.X != 12.5 || loc.Y != 40.0 || loc.Desc != "button#go" {
+		t.Fatalf("located = %+v, %v", loc, err)
+	}
+	if _, err := readLocated(map[string]any{"stale": "ref #2 is gone"}); err == nil || !strings.Contains(err.Error(), "stale") && !strings.Contains(err.Error(), "ref #2") {
+		t.Fatalf("stale error = %v", err)
+	}
+	if _, err := readLocated(map[string]any{"error": "no element"}); err == nil {
+		t.Fatal("an error answer was accepted")
+	}
+	if _, err := readLocated(map[string]any{}); err == nil {
+		t.Fatal("an empty answer was accepted")
+	}
+}
+
+func TestBrowserRefReachesTheLookupAsANumber(t *testing.T) {
+	// A ref is a portal into a JS array: anything that is not "#N" must stay quoted
+	// data, never turn into an index or an expression in the page.
+	expr := jsWithTarget("", `#2;alert(1)`, `return {x:1,y:2,desc:"d"};`)
+	if !strings.Contains(expr, `const ref = "#2;alert(1)";`) || strings.Contains(expr, `const ref = #2`) {
+		t.Fatalf("ref was not kept as a quoted literal:\n%s", expr)
+	}
+	if !strings.Contains(expr, `/^[#@]?(\d+)$/`) {
+		t.Fatalf("ref parser missing from the lookup:\n%s", expr)
 	}
 }

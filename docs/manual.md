@@ -2615,7 +2615,7 @@ internal/attach/        图片/PDF/ipynb 的附件嗅探与内联
 internal/pdfx/         最小 PDF 文本抽取（未压缩与 Flate 流）
 internal/lsp/           LSP 服务器进程与 JSON-RPC 客户端
 internal/tool/          read/read_many/glob/grep/list_dir/get_file_outline/inspect_file/edit/write/patch/multi_edit/delete_file/move_file/git/todo/shell/shell_session/background/terminal/lsp/lsp_rename/get_diagnostics/webfetch/websearch/browser/question/skill/subagent/execute
-internal/tool/browser   本机 Chromium + DevTools Protocol（navigate/read/click/type/eval/screenshot/close），截图经消息的图片 part 进模型
+internal/tool/browser   本机 Chromium + DevTools Protocol（snapshot/navigate/read/click/type/eval/screenshot/close），snapshot 给可交互元素编号，#N 作 ref 提交真实指针/输入事件；截图经消息的图片 part 进模型
 internal/session/       会话 Actor、注册表、权限挂起、队列、压缩、子智能体派生
 internal/agent/         回合循环、上下文组装、流式解析、工具编排、压缩、计划审批门
 internal/policy/        通配符权限规则、shell 分段、模式预设
@@ -3261,10 +3261,13 @@ go test -tags evals -count=1 -run 'TestScenarios/(rate-limit-waits-and-retries)'
 - **todo 依赖图**（`blockedBy`）：步骤之间可以有明确的先后——建图时拒绝未知 id、自引用与成环，
   blocker 未清时拒绝把步骤标 `done` 并点名是谁挡着；`todo list` 每条标出 `ready` 或 `blocked by …`，
   模型一眼看到可开工项。旧的 SQLite 库靠 `ensureColumn` 在 open 时补列，无需版本号
-- **浏览器控制**（`browser` 工具，本机 Chromium + DevTools Protocol）：`navigate/read/click/type/eval/
-  screenshot/close`，一个会话一个常驻浏览器，跨调用保留页面，所以"打开→点一下→截图"是一条真实通路。
-  截图经 `Result.Data` → 消息的图片 part 到达模型——工具输出是字符串，这是像素进模型的唯一通路。
-  无新依赖：`gorilla/websocket` 本来就在
+- **浏览器控制**（`browser` 工具，本机 Chromium + DevTools Protocol）：`snapshot/navigate/read/click/
+  type/eval/screenshot/close`，一个会话一个常驻浏览器，跨调用保留页面，所以"打开→点一下→截图"是一条真实通路。
+  `snapshot` 把可见可交互元素列成编号表（`#1 button "Press Me" @x,y`），`click`/`type` 用 `ref="#N"`
+  定位、在元素中心派发真实 `Input.dispatchMouseEvent`，输入走 `Input.insertText`；`selector` 也接受
+  `text=标签`；导航失效后旧 ref 报 stale 要求重新 snapshot；导航等待先给旧文档打标记再轮询
+  `readyState`，避免把上一页的 complete 当成新页加载完。截图经 `Result.Data` → 消息的图片 part 到达模型
+  ——工具输出是字符串，这是像素进模型的唯一通路。无新依赖：`gorilla/websocket` 本来就在
 - **spec 驱动的外层循环**（`internal/quest`，`copher quest` / TUI `/quest`）：回合之间由**代码**判定——
   judge 真的用会话自己的解释器与沙箱跑 spec 里每条验收命令（`pass = exit 0`，非零是结果不是错误）、
   真的读那条会话的 todo 台账，`Verdict.Done` 只从这里出；模型自述"做完了"在这条路上没有任何权重，

@@ -76,6 +76,60 @@ func TestLiveBrowserReadsAndClicksAPage(t *testing.T) {
 	}
 }
 
+// The page the snapshot/ref tests drive: a button, a text input wired to an input
+// listener the way a framework would, and a link that navigates. No network.
+const interactPage = `data:text/html,` +
+	`<h1%20id=t>form</h1>` +
+	`<button%20id=b%20onclick="document.getElementById('t').textContent='clicked'">Press%20Me</button>` +
+	`<input%20id=i%20placeholder="Your%20name"%20oninput="document.getElementById('o').textContent=this.value">` +
+	`<p%20id=o>empty</p>`
+
+func TestLiveBrowserSnapshotRefsAndRealInput(t *testing.T) {
+	env := liveEnv(t)
+	callLive(t, env, map[string]any{"action": "navigate", "url": interactPage})
+
+	snap := callLive(t, env, map[string]any{"action": "snapshot"})
+	if !strings.Contains(snap.Output, `button "Press Me"`) || !strings.Contains(snap.Output, `#1 `) || !strings.Contains(snap.Output, `#2 `) {
+		t.Fatalf("snapshot did not list the button and input:\n%s", snap.Output)
+	}
+
+	// Click by ref goes through real pointer events at the element's centre.
+	callLive(t, env, map[string]any{"action": "click", "ref": "#1"})
+	after := callLive(t, env, map[string]any{"action": "read"})
+	if !strings.Contains(after.Output, "clicked") {
+		t.Fatalf("a ref click did not reach the page:\n%s", after.Output)
+	}
+
+	// Type by ref must fire input events a controlled input listens to, so the
+	// oninput handler mirrors the value into #o.
+	callLive(t, env, map[string]any{"action": "type", "ref": "#2", "text": "Ada"})
+	typed := callLive(t, env, map[string]any{"action": "eval", "expression": "document.getElementById('o').textContent"})
+	if !strings.Contains(typed.Output, "Ada") {
+		t.Fatalf("typing through Input.insertText did not fire input:\n%s", typed.Output)
+	}
+	val := callLive(t, env, map[string]any{"action": "eval", "expression": "document.getElementById('i').value"})
+	if !strings.Contains(val.Output, "Ada") {
+		t.Fatalf("input value = %s", val.Output)
+	}
+
+	// A text= selector finds the same button by its visible label.
+	callLive(t, env, map[string]any{"action": "eval", "expression": "document.getElementById('t').textContent='reset'; true"})
+	callLive(t, env, map[string]any{"action": "click", "selector": "text=Press Me"})
+	byText := callLive(t, env, map[string]any{"action": "read"})
+	if !strings.Contains(byText.Output, "clicked") {
+		t.Fatalf("text= click did not reach the page:\n%s", byText.Output)
+	}
+
+	// A ref whose page has navigated away must say so rather than click a stale
+	// coordinate in the new document.
+	callLive(t, env, map[string]any{"action": "navigate", "url": `data:text/html,<p>next</p>`})
+	if _, err := (Browser{}).Execute(context.Background(), env,
+		json.RawMessage(`{"action":"click","ref":"#1"}`)); err == nil {
+		t.Fatal("a stale ref after navigation was accepted")
+	}
+	callLive(t, env, map[string]any{"action": "close"})
+}
+
 func TestLiveBrowserTakesAPictureTheModelCanSee(t *testing.T) {
 	env := liveEnv(t)
 	callLive(t, env, map[string]any{"action": "navigate", "url": sample})
