@@ -335,6 +335,11 @@ type Limits struct {
 	ToolOutputBytes  int           `json:"toolOutputBytes"`
 	TurnTimeout      time.Duration `json:"-"`
 	TurnTimeoutText  string        `json:"turnTimeout"`
+	// LoopBreaks is how many times the turn re-asks after the model's stream
+	// degenerates into a repetition loop before it gives up on the deliverables.
+	// Zero uses the built-in two, the shipped value; negative is read the safe way
+	// and treated as zero.
+	LoopBreaks       int           `json:"loopBreaks"`
 	IdleTTL          time.Duration `json:"-"`
 	IdleTTLText      string        `json:"idleTTL"`
 	MaxBodyBytes     int64         `json:"maxBodyBytes"`
@@ -1517,6 +1522,7 @@ func Default() *Config {
 			MaxParallelTools: 16,
 			ToolOutputBytes:  64 << 10,
 			TurnTimeoutText:  "60m",
+			LoopBreaks:       2,
 			IdleTTLText:      "15m",
 			MaxBodyBytes:     16 << 20,
 			MaxSessions:      2000,
@@ -2189,6 +2195,12 @@ func (c *Config) finalize(workdir string) error {
 	}
 	if c.Limits.IdleTTL, err = parseDuration(c.Limits.IdleTTLText, 15*time.Minute); err != nil {
 		return fmt.Errorf("limits.idleTTL: %w", err)
+	}
+	if c.Limits.LoopBreaks < 0 {
+		c.Limits.LoopBreaks = 0
+	}
+	if c.Limits.LoopBreaks == 0 {
+		c.Limits.LoopBreaks = 2
 	}
 	if c.Limits.ShellTimeout, err = parseDuration(c.Limits.ShellTimeoutText, 2*time.Minute); err != nil {
 		return fmt.Errorf("limits.shellTimeout: %w", err)

@@ -914,6 +914,7 @@ func (s *Server) configInfo(w http.ResponseWriter, r *http.Request) {
 			"toolOutputBytes":   cfg.Limits.ToolOutputBytes,
 			"maxSessions":       cfg.Limits.MaxSessions,
 			"turnTimeout":       cfg.Limits.TurnTimeout.String(),
+			"loopBreaks":        cfg.Limits.LoopBreaks,
 			"idleTTL":           cfg.Limits.IdleTTL.String(),
 		},
 		"compaction": cfg.Compaction,

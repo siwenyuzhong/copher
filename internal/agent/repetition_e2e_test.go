@@ -62,6 +62,30 @@ func TestARepetitionLoopIsCutAndAskedAgain(t *testing.T) {
 	}
 }
 
+func TestLoopBreakBudgetComesFromLimits(t *testing.T) {
+	h, p := blankHarness(t, 99, "never reached")
+	h.cfg.Limits.LoopBreaks = 1
+	p.reason = strings.Repeat(degenerateThought, 80)
+	a, fail, notices := blankRun(t, h, "看看消息渲染")
+	if fail != "" {
+		t.Fatalf("a concluded turn should end cleanly, got: %s", fail)
+	}
+	if len(notices) == 0 || !strings.Contains(notices[0], "1/1") {
+		t.Fatalf("notice never reported the configured budget: %v", notices)
+	}
+	text, _, synthetic := answerText(a)
+	if !strings.Contains(text, "输出陷入重复循环") {
+		t.Fatalf("the turn never said where it stopped: %q", text)
+	}
+	// One correction, one conclude, then the final cut: three streams, no more.
+	if p.calls != 3 {
+		t.Errorf("inference calls = %d, want 3 (loop, 1 correction, conclude)", p.calls)
+	}
+	if synthetic != 2 {
+		t.Errorf("synthetic messages = %d, want 2 (1 correction + 1 conclude)", synthetic)
+	}
+}
+
 func TestAModelThatKeepsLoopingIsConcluded(t *testing.T) {
 	h, p := blankHarness(t, 99, "never reached")
 	p.reason = strings.Repeat(degenerateThought, 80)

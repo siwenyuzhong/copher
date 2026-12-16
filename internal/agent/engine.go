@@ -440,7 +440,10 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// empty reply: two re-asks, then the turn is withdrawn to its deliverables
 	// instead of burning the whole output cap on the same loop again.
 	loopBreaks := 0
-	const maxLoopBreaks = 2
+	loopBreakLimit := e.cfg.Limits.LoopBreaks
+	if loopBreakLimit <= 0 {
+		loopBreakLimit = 2
+	}
 	// A tool call that fails is information; the same call failing the same way
 	// again is a habit. Failures are counted by signature — the tool plus its
 	// first error line — and the two thresholds below say what a habit costs:
@@ -795,7 +798,7 @@ turn:
 				}
 			}
 			h.UpdateMessage(asst)
-			if wrap == 0 && room(1) && loopBreaks < maxLoopBreaks {
+			if wrap == 0 && room(1) && loopBreaks < loopBreakLimit {
 				loopBreaks++
 				h.AppendMessage(&core.Message{
 					ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
@@ -806,7 +809,7 @@ turn:
 				})
 				h.Emit(core.EvNotice, map[string]any{
 					"level":   "warn",
-					"message": fmt.Sprintf("输出陷入重复循环，已中断并纠偏 %d/%d", loopBreaks, maxLoopBreaks),
+					"message": fmt.Sprintf("输出陷入重复循环，已中断并纠偏 %d/%d", loopBreaks, loopBreakLimit),
 				})
 				continue
 			}

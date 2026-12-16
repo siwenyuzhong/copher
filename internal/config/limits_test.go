@@ -237,6 +237,28 @@ func TestStreamIdleWindow(t *testing.T) {
 	}
 }
 
+// The repetition-loop correction budget: how many times one turn re-asks after the
+// stream degenerates into the same sentence. Shipped as two; a number is honoured;
+// zero and a mis-typed sign fall back to the shipped two.
+func TestLoopBreaksDefaultAndOverride(t *testing.T) {
+	cfg := writeAndLoad(t, `{}`)
+	if cfg.Limits.LoopBreaks != 2 {
+		t.Fatalf("limits.loopBreaks default = %d, want 2", cfg.Limits.LoopBreaks)
+	}
+	set := writeAndLoad(t, `{"limits": {"loopBreaks": 5}}`)
+	if set.Limits.LoopBreaks != 5 {
+		t.Fatalf("limits.loopBreaks = %d, want 5", set.Limits.LoopBreaks)
+	}
+	zero := writeAndLoad(t, `{"limits": {"loopBreaks": 0}}`)
+	if zero.Limits.LoopBreaks != 2 {
+		t.Fatalf("limits.loopBreaks 0 = %d, want the shipped 2", zero.Limits.LoopBreaks)
+	}
+	neg := writeAndLoad(t, `{"limits": {"loopBreaks": -1}}`)
+	if neg.Limits.LoopBreaks != 2 {
+		t.Fatalf("limits.loopBreaks -1 = %d, want the shipped 2", neg.Limits.LoopBreaks)
+	}
+}
+
 // The progress guard is on unless the profile explicitly turns it off: a model
 // that only thinks out loud or acts without a plan is the problem it exists
 // for, and a config built in code (no pointer) must behave like the shipped
