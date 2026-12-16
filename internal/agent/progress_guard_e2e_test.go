@@ -62,9 +62,10 @@ func TestProgressGuardClosesAnOpenTaskList(t *testing.T) {
 	}
 }
 
-// Twelve steps that change nothing after the plan exists is a stuck turn, not a
-// long one: it is withdrawn to its deliverables — and the person is told why.
-func TestProgressGuardConcludesAStuckTurn(t *testing.T) {
+// Twelve steps that change nothing after the plan exists is a stuck turn, and
+// the guard sends a focus nudge back to the goal instead of concluding the turn;
+// the model still gets to answer.
+func TestProgressGuardNudgesAStuckTurnWithoutConcluding(t *testing.T) {
 	turns := []scriptTurn{{tool: "todo", args: `{"action":"create","subject":"scan"}`}}
 	for i := 0; i < 12; i++ {
 		turns = append(turns, scriptTurn{tool: "glob", args: `{"pattern":"*"}`})
@@ -74,16 +75,20 @@ func TestProgressGuardConcludesAStuckTurn(t *testing.T) {
 	h.eng.SetTasks(h.st)
 	h.cfg.Limits.MaxSteps = 40
 
-	_, fail, notices := modelRun(t, h, "script/s1", "扫描仓库")
+	a, fail, notices := modelRun(t, h, "script/s1", "扫描仓库")
 	if fail != "" {
 		t.Fatalf("the turn failed: %s", fail)
 	}
 	joined := strings.Join(notices, " | ")
-	if !strings.Contains(joined, "已进入收尾") {
-		t.Fatalf("the stuck turn was never concluded: %q", joined)
+	if strings.Contains(joined, "已进入收尾") {
+		t.Fatalf("the stuck turn was concluded instead of nudged: %q", joined)
 	}
-	if !strings.Contains(joined, "没有实际进展") {
-		t.Errorf("the conclusion did not say why: %q", joined)
+	if !strings.Contains(joined, "聚焦目标") {
+		t.Fatalf("the focus nudge never fired: %q", joined)
+	}
+	text, _, _ := answerText(a)
+	if !strings.Contains(text, "扫描完毕") {
+		t.Fatalf("the turn did not get to answer: %q", text)
 	}
 }
 

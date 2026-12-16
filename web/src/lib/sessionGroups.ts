@@ -215,7 +215,15 @@ export function workspaceGroups(refs: WorkspaceRef[], groups: ShownGroup[]): Sho
     if (!isWorkspaceGroup(g)) continue;
     const key = g.dir || g.key;
     const existing = byKey.get(key);
-    if (!existing) byKey.set(key, g);
+    if (!existing) {
+      byKey.set(key, { ...g, list: [...g.list] });
+      continue;
+    }
+    // 同一目录可能摊出多组（projectID/groupID 不同，例如新任务落进了另一个项目）。
+    // 目录分类是按目录聚合的：只留第一组会让新任务那一组把同目录的历史任务整组盖掉
+    // ——COPHER 只剩一条「你当前是什么模型」、删掉它才冒出二十几条就是这个原因。
+    // 这里按目录合并，把被遮住的那批会话并回来。
+    existing.list = [...existing.list, ...g.list].sort(byNewest);
   }
   const out: ShownGroup[] = refs.map((ref) => {
     const hit = byKey.get(ref.dir);

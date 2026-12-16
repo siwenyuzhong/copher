@@ -22,7 +22,10 @@ import (
 //     prose without calling anything, it is bounced back to action; after the
 //     budget is spent the reply is accepted as the final answer.
 //  3. no-progress  — consecutive steps that changed nothing (no write-class call,
-//     no todo state change) earn a nudge, then a forced conclude.
+//     no todo state change) earn a nudge; once the streak reaches the longer
+//     threshold the correction turns into a focus nudge that sends the model back
+//     to its goal. The guard never concludes the turn on its own — the step,
+//     call, time and repeated-failure ceilings are what bound a stuck turn.
 //  4. todo close-out — a task list left with pending/in_progress items is checked
 //     once: finish them or mark them skipped with a reason.
 //
@@ -32,14 +35,17 @@ import (
 
 const (
 	// emptyNudgeAt is where the correction goes in (a pure read/think streak);
-	// noProgressConcludeAt is where the turn is forced to conclude.
-	emptyNudgeAt, noProgressConcludeAt = 6, 12
-	maxNoProgressNudges                = 2
-	planGateMinRunes                   = 40
-	planGateAt                         = 2
+	// noProgressFocusAt is where the correction becomes a focus nudge that sends
+	// the model back to its goal instead of concluding the turn.
+	emptyNudgeAt, noProgressFocusAt = 6, 12
+	maxNoProgressNudges             = 2
+	planGateMinRunes                = 40
+	planGateAt                      = 2
 )
 
 const noProgressNudge = "[系统] 最近连续几步只有检索/读取，没有任何写入或任务清单变化，任务没有向前推进。不要再重复同样的搜索或反复思考：按已经得到的信息，下一步就直接调用能改变状态的工具（写文件、改文件、跑命令，或用 todo 记录进度）；先产出可见的进展，再补细节。确实只需读取就能回答时，立刻给出结论并结束。"
+
+const noProgressFocusNudge = "[系统] 已经连续多步只有检索/读取，没有任何写入或任务清单变化，任务没有向前推进。不要再重复搜索或反复思考：回到用户当前的目标，先确认还差什么、下一步哪一次工具调用能真正推进任务，然后立刻执行它（写文件、改文件、跑命令，或用 todo 更新进度）。已经足够回答时就基于现有信息给出结论并交付。不要只把计划再说一遍。"
 
 const unfinishedTodoNudge = "[系统] 任务清单里还有未完成（pending/in_progress）的步骤，但本回合已经准备结束了。请核对清单：还没做的步骤现在做完；确实无法完成或不该做的步骤，用 todo update 显式标成 skipped 并在回答里说明原因。不要把没做的事标成 done。"
 
@@ -198,9 +204,10 @@ func (pg *progressGuard) nudge(asst *core.Message, inPlan, hasTodo, todoOpen boo
 	return "", ""
 }
 
-// step folds one executed step into the turn's progress state. It returns a
-// conclude reason when the turn has gone too many steps without progress, or
-// nudge=true when the no-progress correction should be injected.
+// step folds one executed step into the turn's progress state. It returns the
+// correction to inject (empty when none) and the notice to show with it. A stuck
+// turn is never concluded here: the correction is a nudge that asks the model to
+// focus on its goal and act, while the turn's other ceilings still bound it.
 //
 // The thresholds are deliberately generous — they are meant to catch a model that
 // is clearly stuck, not a long turn. A retrieval agent that reads forty sources
@@ -208,7 +215,7 @@ func (pg *progressGuard) nudge(asst *core.Message, inPlan, hasTodo, todoOpen boo
 // that has no plan yet (not tracked), a turn with a plan that has stopped moving
 // (noProgress after planning), and the "all talk, no action" plane above. The
 // call and step ceilings still bound the long ones.
-func (pg *progressGuard) step(ran, madeProgress bool, todo string) (concludeReason string, nudge bool) {
+func (pg *progressGuard) step(ran, madeProgress bool, todo string) (nudge, notice string) {
 	if ran {
 		pg.looked = true
 	}
@@ -221,7 +228,7 @@ func (pg *progressGuard) step(ran, madeProgress bool, todo string) (concludeReas
 		pg.sawProgress = true
 		pg.noProgress = 0
 		pg.emptyStreak = 0
-		return "", false
+		return "", ""
 	}
 	if !madeProgress {
 		// A step that failed rather than merely read. The same-call failure guard
@@ -234,15 +241,15 @@ func (pg *progressGuard) step(ran, madeProgress bool, todo string) (concludeReas
 	if !pg.todoSeen {
 		// No plan exists, so "no progress" has no target yet: the plan gate is the
 		// answer for that, not the streak.
-		return "", false
+		return "", ""
 	}
-	if pg.noProgress >= noProgressConcludeAt {
-		return fmt.Sprintf("连续 %d 步没有实际进展。", pg.noProgress), false
-	}
-	if pg.emptyStreak == emptyNudgeAt && pg.nudges < maxNoProgressNudges {
+	if pg.nudges < maxNoProgressNudges && pg.emptyStreak >= emptyNudgeAt {
 		pg.nudges++
 		pg.emptyStreak = 0
-		return "", true
+		if pg.noProgress >= noProgressFocusAt {
+			return noProgressFocusNudge, fmt.Sprintf("连续 %d 步没有实际进展，已注入聚焦目标提示", pg.noProgress)
+		}
+		return noProgressNudge, fmt.Sprintf("连续 %d 步没有实际进展，已注入纠偏提示", pg.noProgress)
 	}
-	return "", false
+	return "", ""
 }

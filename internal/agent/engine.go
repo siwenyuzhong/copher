@@ -1152,19 +1152,17 @@ turn:
 					break
 				}
 			}
-			if concludeReason, nudge := pg.step(ranAny, stepMadeProgress(ran, toolMap), todoSnapshot(ctx, e.tasks, h)); concludeReason != "" {
-				conclude(concludeReason)
-			} else if nudge {
+			if nudge, notice := pg.step(ranAny, stepMadeProgress(ran, toolMap), todoSnapshot(ctx, e.tasks, h)); nudge != "" {
 				h.AppendMessage(&core.Message{
 					ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
 					Agent: agentName, Model: model,
 					Parts: []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone,
-						Text: noProgressNudge}},
+						Text: nudge}},
 					CreatedAt: time.Now().UTC(),
 				})
 				h.Emit(core.EvNotice, map[string]any{
 					"level":   "warn",
-					"message": fmt.Sprintf("连续 %d 步没有实际进展，已注入纠偏提示", emptyNudgeAt),
+					"message": notice,
 				})
 			}
 		}
