@@ -28,6 +28,7 @@ import { fmtDur, fmtWhen, shortRef } from "@/lib/format";
 import { rawURL } from "@/lib/media";
 import { ProcessRows } from "./ProcessRows";
 import { liveRows } from "@/lib/process";
+import { currentActivity } from "@/lib/activity";
 import { useStore } from "@/store/useStore";
 import { BotBrandIcon, hasBotBrandIcon } from "./panels/BotBrandIcon";
 import { botForAgent } from "@/lib/workgroup";
@@ -672,10 +673,16 @@ function SubagentToolCard({ part, live }: { part: Part; live: boolean }) {
 // 攒首词）时，回答的位置放的是它。那颗圈和侧栏会话历史里"这条正在跑"是同一只 Loader——
 // 从发出指令到开始出字，屏幕上自始至终是同一种转法。
 function ThinkingCaret() {
+  const t = useStore((s) => s.t);
+  const messages = useStore((s) => s.messages);
+  const a = currentActivity(messages);
   return (
-    <div className="flex items-center gap-2 py-1 text-[12px] text-faint">
+    <div className="flex min-w-0 items-center gap-2 py-1 text-[12px] text-faint">
       <Spin className="text-accent"><Loader size={12} /></Spin>
-      <span className="anim-fade">…</span>
+      <span key={a.label} className="anim-fade min-w-0 truncate">
+        {t(a.label, { tool: a.tool || "tool" })}
+        {a.detail ? <span className="text-faint/70"> · {a.detail}</span> : null}
+      </span>
     </div>
   );
 }

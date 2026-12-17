@@ -20,6 +20,7 @@ import type { Key } from "@/lib/i18n";
 import { useStore, inflightList } from "@/store/useStore";
 import { isDesktopNative } from "@/lib/desktop";
 import { liveTool } from "@/lib/stream";
+import { currentActivity } from "@/lib/activity";
 import type { Message, TaskItem, ToolPartState } from "@/lib/types";
 
 const HISTORY_BATCH = 40;
@@ -494,6 +495,9 @@ function ChatSkeleton() {
 // 换成真内容时不跳位。那颗圈与侧栏会话历史里"这条正在跑"用的是同一只 Loader ——
 // 发出去之后和任务进行时，看到的是同一种"活着"。
 function TurnPending() {
+  const t = useStore((s) => s.t);
+  const messages = useStore((s) => s.messages);
+  const a = currentActivity(messages);
   return (
     <div className="anim-fade my-4 flex gap-2.5">
       <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-[6px]">
@@ -501,8 +505,12 @@ function TurnPending() {
       </div>
       {/* 圈要落在头像的正中间：那一格和头像同高（24px，连同 mt-0.5 的起笔），
           内容居中 —— 之前裸贴在格子顶上，读起来是浮在头像上方 */}
-      <div className="mt-0.5 flex h-6 min-w-0 flex-1 items-center">
+      <div className="mt-0.5 flex h-6 min-w-0 flex-1 items-center gap-2 text-[12px] text-faint">
         <Spin className="text-accent"><Loader size={12} /></Spin>
+        <span key={a.label} className="anim-fade min-w-0 truncate">
+          {t(a.label, { tool: a.tool || "tool" })}
+          {a.detail ? <span className="text-faint/70"> · {a.detail}</span> : null}
+        </span>
       </div>
     </div>
   );
