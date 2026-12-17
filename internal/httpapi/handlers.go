@@ -563,35 +563,18 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	all := a.Messages()
 	limit := queryInt(r, "limit", 0)
 	if limit <= 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"messages": all, "hasMore": false})
+		// Older clients (and the CLI) still read the whole transcript.
+		writeJSON(w, http.StatusOK, map[string]any{"messages": a.Messages(), "hasMore": false})
 		return
 	}
-	end := len(all)
-	if before := strings.TrimSpace(r.URL.Query().Get("before")); before != "" {
-		idx := -1
-		for i, m := range all {
-			if m != nil && m.ID == before {
-				idx = i
-				break
-			}
-		}
-		if idx >= 0 {
-			end = idx
-		}
-	}
-	start := end - limit
-	if start < 0 {
-		start = 0
-	}
-	if start > end {
-		start = end
-	}
+	// Clone only the requested window: the paged path used to deep-copy the
+	// entire transcript before slicing off everything but the last N messages.
+	page, hasMore := a.MessagesPage(limit, strings.TrimSpace(r.URL.Query().Get("before")))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"messages": all[start:end],
-		"hasMore":  start > 0,
+		"messages": page,
+		"hasMore":  hasMore,
 	})
 }
 

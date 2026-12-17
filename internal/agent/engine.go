@@ -1971,12 +1971,12 @@ func (e *Engine) contextLimit(ref string) int {
 // session would look full forever. A model whose real window is smaller than the
 // configured one only shows it in the tokens it counted, so the occupancy of the
 // last request counts too.
-func (e *Engine) overWindow(h core.Host, model, system, promptText string, headroom int) bool {
-	if !e.cfg.Compaction.Auto || len(h.Messages()) == 0 {
+func (e *Engine) overWindow(h core.Host, msgs []*core.Message, model, system, promptText string, headroom int) bool {
+	if !e.cfg.Compaction.Auto || len(msgs) == 0 {
 		return false
 	}
 	limit := e.contextLimit(model)
-	sent := e.windowTokens(h.Messages()) + provider.EstimateTokens(promptText) +
+	sent := e.windowTokens(msgs) + provider.EstimateTokens(promptText) +
 		provider.EstimateTokens(system)
 	return sent+headroom > limit || h.Meta().Usage.ContextTokens+headroom > limit
 }
@@ -1986,7 +1986,7 @@ func (e *Engine) overWindow(h core.Host, model, system, promptText string, headr
 // stays over the limit must not summarize again on every step.
 func (e *Engine) compactNow(ctx context.Context, h core.Host, model, system, promptText string, headroom int, triedAt *int) {
 	msgs := h.Messages()
-	if len(msgs) == *triedAt || !e.overWindow(h, model, system, promptText, headroom) {
+	if len(msgs) == *triedAt || !e.overWindow(h, msgs, model, system, promptText, headroom) {
 		return
 	}
 	*triedAt = len(msgs)

@@ -404,6 +404,33 @@ func (a *Actor) Messages() []*core.Message {
 	return out
 }
 
+// MessagesPage returns the last `limit` messages, optionally ending just before
+// the message with id `before`. It clones only the returned window, so the
+// /messages?limit=N path no longer deep-copies the whole transcript first.
+// hasMore reports whether anything was left out at the front.
+func (a *Actor) MessagesPage(limit int, before string) ([]*core.Message, bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	end := len(a.messages)
+	if before != "" {
+		for i, m := range a.messages {
+			if m != nil && m.ID == before {
+				end = i
+				break
+			}
+		}
+	}
+	start := end - limit
+	if start < 0 {
+		start = 0
+	}
+	out := make([]*core.Message, 0, end-start)
+	for _, m := range a.messages[start:end] {
+		out = append(out, m.Clone())
+	}
+	return out, start > 0
+}
+
 // Touch updates the last-used timestamp.
 func (a *Actor) Touch() {
 	a.mu.Lock()
