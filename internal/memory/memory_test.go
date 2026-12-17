@@ -142,3 +142,44 @@ func TestRenderListNamesIDs(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestSearchCJKPartialPhrase(t *testing.T) {
+	// A Chinese query should find a note that shares part of the phrase even when
+	// the full run is absent (bigram overlap), and an unrelated note must not hit.
+	notes := []Memory{
+		note("mem_1", "七牛上传图片报错 612，改成本地磁盘存储", KindGotcha),
+		note("mem_2", "部署密钥放在 vault 里, 不要写进 .env", KindFact),
+	}
+	got := Search(notes, "上传图片报错", 0)
+	if len(got) != 1 || got[0].ID != "mem_1" {
+		t.Fatalf("CJK partial phrase search = %#v, want mem_1", got)
+	}
+	if hits := Search(notes, "七牛上传图片报错 612", 0); len(hits) != 1 || hits[0].ID != "mem_1" {
+		t.Fatalf("full CJK phrase search = %#v, want mem_1", hits)
+	}
+	if hits := Search(notes, "无关查询", 0); hits != nil {
+		t.Fatalf("unrelated CJK query returned %#v", hits)
+	}
+}
+
+func TestRankDemotesStaleNotes(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fresh := note("mem_fresh", "fresh", KindFact)
+	fresh.UpdatedAt = base
+	stale := note("mem_stale", "stale", KindFact)
+	stale.UpdatedAt = base.Add(-2 * staleAfter)
+	pinnedStale := note("mem_pin", "pinned stale", KindFact)
+	pinnedStale.UpdatedAt = base.Add(-3 * staleAfter)
+	pinnedStale.Pinned = true
+
+	got := Rank([]Memory{stale, pinnedStale, fresh})
+	if got[0].ID != "mem_pin" {
+		t.Fatalf("first = %s, want pinned mem_pin", got[0].ID)
+	}
+	if got[1].ID != "mem_fresh" {
+		t.Fatalf("second = %s, want fresh mem_fresh (stale demoted)", got[1].ID)
+	}
+	if got[2].ID != "mem_stale" {
+		t.Fatalf("third = %s, want stale mem_stale", got[2].ID)
+	}
+}

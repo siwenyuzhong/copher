@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // The decision log is the third memory pillar the context articles describe:
@@ -138,8 +139,20 @@ func appendDecisionLog(workdir, block string) error {
 		return nil
 	}
 	path := decisionLogPath(workdir)
-	existing, _ := os.ReadFile(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	// The read-modify-write below must be atomic across processes: two sessions
+	// folding at once would otherwise each read the same old file and the second
+	// write would drop the first's decisions. Best-effort still applies — a lock
+	// we cannot take in time is logged by the caller and the fold is not undone.
+	release, err := acquireFileLock(decisionLogLockPath(workdir), 5*time.Second, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	defer release()
 
+	existing, _ := os.ReadFile(path)
 	var bullets []string
 	seen := map[string]bool{}
 	add := func(text string) {
@@ -174,9 +187,6 @@ func appendDecisionLog(workdir, block string) error {
 		b.WriteString("- ")
 		b.WriteString(t)
 		b.WriteString("\n")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
 	}
 	return os.WriteFile(path, []byte(b.String()), 0o644)
 }

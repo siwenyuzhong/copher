@@ -626,8 +626,10 @@ type Memory struct {
 	// project with thousands of notes still answers a turn in one query.
 	MaxEntries int `json:"maxEntries"`
 	// AutoCapture asks the model to distill one durable note at the end of a turn.
-	// Opt-in: it costs one extra small-model call per turn. Injection is always
-	// automatic when notes exist; only the writing side is opt-in.
+	// On by default: notes are what make later sessions cheaper, and the capture call
+	// uses the small model on a capped tail so its cost stays bounded. Set it to false
+	// to stop writing notes automatically; injection is always automatic when notes
+	// exist, so turning capture off never hides notes already saved.
 	AutoCapture bool `json:"autoCapture"`
 }
 
@@ -1588,9 +1590,10 @@ func Default() *Config {
 			MaxSessions:  100,
 		},
 		Memory: Memory{
-			Enabled:    true,
-			MaxTokens:  1200,
-			MaxEntries: 200,
+			Enabled:     true,
+			MaxTokens:   1200,
+			MaxEntries:  200,
+			AutoCapture: true,
 		},
 		// Off, with no model: the event door opens only for an operator who picks
 		// the filter as well, and there is nothing safe to default it to.
