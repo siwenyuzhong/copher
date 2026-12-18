@@ -829,8 +829,10 @@ export function Sidebar() {
         })()}
 
         {/* 后台任务：完成与失败两组与历史任务分类同一套头部——可折叠，可整组删除。
-            watch-task 等 notice 没有 sessionID，仍留在「失败」组里，不按会话过滤。 */}
-        {[
+            watch-task 等 notice 没有 sessionID，仍留在「失败」组里，不按会话过滤。
+            它们归「任务历史」范围，画在所有历史分组之后（最下面）；收起「任务历史」时
+            一并收纳——它们不在 groups.map 的 i > historyIndex 过滤路径上，得自己看 histFolded。 */}
+        {histFolded && !searching ? null : [
           { key: "completed", label: t("tasks.groupCompleted"), icon: CheckCircle2, tasks: visibleDone, done: true },
           { key: "failed", label: t("tasks.failedTasks"), icon: XCircle, tasks: visibleFailed, done: false },
         ].map((group) =>
