@@ -22,15 +22,17 @@ export function BotChatter({ feeds, sessionID }: { feeds: SubagentFeed[]; sessio
         const member = botId ? dialog?.members.find((m) => m.botId === botId) : undefined;
         // 群任务里能对上成员就报 Bot 名，否则退回 agent 名（非群会话的子代理）。
         const who = member?.name || botId || feed.agent;
+        // 正文/思考都完整保留，不再只留结尾：生命周期内可在定高区域里上下滚动回看。
         const text = (feed.text || "").trim();
-        // 已收尾却没有留下正文的 feed（只跑了工具、答案走父消息汇总）不占位置：
+        const reasoning = (feed.reasoning || "").trim();
+        // 已收尾却没有留下任何内容（只跑了工具、答案走父消息汇总）不占位置：
         // 画一个空气泡比不画更让人以为这个 Bot 什么也没干。
-        if (feed.finished && !text) return null;
+        if (feed.finished && !text && !reasoning) return null;
         const trail = feed.trail[feed.trail.length - 1];
         // 认领：feed 刚冒头、正文还没来，先发一条「{who} 接单」的冒头气泡，让对话里
         // 看得清「谁接了活」；正文随后流进来时它自然接上，不再让对话里只出现一行
         // 思考过程里的委派自述。
-        const claiming = !text && !feed.finished && !feed.waiting;
+        const claiming = !text && !reasoning && !feed.finished && !feed.waiting;
         return (
           <div key={feed.sessionID} className="my-3 flex gap-2.5">
             <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-[6px]" title={feed.agent}>
@@ -43,7 +45,9 @@ export function BotChatter({ feeds, sessionID }: { feeds: SubagentFeed[]; sessio
             <div className="min-w-0 flex-1">
               <div className="mb-1 flex items-center gap-2 text-[10.5px] text-faint">
                 <span className="font-medium text-muted">{who}</span>
-                {!feed.finished ? (
+                {feed.waiting ? (
+                  <span className="text-warn">等待确认</span>
+                ) : !feed.finished ? (
                   <Spin className="text-accent">
                     <Loader size={10} />
                   </Spin>
@@ -52,7 +56,7 @@ export function BotChatter({ feeds, sessionID }: { feeds: SubagentFeed[]; sessio
                 )}
                 {trail && !feed.finished ? <span className="truncate font-mono">{trail}</span> : null}
               </div>
-              {/* 认领冒头：正文还没来、正文还没来，先立一条「{who} 接单」的小气泡，
+              {/* 认领冒头：正文还没来，先立一条「{who} 接单」的小气泡，
                   让对话里看得清谁接了活；正文流进来时它自然接上，不再让对话里只出现
                   一行思考过程里的委派自述。 */}
               {claiming ? (
@@ -61,12 +65,24 @@ export function BotChatter({ feeds, sessionID }: { feeds: SubagentFeed[]; sessio
                   <span>接单</span>
                 </div>
               ) : null}
-              {/* 正文最长会攒到 6000 字；不给高度上限的话，一个话多的子代理会把
-                  整条对话一直往下顶，翻不到后面的消息。钉一个上限、内容在里面滚，
-                  行高就固定了。与 ToolCard 里那段 pre 的 160px 是同一种取舍。 */}
-              <div className="max-h-[200px] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-line/60 bg-surface/60 px-2.5 py-1.5 text-[12px] leading-5 text-fg/90">
-                {text || (feed.waiting ? "在等你确认…" : "正在执行…")}
-              </div>
+              {/* 思考与输出都完整保留，在定高区域里各自滚动：
+                  过去整段文字被截到只剩结尾，过程中产生的思考从顶部不断消失，
+                  生命周期结束只能看到最后一段输出。这里不再截字，容器固定高度、
+                  内容在里面上下滚动，agent 从头到尾想过什么、说过什么都能翻到。 */}
+              {reasoning ? (
+                <div title="思考过程" className="mb-1.5 max-h-[160px] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-line/50 bg-sunken/40 px-2.5 py-1.5 text-[11.5px] leading-5 text-faint">
+                  {reasoning}
+                </div>
+              ) : null}
+              {text ? (
+                <div className="max-h-[220px] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-line/60 bg-surface/60 px-2.5 py-1.5 text-[12px] leading-5 text-fg/90">
+                  {text}
+                </div>
+              ) : feed.waiting ? (
+                <div className="max-h-[220px] overflow-y-auto rounded-lg border border-line/60 bg-surface/60 px-2.5 py-1.5 text-[12px] leading-5 text-fg/90">
+                  在等你确认…
+                </div>
+              ) : null}
             </div>
           </div>
         );

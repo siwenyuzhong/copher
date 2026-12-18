@@ -675,7 +675,9 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
         </div>
       ) : null}
 
-      {/* 输入卡两行：上行是 附件 + 文本，下行是左边工作区目录、右边发送（和等待/中断）。
+      {/* 输入卡两行：上行是纯文本，下行是左边工作区目录 + 附件 + 收起按钮、右边发送（和等待/中断）。
+          附件按钮放在下行、收起按钮前面：首次打开时 C 区欢迎页把 B 区挤窄，附件若留在
+          上行会掉到文本中间；挪到这行有固定宽度，不会再被挤跑。
           目录留在框内而不是挂到框外：右栏固定 440px 会把中间列整个挤窄，框外那排带
           flex-wrap 的（模型/agent/权限档位）容不下它，被挤到第二行的总是它；框内这行不
           wrap，路径只会截断 */}
@@ -808,14 +810,6 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
         ) : null}
         <div className="flex items-end gap-2">
           <input ref={fileRef} type="file" multiple className="hidden" onChange={(e) => pickFiles(e.target.files)} />
-          <button
-            onClick={() => fileRef.current?.click()}
-            className="mb-1 shrink-0 rounded-lg p-1.5 text-faint transition-colors hover:bg-raised hover:text-fg"
-            title={t("composer.attach")}
-          >
-            <Paperclip size={15} />
-          </button>
-
           <textarea
             ref={areaRef}
             rows={1}
@@ -964,6 +958,15 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
                   : shownDir.split("/").filter(Boolean).slice(-2).join("/") || "/"}
               </span>
             </span>
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-raised hover:text-fg"
+              title={t("composer.attach")}
+              aria-label={t("composer.attach")}
+            >
+              <Paperclip size={15} />
+            </button>
             <button
               type="button"
               onClick={() => setCollapsed(true)}

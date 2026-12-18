@@ -841,6 +841,18 @@ func (m *Manager) spawn(ctx context.Context, parent core.Session, agentName, pro
 			go streamProgress(sub, child, opts, stop)
 			defer func() { close(stop); a.Unsubscribe(sub) }()
 		}
+		// A child sends no terminal event of its own through streamProgress: that relay
+		// only forwards part/tool deltas and waits. Without this, the parent's live feed
+		// never learns the child finished and keeps drawing a spinner for a delegate that
+		// already answered — the review path emits the same "state=done" explicitly, and a
+		// normal fan-out has to as well. Deferred so it fires on every exit (answer,
+		// error, cancel), keyed by the same session id the progress deltas carried.
+		defer func() {
+			opts.OnDelta(core.SubagentDelta{
+				RootCallID: opts.RootCallID, SessionID: child.ID, Agent: child.Agent,
+				Kind: "state", Payload: map[string]any{"state": "done"},
+			})
+		}()
 	}
 
 	done := make(chan struct{})

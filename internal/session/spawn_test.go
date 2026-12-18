@@ -248,6 +248,7 @@ func TestSpawnStreamsProgressWithoutTouchingHistory(t *testing.T) {
 	if len(got) == 0 {
 		t.Fatal("no progress was forwarded")
 	}
+	finished := false
 	for _, d := range got {
 		if d.RootCallID != "call_root" {
 			t.Fatalf("delta lost its call id: %+v", d)
@@ -258,6 +259,16 @@ func TestSpawnStreamsProgressWithoutTouchingHistory(t *testing.T) {
 		if d.Agent != "general" {
 			t.Fatalf("delta agent = %q", d.Agent)
 		}
+		// The child's last delta must announce it finished; without this the parent's
+		// live feed keeps spinning after the delegate already answered.
+		if d.Kind == "state" {
+			if p, _ := d.Payload.(map[string]any); p["state"] == "done" {
+				finished = true
+			}
+		}
+	}
+	if !finished {
+		t.Fatal("no terminal state=done was forwarded for the finished child")
 	}
 	if !strings.Contains(res.Text, "看图") {
 		t.Fatalf("result text = %q", res.Text)

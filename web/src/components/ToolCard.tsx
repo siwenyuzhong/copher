@@ -262,9 +262,14 @@ export function ToolCard({ tool, live, feeds }: { tool: ToolPartState; live?: bo
                         </span>
                       </div>
                     ))}
+                    {feed.reasoning ? (
+                      <pre className="!m-0 mt-1 max-h-[160px] overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.5] text-faint">
+                        {feed.reasoning}
+                      </pre>
+                    ) : null}
                     {feed.text ? (
                       <pre className="!m-0 mt-1 max-h-[160px] overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.5] text-faint">
-                        {feed.text.slice(-1500)}
+                        {feed.text}
                         {live && active ? <i className="stream-ring" aria-hidden="true" /> : null}
                       </pre>
                     ) : null}

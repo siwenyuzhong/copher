@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Copher 架构拓扑 · 面试讲解图</title>
+<style>
+  :root {
+    --bg: #0f1420;
+    --panel: #161d2c;
+    --panel-2: #1b2436;
+    --card: #1d2739;
+    --card-border: #2b3a52;
+    --text: #e8edf6;
+    --muted: #93a4be;
+    --entry: #4f8cff;
+    --service: #a06bff;
+    --core: #ff9f43;
+    --cap: #2dd4bf;
+    --store: #34d399;
+    --edge: #5b6f8c;
+    --edge-hot: #ffd166;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(1200px 600px at 50% -10%, #1a2335 0%, var(--bg) 60%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    padding: 24px 20px 48px;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: .3px; }
+  .caption { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 16px; align-items: center;
+    background: var(--panel); border: 1px solid var(--card-border);
+    border-radius: 12px; padding: 10px 14px; margin-bottom: 18px; font-size: 12px;
+  }
+  .legend .item { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .line { width: 26px; height: 0; border-top: 2px solid var(--edge); display: inline-block; }
+  .line.dash { border-top-style: dashed; }
+  .legend .sep { width: 1px; height: 18px; background: var(--card-border); }
+
+  .canvas {
+    position: relative;
+    width: 900px;
+    min-width: 720px;
+    height: 780px;
+    margin: 0 auto;
+    overflow: hidden;
+  }
+  .band {
+    position: absolute; left: 0; right: 0;
+    border: 1px dashed #24314a; border-radius: 14px;
+    background: rgba(255,255,255,.012);
+  }
+  .band-label {
+    position: absolute; left: 12px; top: 8px;
+    font-size: 11px; letter-spacing: 1px; color: #6f829e; text-transform: uppercase;
+  }
+  svg.edges { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; }
+  svg.edges path { fill: none; stroke: var(--edge); stroke-width: 1.8; transition: stroke .16s, opacity .16s, stroke-width .16s; }
+  svg.edges path.dash { stroke-dasharray: 6 5; }
+  svg.edges path.hot { stroke: var(--edge-hot); stroke-width: 2.8; }
+  svg.edges path.faded { opacity: .12; }
+  .elabel {
+    position: absolute; z-index: 2; font-size: 10.5px; color: var(--muted);
+    background: var(--bg); padding: 1px 5px; border-radius: 5px; white-space: nowrap;
+    transition: opacity .16s, color .16s;
+  }
+  .elabel.hot { color: var(--edge-hot); }
+  .elabel.faded { opacity: .1; }
+
+  .node {
+    position: absolute; z-index: 3;
+    width: 180px; min-height: 76px;
+    background: var(--card); border: 1px solid var(--card-border);
+    border-radius: 12px; padding: 11px 13px 11px 15px;
+    box-shadow: 0 6px 18px rgba(0,0,0,.28);
+    cursor: default; transition: transform .16s ease-out, box-shadow .16s, opacity .16s, border-color .16s;
+  }
+  .node::before {
+    content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px;
+    border-radius: 3px; background: var(--accent, #888);
+  }
+  .node:hover { transform: translateY(-2px); box-shadow: 0 10px 26px rgba(0,0,0,.4); border-color: var(--accent, #888); z-index: 6; }
+  .node.faded { opacity: .28; }
+  .node .t { font-size: 13.5px; font-weight: 600; margin-bottom: 4px; }
+  .node .s { font-size: 10.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.45; }
+  .node.wide { width: 240px; }
+  .role-entry   { --accent: var(--entry); }
+  .role-service { --accent: var(--service); }
+  .role-core    { --accent: var(--core); }
+  .role-cap     { --accent: var(--cap); }
+  .role-store   { --accent: var(--store); }
+  .node.role-core { background: linear-gradient(135deg, #2a2133, #1d2739); border-color: #6b4a2a; }
+
+  .foot { color: var(--muted); font-size: 11px; text-align: center; margin-top: 14px; }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+  <h1>Copher 架构拓扑 · 一次对话是怎么跑通的</h1>
+  <p class="caption">从三端入口 → 应用/网关 → Agent 引擎 → 能力层 → 持久化。实线为同步调用，虚线为事件/流式；悬停任一节点可高亮它的直连关系。</p>
+
+  <div class="legend">
+    <span class="item"><i class="swatch" style="background:var(--entry)"></i>入口 / 客户端</span>
+    <span class="item"><i class="swatch" style="background:var(--service)"></i>应用 / 网关</span>
+    <span class="item"><i class="swatch" style="background:var(--core)"></i>核心引擎</span>
+    <span class="item"><i class="swatch" style="background:var(--cap)"></i>能力层</span>
+    <span class="item"><i class="swatch" style="background:var(--store)"></i>持久化</span>
+    <span class="sep"></span>
+    <span class="item"><i class="line"></i>同步调用</span>
+    <span class="item"><i class="line dash"></i>事件 / 流</span>
+  </div>
+
+  <div class="canvas" id="canvas">
+    <!-- layer bands -->
+    <div class="band" style="top:48px;height:104px;"><span class="band-label">客户端 / 入口</span></div>
+    <div class="band" style="top:194px;height:104px;"><span class="band-label">应用 / 网关层</span></div>
+    <div class="band" style="top:344px;height:100px;"><span class="band-label">核心引擎</span></div>
+    <div class="band" style="top:504px;height:104px;"><span class="band-label">能力层</span></div>
+    <div class="band" style="top:654px;height:96px;"><span class="band-label">持久化</span></div>
+
+    <!-- edges -->
+    <svg class="edges" viewBox="0 0 900 780" preserveAspectRatio="none">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="#5b6f8c" stroke="none"/>
+        </marker>
+        <marker id="arrowhot" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="#ffd166" stroke="none"/>
+        </marker>
+      </defs>
+      <g id="edgeGroup">
+        <path id="e1" data-a="cli" data-b="actor" d="M130 140 C130 182, 270 168, 270 210" marker-end="url(#arrow)"/>
+        <path id="e2" data-a="web" data-b="httpapi" d="M440 140 C440 182, 610 168, 610 210" marker-end="url(#arrow)"/>
+        <path id="e3" data-a="desktop" data-b="httpapi" d="M750 140 C750 182, 610 168, 610 210" marker-end="url(#arrow)"/>
+        <path id="e4" data-a="actor" data-b="engine" d="M270 286 C270 332, 400 318, 400 360" marker-end="url(#arrow)"/>
+        <path id="e5" data-a="httpapi" data-b="engine" d="M610 286 C610 332, 500 318, 500 360" marker-end="url(#arrow)"/>
+        <path id="e6" data-a="engine" data-b="provider" d="M390 444 C390 492, 130 478, 130 520" marker-end="url(#arrow)"/>
+        <path id="e7" data-a="engine" data-b="tools" d="M450 444 C450 486, 440 496, 440 520" marker-end="url(#arrow)"/>
+        <path id="e8" data-a="tools" data-b="engine" d="M530 548 C612 548, 612 402, 573 392" marker-end="url(#arrow)"/>
+        <path id="e9" data-a="engine" data-b="bus" class="dash" d="M510 444 C510 492, 750 478, 750 520" marker-end="url(#arrow)"/>
+        <path id="e10" data-a="bus" data-b="httpapi" class="dash" d="M690 520 C690 412, 652 348, 652 286" marker-end="url(#arrow)"/>
+        <path id="e11" data-a="bus" data-b="store" class="dash" d="M750 596 C750 642, 520 628, 520 670" marker-end="url(#arrow)"/>
+        <path id="e12" data-a="tools" data-b="store" class="dash" d="M360 596 C360 644, 380 630, 380 670" marker-end="url(#arrow)"/>
+      </g>
+    </svg>
+
+    <!-- edge labels -->
+    <span class="elabel" data-for="e1" style="left:168px;top:166px;">Prompt</span>
+    <span class="elabel" data-for="e2" style="left:492px;top:166px;">HTTP</span>
+    <span class="elabel" data-for="e3" style="left:672px;top:166px;">sidecar HTTP</span>
+    <span class="elabel" data-for="e4" style="left:296px;top:308px;">runner.Run</span>
+    <span class="elabel" data-for="e5" style="left:524px;top:308px;">Actor.Prompt</span>
+    <span class="elabel" data-for="e6" style="left:212px;top:470px;">Stream（重试/退避）</span>
+    <span class="elabel" data-for="e7" style="left:452px;top:484px;">gate / runTools</span>
+    <span class="elabel" data-for="e8" style="left:590px;top:462px;">结果回写</span>
+    <span class="elabel" data-for="e9" style="left:592px;top:486px;">emit（async）</span>
+    <span class="elabel" data-for="e10" style="left:660px;top:400px;">SSE 回放</span>
+    <span class="elabel" data-for="e11" style="left:596px;top:632px;">persist</span>
+    <span class="elabel" data-for="e12" style="left:300px;top:632px;">日志</span>
+
+    <!-- nodes: 入口 -->
+    <div class="node role-entry" id="cli" style="left:40px;top:64px;">
+      <div class="t">CLI / TUI</div>
+      <div class="s">cmd/copher/main.go<br>bubbletea · runCommand</div>
+    </div>
+    <div class="node role-entry" id="web" style="left:350px;top:64px;">
+      <div class="t">Web UI</div>
+      <div class="s">Next.js 静态导出<br>zustand · xterm</div>
+    </div>
+    <div class="node role-entry" id="desktop" style="left:660px;top:64px;">
+      <div class="t">Desktop</div>
+      <div class="s">Tauri sidecar<br>server.rs:256</div>
+    </div>
+
+    <!-- nodes: 应用/网关 -->
+    <div class="node role-service" id="actor" style="left:170px;top:210px;">
+      <div class="t">Actor / 会话管理</div>
+      <div class="s">app.New · Actor.Prompt<br>session/actor.go:711</div>
+    </div>
+    <div class="node role-service" id="httpapi" style="left:510px;top:210px;">
+      <div class="t">HTTP API + SSE</div>
+      <div class="s">routes() server.go:150<br>token 认证 :309</div>
+    </div>
+
+    <!-- nodes: 核心 -->
+    <div class="node role-core wide" id="engine" style="left:330px;top:360px;height:84px;">
+      <div class="t">Agent Engine · Engine.Run</div>
+      <div class="s">engine.go:254 · turn/stream loop<br>consume → runTools → buildRequest（循环）</div>
+    </div>
+
+    <!-- nodes: 能力层 -->
+    <div class="node role-cap" id="provider" style="left:40px;top:520px;">
+      <div class="t">Provider Registry</div>
+      <div class="s">openai/anthropic/<br>gemini/fake · :211</div>
+    </div>
+    <div class="node role-cap" id="tools" style="left:350px;top:520px;">
+      <div class="t">Tools + gate</div>
+      <div class="s">45+ 工具 · tools.go:259<br>校验·hook·权限</div>
+    </div>
+    <div class="node role-cap" id="bus" style="left:660px;top:520px;">
+      <div class="t">event.Bus</div>
+      <div class="s">内存环形 · Last-Event-ID<br>80ms 快照合并</div>
+    </div>
+
+    <!-- nodes: 持久化 -->
+    <div class="node role-store wide" id="store" style="left:330px;top:670px;">
+      <div class="t">SQLite Store</div>
+      <div class="s">16 表 · WAL · modernc.org/sqlite<br>session_owners + 心跳（跨进程同源）</div>
+    </div>
+  </div>
+
+  <div class="foot">治理（权限/沙箱/脱敏）焊在 gate 与引擎里 · 事件日志 + SQLite 是单一事实来源 · 三端共享同一会话库</div>
+
+<script>
+  (function () {
+    var canvas = document.getElementById('canvas');
+    var nodes = Array.prototype.slice.call(canvas.querySelectorAll('.node'));
+    var paths = Array.prototype.slice.call(canvas.querySelectorAll('#edgeGroup path'));
+    var labels = Array.prototype.slice.call(canvas.querySelectorAll('.elabel'));
+
+    function byId(id) { return document.getElementById(id); }
+
+    function clear() {
+      nodes.forEach(function (n) { n.classList.remove('faded'); });
+      paths.forEach(function (p) { p.classList.remove('hot', 'faded'); p.setAttribute('marker-end', 'url(#arrow)'); });
+      labels.forEach(function (l) { l.classList.remove('hot', 'faded'); });
+    }
+
+    function focus(nodeId) {
+      var connected = paths.filter(function (p) {
+        return p.dataset.a === nodeId || p.dataset.b === nodeId;
+      });
+      var connectedIds = {};
+      connected.forEach(function (p) { connectedIds[p.id] = true; });
+      var alsoNodes = {};
+      connected.forEach(function (p) { alsoNodes[p.dataset.a] = true; alsoNodes[p.dataset.b] = true; });
+
+      nodes.forEach(function (n) { if (n.id !== nodeId && !alsoNodes[n.id]) n.classList.add('faded'); });
+      paths.forEach(function (p) {
+        if (connectedIds[p.id]) {
+          p.classList.add('hot');
+          p.setAttribute('marker-end', 'url(#arrowhot)');
+        } else {
+          p.classList.add('faded');
+        }
+      });
+      labels.forEach(function (l) {
+        var forId = l.dataset.for;
+        if (connectedIds[forId]) l.classList.add('hot');
+        else l.classList.add('faded');
+      });
+    }
+
+    nodes.forEach(function (n) {
+      n.addEventListener('mouseenter', function () { focus(n.id); });
+      n.addEventListener('mouseleave', clear);
+    });
+  })();
+</script>
+</body>
+</html>

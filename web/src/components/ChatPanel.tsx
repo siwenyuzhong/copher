@@ -664,8 +664,12 @@ function RunningHint() {
           (f.rootCallID.startsWith("review:") ? { state: f.finished ? "done" : "running", current: true } : undefined)
         : undefined,
     }))
-    .filter((r) => !!r.call && (isLive(r.call.state) || r.call.current));
-  const runningN = deleg.filter((r) => r.call && isLive(r.call.state)).length;
+    .filter((r) => !!r.call && (isLive(r.call.state) || r.call.current || r.feed.finished));
+  // 一个 agent 完成与否由孩子自己的 finished 信号说了算（后端在 spawn 收尾时明发），
+  // 而不是父级工具卡的 state —— 并发 fan-out 共用一个 subagent 调用，父卡还在 running
+  // 时其中几个孩子已经干完了。按 feed.finished 数，list 里「1 运行中 / 3 已完成」才和
+  // 对话框里的图标对得上。
+  const runningN = deleg.filter((r) => r.feed && !r.feed.finished && r.call && isLive(r.call.state)).length;
 
   // 有一个孩子在等人回答，这一行说的就得是这件事："执行工具中"读起来像还在干活，
   // 而实际是没有人按那个键它就不动了 —— 这一句是本端最容易漏报的等待。
@@ -724,30 +728,51 @@ function RunningHint() {
                 // 同一批里几个调用：最新那条 + "还有 N 条"。孩子在并发三个 grep 时
                 // 只显一个名字，读起来就还是"一次一个"。
                 const inflight = inflightList(feed);
-                const head = inflight[inflight.length - 1];
-                const running = inflight.filter((c) => c.state === "running").length;
+                // head 要取当前还在跑的那一条，而不是最后写进 inflight 的那一条：
+                // 一批并发里最后一条 grep 已经 done 时，它仍留在列表末尾，过去的取法
+                // 就一直显示「grep · done」，哪怕真正在跑的是前面的另一条。先挑活跃的，
+                // 一个都没有（孩子收尾清空 inflight）才退回末尾那条做展示。
+                const activeCalls = inflight.filter((c) => isLive(c.state));
+                const head = activeCalls[activeCalls.length - 1] || inflight[inflight.length - 1];
+                const running = activeCalls.filter((c) => c.state === "running").length;
+                // 调用状态是有限几种，显式映射而不是拼字符串——t 的键是编译期联合类型。
+                const stateKey =
+                  head?.state === "queued"
+                    ? "tool.queued"
+                    : head?.state === "streaming"
+                      ? "tool.streaming"
+                      : head?.state === "done"
+                        ? "tool.done"
+                        : head?.state === "error"
+                          ? "tool.errorState"
+                          : "tool.running";
+                // 一个 agent 是否完成看它自己的 finished（后端补发的 state=done），
+                // 不看父级工具卡：并发的孩子先后结束，共用的父卡要到最后一个才 done。
+                const done = !!feed.finished;
                 // 等人回答排在最前：孩子在等，这一行说别的都是次要的。
                 const detail = feed.waiting
                   ? `${t(feed.waiting.kind === "permission" ? "agents.waitApproval" : "agents.waitQuestion")}${
                       feed.waiting.summary ? ` · ${feed.waiting.summary.slice(0, 60)}` : ""
                     }`
-                  : head
-                    ? `${head.tool}${head.args ? ` ${head.args.replace(/\s+/g, " ").slice(0, 70)}` : ""}${
-                        inflight.length > 1 ? ` · ${t("agents.more", { n: inflight.length - 1, m: running })}` : ""
-                      }…`
-                    : feed.trail.length
-                      ? feed.trail[feed.trail.length - 1]
-                      : live
-                        ? t("agents.started", { agent: who })
-                        : "";
+                  : done
+                    ? t("agents.done")
+                    : head
+                      ? `${head.tool}${head.args ? ` ${head.args.replace(/\s+/g, " ").slice(0, 70)}` : ""}${
+                          inflight.length > 1 ? ` · ${t("agents.more", { n: inflight.length - 1, m: running })}` : ""
+                        } · ${t(stateKey)}…`
+                      : feed.trail.length
+                        ? feed.trail[feed.trail.length - 1]
+                        : live
+                          ? t("agents.started", { agent: who })
+                          : "";
                 const cls = cn(
                   "flex items-baseline gap-1.5 font-mono text-[10.5px]",
-                  feed.waiting ? "text-warn" : live ? "text-muted" : "text-faint",
+                  feed.waiting ? "text-warn" : done ? "text-ok" : live ? "text-muted" : "text-faint",
                 );
                 const row = (
                   <>
-                    <span className={cn("shrink-0", feed.waiting ? "text-warn" : live ? "text-accent" : "text-ok")}>
-                      {feed.waiting ? "⚠" : "◎"}
+                    <span className={cn("shrink-0", feed.waiting ? "text-warn" : done ? "text-ok" : live ? "text-accent" : "text-ok")}>
+                      {feed.waiting ? "⚠" : done ? "✓" : "◎"}
                     </span>
                     <span className="shrink-0 font-medium">{who}</span>
                     {detail ? <span className="min-w-0 truncate">· {detail}</span> : null}

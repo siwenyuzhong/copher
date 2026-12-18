@@ -66,7 +66,11 @@ export interface SubagentFeed {
   agent: string;
   rootCallID?: string;
   sessionID: string;
+  // text 是孩子正文的完整累积（不再截尾）：对话框里要能在它的整个生命周期内上下
+  // 滚动回看思考与输出，截成最后 6000 字就把早期内容抹掉了，滚动也无从谈起。
   text: string;
+  // reasoning 是孩子思考通道的累积；与 text 分开存，对话框里标成「思考」一段。
+  reasoning: string;
   trail: string[];
   // inflight 是孩子会话里还没出结果的调用，按 callID 各占一格。取代过去的单槽
   // current/args：孩子同一批并发三个调用时，后写的入参会把先写的那条从 live 行上
@@ -860,6 +864,7 @@ export const useStore = create<AppState>((set, get) => {
             rootCallID: d.rootCallID || "",
             sessionID: key,
             text: "",
+            reasoning: "",
             trail: [],
             inflight: {},
           };
@@ -869,7 +874,12 @@ export const useStore = create<AppState>((set, get) => {
           // 那是今天单槽的行为，不算回归。
           const callID = typeof payload.callID === "string" && payload.callID ? payload.callID : "_";
           if (d.kind === "text" && typeof payload.delta === "string") {
-            next.text = (prev.text + payload.delta).slice(-6000);
+            // field=reasoning 是孩子的思考，单独攒；正文仍是完整累积，只在这里不截尾。
+            if (payload.field === "reasoning") {
+              next.reasoning = (prev.reasoning || "") + (payload.delta as string);
+            } else {
+              next.text = prev.text + (payload.delta as string);
+            }
           } else if (d.kind === "tool") {
             // 孩子转上来的 tool.delta 有这几种形态：开一条（state=streaming，带工具
             // 名）、入参流（只有 delta）、真正执行的那一刻（state=running）、收尾
@@ -900,8 +910,9 @@ export const useStore = create<AppState>((set, get) => {
             }
           } else if (d.kind === "state") {
             // 孩子收尾的明确信号：复核那一条没有 done 的父级 part 可对账，
-            // 没有这一句就会"运行中"到下一回合开始。
-            if (payload.state === "done" || payload.state === "idle") next.finished = true;
+            // 没有这一句就会"运行中"到下一回合开始。普通子智能体现在也由后端在
+            // spawn 结束时补发这一条，于是对话框里的图标能和 list 的计数一致。
+            if (payload.state === "done" || payload.state === "idle" || payload.state === "error") next.finished = true;
             next.inflight = {};
           } else if (d.kind === "waiting") {
             next.waiting = {
