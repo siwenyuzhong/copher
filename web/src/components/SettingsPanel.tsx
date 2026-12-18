@@ -380,9 +380,6 @@ export function SettingsPanel() {
                 {compactRunning ? t("settings.compactRunning") : t("settings.compactBtn")}
               </button>
             )}
-            {compactConfirming ? (
-              <span className="text-[10.5px] leading-relaxed text-warn">{t("settings.compactConfirm")}</span>
-            ) : null}
           </div>
         </div>
       </Group>
