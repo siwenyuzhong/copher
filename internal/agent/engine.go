@@ -792,19 +792,39 @@ turn:
 			used := e.account(h, model, usage, usage.Occupancy())
 			asst.Usage = &used
 			asst.CompletedAt = time.Now().UTC()
+			// 被 consume 掐断的复读正文绝不能留在历史里：assistant 的 PartText 会被
+			// 下一回合原样拼回请求（context.go:convertMessages），模型看到自己上一条
+			// 把同一句话重复了几百遍，最容易做的就是再复读一遍——于是"继续"之后又
+			// 纠偏、又收尾，任务永远推不动。这里把 churn 掉的文本换成一句简短说明，
+			// 既省下 token，也掐断这个自我强化的循环。
 			for _, p := range asst.Parts {
-				if p != nil && p.Tool == nil && p.State == core.StateStreaming {
+				if p == nil || p.Tool != nil {
+					continue
+				}
+				if p.State == core.StateStreaming {
 					p.State = core.StateDone
+				}
+				if p.Type == core.PartText || p.Type == core.PartReasoning {
+					dropped := len([]rune(p.Text))
+					p.Text = fmt.Sprintf("（上一条输出陷入重复循环，已中断，省略约 %d 字的复读。）", dropped)
 				}
 			}
 			h.UpdateMessage(asst)
 			if wrap == 0 && room(1) && loopBreaks < loopBreakLimit {
 				loopBreaks++
+				// 只有真的到了最后一次才说这是最后机会。原先第一、二次纠偏也写
+				// "已达上限"，与 1/2、2/2 的提示自相矛盾，反而诱导模型放弃推进。
+				nudge := "[系统] 检测到上一条输出陷入重复循环（同一句话被反复输出），已中断生成。"
+				if loopBreaks >= loopBreakLimit {
+					nudge += "这是最后一次纠偏：请立刻调用工具推进任务，或直接给出基于已确认事实的结论，不要再复读，也不要只做检索和读取。"
+				} else {
+					nudge += "请换一种做法：不要再重复已经说过的计划或步骤，也不要为思考而思考——下一步该调用什么工具就立刻调用；但不要潦草处理，必要的读取、验证和交付步骤一个都不能省，结论必须建立在已确认的事实上。"
+				}
 				h.AppendMessage(&core.Message{
 					ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
 					Agent: agentName, Model: model,
 					Parts: []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone,
-						Text: "[系统] 检测到上一条输出陷入重复循环（同一句话被反复输出），已中断生成。纠偏次数已达上限，请加快任务进度：不要再重复已经说过的计划或步骤，也不要为思考而思考——下一步该调用什么工具就立刻调用；但不要潦草处理，必要的读取、验证和交付步骤一个都不能省，结论必须建立在已确认的事实上。"}},
+						Text: nudge}},
 					CreatedAt: time.Now().UTC(),
 				})
 				h.Emit(core.EvNotice, map[string]any{

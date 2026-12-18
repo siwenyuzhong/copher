@@ -95,9 +95,9 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   // 手机上一屏本来就窄，这块空盒子占的比例比桌面上大得多。
   const [collapsed, setCollapsed] = useState(false);
   const [attachments, setAttachments] = useState<AttachmentDraft[]>([]);
-  // 悬浮预览：鼠标停在图片附件缩略图上时，在它上方弹一张大图。存的是图片 data URL，
-  // 移出缩略图（或发送/清空附件）即消失。base64 已在草稿里，不必走 objectURL。
-  const [hoverImage, setHoverImage] = useState<{ src: string; name: string; rect: DOMRect } | null>(null);
+  // 图片附件点开大图走全局灯箱；base64 已在草稿里，直接内联 data URL，
+  // 不必走 objectURL，也不用自己维护一层会被输入条层叠上下文压住的 hover 浮层。
+  const openLightbox = useStore((s) => s.openLightbox);
   const [delivery, setDelivery] = useState<"queue" | "steer">("queue");
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
@@ -415,7 +415,6 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
         // 发出去了：附件已经随这一轮消息交给后端，输入框上方不该再留一份。
         // 以前这里只摘引用不清附件，文件标签就一直挂在输入框上，新建对话也跟着过去。
         setAttachments([]);
-        setHoverImage(null);
         if (quote) setQuote(null);
       }
     } finally {
@@ -539,16 +538,19 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
               className="flex items-center gap-1.5 rounded-md border border-line bg-raised px-2 py-1 text-[11.5px] text-muted"
             >
               {a.mime.startsWith("image/") ? (
-                // 选完图要给一眼"就是这张"：光一个名字看不出来。base64 已经在草稿里了，
-                // 直接内联，省掉 objectURL 那套 revoke 记账。悬浮再看大图。
-                <img
-                  src={`data:${a.mime};base64,${a.data}`}
-                  alt={a.name}
-                  title={t("composer.hoverPreview")}
-                  onMouseEnter={(e) => setHoverImage({ src: `data:${a.mime};base64,${a.data}`, name: a.name, rect: e.currentTarget.getBoundingClientRect() })}
-                  onMouseLeave={() => setHoverImage(null)}
-                  className="h-7 w-7 shrink-0 cursor-zoom-in rounded-[5px] border border-line object-cover"
-                />
+                // 选完图给一眼"就是这张"，点一下用全局灯箱看完整大图。
+                <button
+                  type="button"
+                  onClick={() => openLightbox(`data:${a.mime};base64,${a.data}`, a.mime, a.name)}
+                  title={t("preview.clickToZoom")}
+                  className="shrink-0"
+                >
+                  <img
+                    src={`data:${a.mime};base64,${a.data}`}
+                    alt={a.name}
+                    className="h-7 w-7 cursor-zoom-in rounded-[5px] border border-line object-cover transition-colors hover:border-line-strong"
+                  />
+                </button>
               ) : null}
               <span className="max-w-[180px] truncate font-mono">{a.name}</span>
               <span className="text-faint">{(a.size ? (a.size / 1024).toFixed(0) + " KB" : "")}</span>
@@ -561,23 +563,6 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
               </button>
             </span>
           ))}
-        </div>
-      ) : null}
-
-      {/* 图片附件悬浮预览：贴着缩略图右侧展开，整张图完整可见。
-          用 fixed 挂到视口而不是 absolute 挂在输入条里：新建任务的输入条是
-          absolute + z-10，它的层叠上下文会把 z-50 的预览压在顶栏下面，高图
-          的上半截就被遮掉了。位置由缩略图的屏幕坐标算出，并夹在视口内。 */}
-      {hoverImage ? (
-        <div
-          className="image-hover-preview pointer-events-none fixed z-[100] max-w-[min(90vw,520px)] rounded-[10px] border border-line bg-surface p-2 shadow-pop"
-          style={{
-            left: Math.max(8, Math.min(hoverImage.rect.right + 8, window.innerWidth - 8 - 520)),
-            top: Math.max(8, Math.min(hoverImage.rect.top - 8, window.innerHeight - 8 - 160)),
-          }}
-        >
-          <div className="mb-1.5 truncate font-mono text-[11px] text-muted">{hoverImage.name}</div>
-          <img src={hoverImage.src} alt={hoverImage.name} className="max-h-[80vh] max-w-full rounded-md object-contain" />
         </div>
       ) : null}
 

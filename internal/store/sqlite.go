@@ -1156,6 +1156,31 @@ func (s *SQLite) VacuumInto(ctx context.Context, dest string) error {
 	return nil
 }
 
+// Compact runs an in-place VACUUM so the database file itself shrinks. Unlike
+// VacuumInto it rewrites the live database, so it must hold a dedicated
+// connection: a pooled Exec could land on a connection with a lingering
+// statement and SQLite refuses VACUUM inside a transaction. The HTTP layer
+// checks that no turn is open before calling this; VACUUM takes an exclusive
+// lock and would otherwise stall every reader for the duration.
+func (s *SQLite) Compact(ctx context.Context) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("compact: taking a connection: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `VACUUM`); err != nil {
+		return fmt.Errorf("compact: VACUUM: %w", err)
+	}
+	// VACUUM in WAL mode writes the rebuilt database into the -wal file; the main
+	// file keeps its old size until a checkpoint copies the pages back. TRUNCATE
+	// both checkpoints and truncates the WAL, which is what actually makes the
+	// main file shrink on disk.
+	if _, err := conn.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		return fmt.Errorf("compact: wal_checkpoint: %w", err)
+	}
+	return nil
+}
+
 const jobColumns = `id, cron, prompt, session_id, mode, agent, model, project_id, workdir, enabled,
 	next_run, last_run, last_result, lease_owner, lease_until, catch_up, max_missed, created_at`
 

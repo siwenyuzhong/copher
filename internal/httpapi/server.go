@@ -163,6 +163,8 @@ func (s *Server) routes() {
 	// 这一份 UI 用的，不是给外部探针用的。
 	m.HandleFunc("POST /api/client-log", s.clientLog)
 	m.HandleFunc("GET /api/config", s.configInfo)
+	// 手动清理数据库碎片：仅在无运行中任务时执行原地 VACUUM，让文件真正变小。
+	m.HandleFunc("POST /api/maintenance/compact", s.compactDatabase)
 	m.HandleFunc("GET /api/devices", s.listDevices)
 	m.HandleFunc("POST /api/devices", s.registerDevice)
 	m.HandleFunc("DELETE /api/devices/{id}", s.unregisterDevice)

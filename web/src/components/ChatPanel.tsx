@@ -664,7 +664,10 @@ function RunningHint() {
           (f.rootCallID.startsWith("review:") ? { state: f.finished ? "done" : "running", current: true } : undefined)
         : undefined,
     }))
-    .filter((r) => !!r.call && (isLive(r.call.state) || r.call.current || r.feed.finished));
+    // 已完成/已结束的子智能体不再留在列表里：它已经交卷，留在"委派中"这一区
+    // 只会让人以为还有活没干完（截图里两条"explore · 已完成"一直不消失）。
+    // 只保留仍在跑、排队、等待回复或当前活跃的；复核合成条靠上面的 review 映射。
+    .filter((r) => !!r.call && !r.feed.finished && (isLive(r.call.state) || r.call.current));
   // 一个 agent 完成与否由孩子自己的 finished 信号说了算（后端在 spawn 收尾时明发），
   // 而不是父级工具卡的 state —— 并发 fan-out 共用一个 subagent 调用，父卡还在 running
   // 时其中几个孩子已经干完了。按 feed.finished 数，list 里「1 运行中 / 3 已完成」才和

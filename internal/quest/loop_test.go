@@ -175,6 +175,29 @@ func TestLoopStallsInsteadOfSpendingEveryRound(t *testing.T) {
 	}
 }
 
+func TestLoopDoesNotStallOnBoundedTurnsItIsNarrowing(t *testing.T) {
+	// A turn cut short by a bound (e.g. a repetition loop forced into conclude)
+	// is not the same as a model spinning with no new information. The loop has a
+	// narrower ask ready for the next round; it must get to use it. Counting a
+	// bounded turn as a stall used to abort after two of them, before narrow ever
+	// had a chance to recover the task — the user could never continue.
+	d := &fakeDriver{exits: map[int]map[string]int{
+		0: {"go test": 1}, 1: {"go test": 1}, 2: {"go test": 1}, 3: {"go test": 0},
+	}}
+	d.turnReason = core.TurnReasonConcluded + ": 输出反复陷入重复循环。"
+	r, _ := newTestRunner(t, d, Config{MaxRounds: 6, StallLimit: 2})
+	res, err := r.Run(context.Background(), specFor("go test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusSatisfied {
+		t.Fatalf("status = %q, want satisfied (a bounded turn is not a stall; narrowing should recover it): %s", res.Status, res.Message)
+	}
+	if len(d.briefs) < 2 || !strings.Contains(d.briefs[1], "上一轮不是自己收尾的") {
+		t.Fatalf("the loop never narrowed after the bounded turn: %q", d.briefs)
+	}
+}
+
 func TestLoopRespectsMaxRounds(t *testing.T) {
 	// Every round makes progress the judge can see, so nothing stalls: only the ceiling
 	// can end this, and it must end it rather than run on.

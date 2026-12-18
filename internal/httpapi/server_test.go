@@ -341,3 +341,49 @@ func TestHTTPAPI(t *testing.T) {
 		t.Fatalf("delete approval = %d", res.StatusCode)
 	}
 }
+
+// The manual maintenance endpoint must refuse to VACUUM while a turn is open:
+// an exclusive lock would stall that turn. With no open turn it runs and answers 200.
+func TestCompactEndpointBusyGuard(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(dir, "data"))
+	dbPath := filepath.Join(dir, "compact-http.db")
+	t.Setenv("COPHER_DB", dbPath)
+	t.Setenv("COPHER_MODEL", "")
+
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.Token = "tok"
+	application, err := copherapp.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer application.Close()
+	ts := httptest.NewServer(application.Handler())
+	defer ts.Close()
+	c := &api{t: t, base: ts.URL, token: "tok", http: ts.Client()}
+
+	// No open turn: compaction succeeds.
+	res, data := c.do(http.MethodPost, "/api/maintenance/compact", c.token, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("compact with no open turn = %d: %s", res.StatusCode, data)
+	}
+
+	// A session still marked running must block compaction with 409.
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if err := application.Store.CreateSession(context.Background(), core.Session{
+		ID: "ses_running", ProjectID: "prj", Location: dir, Title: "running",
+		Agent: "build", Model: "fake/echo", Status: core.StatusRunning,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, data = c.do(http.MethodPost, "/api/maintenance/compact", c.token, nil)
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("compact with open turn = %d, want 409: %s", res.StatusCode, data)
+	}
+}

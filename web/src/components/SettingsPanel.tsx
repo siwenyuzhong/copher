@@ -90,6 +90,24 @@ export function SettingsPanel() {
     }
   };
 
+  // 数据库瘦身：VACUUM 要独占锁，桌面壳的 WKWebView 不弹 window.confirm，
+  // 所以用行内二次确认。点击后由后端先判断有无运行中任务，再执行原地 VACUUM。
+  const [compactConfirming, setCompactConfirming] = useState(false);
+  const [compactRunning, setCompactRunning] = useState(false);
+  const runCompact = async () => {
+    setCompactRunning(true);
+    setCompactConfirming(false);
+    try {
+      await api("/api/maintenance/compact", { method: "POST" });
+      toast(t("settings.compactDone"), "success");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      toast(msg.includes("任务") ? t("settings.compactBusy") : t("settings.compactFailed"), "error");
+    } finally {
+      setCompactRunning(false);
+    }
+  };
+
   // 今日 Tokens 统计：Copher 会话用量（sidecar 按本地午夜起算）加上 FreeTokens
   // 网关按 sk 记录的当日用量。两者数据源独立：外部客户端用 sk 消耗的 token 不会
   // 出现在 Copher 的 message.updated 事件里，所以设置页要把网关那部分也并进来。
@@ -331,6 +349,44 @@ export function SettingsPanel() {
           </div>
         </div>
       </Group>
+
+      <Group label={t("settings.compact")}>
+        <div className="space-y-2 rounded-[10px] border border-line bg-sunken px-2.5 py-2">
+          <div className="text-[10.5px] leading-relaxed text-faint">{t("settings.compactHint")}</div>
+          <div className="flex items-center gap-2">
+            {compactConfirming ? (
+              <>
+                <button
+                  onClick={() => void runCompact()}
+                  disabled={compactRunning}
+                  className={cn(btnPrimary, "px-2 py-1 text-[11px]")}
+                >
+                  {compactRunning ? t("settings.compactRunning") : t("settings.compactBtn")}
+                </button>
+                <button
+                  onClick={() => setCompactConfirming(false)}
+                  disabled={compactRunning}
+                  className={cn(btnOutline, "px-2 py-1 text-[11px]")}
+                >
+                  {t("settings.compactCancel")}
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={() => setCompactConfirming(true)}
+                disabled={compactRunning}
+                className={cn(btnOutline, "px-2 py-1 text-[11px]")}
+              >
+                {compactRunning ? t("settings.compactRunning") : t("settings.compactBtn")}
+              </button>
+            )}
+            {compactConfirming ? (
+              <span className="text-[10.5px] leading-relaxed text-warn">{t("settings.compactConfirm")}</span>
+            ) : null}
+          </div>
+        </div>
+      </Group>
+
       {isDesktopNative() ? <AmbientSection toast={toast} /> : null}
 
       {/* Agent 参数编辑是桌面端设置页的能力：写入本机 copher.json，留空即回落内置默认。 */}

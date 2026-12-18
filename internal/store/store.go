@@ -83,6 +83,12 @@ type Store interface {
 	// before cutoff, skipping any that is mid-turn.
 	PruneEvents(ctx context.Context, keep int) (int, error)
 	PruneSessions(ctx context.Context, cutoff time.Time, projectID string) (int, error)
+	// Compact rebuilds the database in place, returning free pages to the file
+	// system so the file actually shrinks. DELETE alone only marks pages free for
+	// reuse; with auto_vacuum off the file never gets smaller without this. VACUUM
+	// needs an exclusive lock and roughly one database-size of temporary space, so
+	// callers must run it only when no turn is open.
+	Compact(ctx context.Context) error
 
 	SaveAudit(ctx context.Context, a core.Audit) error
 	// SetAuditOutcome attaches what a command returned to the row its decision was

@@ -228,7 +228,14 @@ func (r *Runner) Run(ctx context.Context, spec *Spec) (*Result, error) {
 			r.notify(Notice{Round: round, MaxRounds: r.cfg.MaxRounds, Level: "warn",
 				Text: "整份 spec 复核判 fail，开一轮修复：" + clipRunes(ro.Findings, 300)})
 		} else {
-			if v.Signature == lastSig {
+			if v.Signature == lastSig && narrow == "" {
+				// A turn that ended on a bound (repetition loop, step/call ceiling)
+				// is not the model spinning with no new information — the harness cut
+				// it short and has a narrower ask queued for this round. Counting it
+				// as a stall used to abort after two such rounds, before narrow ever
+				// got to recover the task; the user could not continue. Reset the
+				// streak instead so the smaller ask can make progress. A signature
+				// that repeats with no bound in play is the real stall.
 				stalls++
 			} else {
 				stalls = 0
