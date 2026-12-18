@@ -6,13 +6,16 @@ import type { Session, SessionView } from "@/lib/types";
 
 export const ARCHIVED = "archived";
 export const AMBIENT_WAKE_GROUP = "ambient:wake";
+// 定时任务的会话：与唤醒模式同一套做法——后端在建会话时写死这个 groupID，
+// 这里据此把它们从目录分类里摘出来，放进「任务历史」自己的那一摞。
+export const JOB_SCHEDULED_GROUP = "job:scheduled";
 export const CURRENT_TASKS = "current-tasks";
 // 侧栏里那个总根：「工作区」下面是用户自己加的目录分类（以及所有项目分组），
 // 同时也是不按目录走的那几摞（置顶/唤醒/归档）所在的范围。
 export const WORKSPACES = "workspaces";
 // 侧栏顶上那个「工作区」不是分类头，而是一段范围：下面平铺的就是各目录分类。
 export const WORKSPACES_START = "workspaces:start";
-// 「任务历史」同样是范围：它之下是当前任务、置顶、唤醒与归档这几摞不按目录走的会话。
+// 「任务历史」同样是范围：它之下是当前任务、置顶、唤醒、定时任务与归档这几摞不按目录走的会话。
 // 它与 WORKSPACES_START 一样是零宽区间标记，`workspaceGroups` 必须把它挡在外面，
 // 否则它会被当成一个没有会话的目录分类。
 export const HISTORY_START = "history:start";
@@ -52,6 +55,7 @@ export function buildSessionGroups(opts: {
   pinnedLabel: string;
   archivedLabel: string;
   ambientLabel?: string;
+  scheduledLabel?: string;
   currentLabel?: string;
   // 群任务会话的 id：它们开在工作群区，A 区的任何分组（当前任务、唤醒模式、
   // 目录分类）都不该再列一遍——同一个对话在两处各出现一次，用户分不清哪个是真的。
@@ -63,6 +67,7 @@ export function buildSessionGroups(opts: {
 }): ShownGroup[] {
   const { sessions, views, workdir, query, pinnedLabel, archivedLabel } = opts;
   const ambientLabel = opts.ambientLabel || "唤醒模式";
+  const scheduledLabel = opts.scheduledLabel || "定时任务";
   const currentLabel = opts.currentLabel || "当前任务";
   const exclude = opts.excludeIDs;
   // 空壳会话不进侧栏：点「新对话」会在后端立刻建出一条会话，之后用户没发消息就走了，
@@ -92,6 +97,7 @@ export function buildSessionGroups(opts: {
   const pinned: Session[] = [];
   const archived: Session[] = [];
   const ambient: Session[] = [];
+  const scheduled: Session[] = [];
   // 正在执行的会话（running/waiting）统一抽到最顶部的「当前任务」：执行完回到
   // idle/error 自然落回各自的置顶/目录分类，不需要额外记录归属。
   // 运行中优先于置顶和归档——否则一条正在跑的置顶任务会同时出现在两处，反而分散。
@@ -117,6 +123,12 @@ export function buildSessionGroups(opts: {
       // 认出来；它们归中部的工作群区，不进「唤醒模式」，否则同一个群在两处各列一遍。
       if (/^\[wake\]\s*(大家好，准备开工|#\s*团队任务)/.test(s.title || "")) continue;
       ambient.push(s);
+      continue;
+    }
+    if (s.groupID?.startsWith("job:")) {
+      // 定时任务的会话不是某个目录里的任务：任务面板把「目标任务」交给排期自己，
+      // 每次触发就落进这同一摞，和唤醒模式一样按分组归位，不跟着工作目录漂。
+      scheduled.push(s);
       continue;
     }
     const key = s.groupID || s.projectID || s.location || "default";
@@ -178,6 +190,17 @@ export function buildSessionGroups(opts: {
       list: ambient,
     });
   }
+  if (scheduled.length) {
+    scheduled.sort(byNewest);
+    const dir = commonAncestor(scheduled.map((s) => s.location)) || workdir;
+    out.push({
+      key: JOB_SCHEDULED_GROUP,
+      label: scheduledLabel,
+      title: scheduledLabel,
+      dir,
+      list: scheduled,
+    });
+  }
   // 归档这一摞始终只有一个头：点开是它自己展开，平时收着只显示条数。
   if (archived.length) {
     archived.sort(byNewest);
@@ -187,7 +210,7 @@ export function buildSessionGroups(opts: {
 }
 
 // 「工作区」两段之间的切法：按目录走的那几组（项目组）归工作区，其余（当前任务、
-// 置顶、唤醒、归档）不按目录走。只看 key 就够了，不用再看会话本身。
+// 置顶、唤醒、定时任务、归档）不按目录走。只看 key 就够了，不用再看会话本身。
 // 「当前任务」不归工作区：它不是目录分类，而是与「任务历史」同级的范围标题，
 // 单独渲染成 11.5px 加粗。若留在这里，它会被 workspaceGroups 按 workdir 并进
 // 目录分类，最后以 10px 小字的身份混进历史任务那一摞里。
@@ -196,6 +219,7 @@ export function isWorkspaceGroup(g: ShownGroup): boolean {
     g.key !== CURRENT_TASKS &&
     g.key !== "pinned" &&
     g.key !== AMBIENT_WAKE_GROUP &&
+    g.key !== JOB_SCHEDULED_GROUP &&
     g.key !== ARCHIVED &&
     g.key !== HISTORY_START &&
     g.key !== HISTORY_TASKS

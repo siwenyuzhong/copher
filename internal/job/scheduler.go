@@ -30,6 +30,11 @@ var (
 // mutators hand back to their callers.
 type Store interface {
 	SaveJob(ctx context.Context, j core.Job) error
+	// FinishJob records what a firing produced. Unlike SaveJob it writes only the
+	// columns the run owns: a job the user switched off, edited or deleted while
+	// the prompt was working keeps that edit instead of being overwritten by the
+	// copy the scheduler claimed before the run started.
+	FinishJob(ctx context.Context, o core.JobOutcome) error
 	ListJobs(ctx context.Context, projectID string) ([]core.Job, error)
 	GetJob(ctx context.Context, jid string) (core.Job, error)
 	DeleteJob(ctx context.Context, jid string) error
@@ -40,6 +45,9 @@ type Store interface {
 	ReleaseJob(ctx context.Context, jid, owner string) error
 }
 
+// Outcome lives in core beside Job so the SQL store can apply it without
+// depending on this package (the scheduler's own tests import the store).
+
 // Executer runs one firing and returns the session it ran in plus a short
 // description of the outcome, which is what a later reader of the job list
 // sees. The session id lets the scheduler bind a job to its dedicated
@@ -47,6 +55,12 @@ type Store interface {
 type Executer interface {
 	RunJob(ctx context.Context, j core.Job) (sessionID, outcome string, err error)
 }
+
+// SessionGroupID is the history category a firing's conversation is filed under.
+// It is the schedule's counterpart to ambient:<mode>: the sidebar reads the group
+// id and renders 定时任务 beside 唤醒模式 instead of a directory category, so every
+// job's repeated runs stay in one openable conversation inside that section.
+const SessionGroupID = "job:scheduled"
 
 // Defaults for a scheduler nobody configured.
 const (
@@ -337,10 +351,9 @@ func (s *Scheduler) fire(ctx context.Context, j core.Job, now time.Time) {
 		cancel()
 		return
 	}
-	// A delete that landed while this run was going must stick: the write at the
-	// bottom of this function is an upsert, so saving the finished outcome would
-	// resurrect the schedule the user just cancelled. Only ErrNotFound says gone;
-	// a transient store error is not licence to drop the outcome.
+	// A delete that landed while this run was going must stick, and the schedule it
+	// removed must not announce the run either. Only ErrNotFound says gone; a
+	// transient store error is not licence to drop the outcome.
 	if _, gerr := s.store.GetJob(ctx, j.ID); errors.Is(gerr, store.ErrNotFound) {
 		return
 	}
@@ -367,7 +380,20 @@ func (s *Scheduler) fire(ctx context.Context, j core.Job, now time.Time) {
 	// The interface hears about the firing before the save: a notice is worth
 	// more than the write that records it, and the failure path logs anyway.
 	s.raise(j, out, err)
-	if cerr := s.store.SaveJob(ctx, j); cerr != nil {
+	// The write below records only what this run produced. Everything the user may
+	// have changed while the prompt was working — above all switching the job off —
+	// stays as that edit left it, and a job deleted mid-run stays deleted: this is
+	// an update of the outcome columns, not the whole-job upsert that used to put a
+	// stale Enabled back in the row and restart a schedule the user had just stopped.
+	if cerr := s.store.FinishJob(ctx, core.JobOutcome{
+		ID:         j.ID,
+		Cron:       j.Cron,
+		LastRun:    &j.LastRun,
+		LastResult: j.LastResult,
+		NextRun:    &j.NextRun,
+		SessionID:  j.SessionID,
+		Disable:    !j.Enabled,
+	}); cerr != nil {
 		s.log.Warn("job: writing the outcome failed", "job", j.ID, "err", cerr)
 		return
 	}
@@ -447,7 +473,15 @@ func (s *Scheduler) skip(ctx context.Context, j core.Job, now time.Time) {
 	j.LeaseUntil = time.Time{}
 	s.reschedule(&j, now)
 	s.raise(j, j.LastResult, nil)
-	if err := s.store.SaveJob(ctx, j); err != nil {
+	// A skipped minute has no run to record, so LastRun is left alone; only the
+	// schedule's own columns move, and a switch-off that landed meanwhile stands.
+	if err := s.store.FinishJob(ctx, core.JobOutcome{
+		ID:         j.ID,
+		Cron:       j.Cron,
+		LastResult: j.LastResult,
+		NextRun:    &j.NextRun,
+		Disable:    !j.Enabled,
+	}); err != nil {
 		s.log.Warn("job: writing a skipped firing failed", "job", j.ID, "err", err)
 		return
 	}
@@ -611,12 +645,21 @@ func (s *Scheduler) RunNow(ctx context.Context, jid string) (core.Job, string, e
 	}
 	j.LeaseOwner = ""
 	j.LeaseUntil = time.Time{}
-	// Same rule as fire(): a delete that landed mid-run must stick, because the
-	// write below is an upsert. The caller still sees this run's outcome.
-	if _, gerr := s.store.GetJob(rctx, j.ID); !errors.Is(gerr, store.ErrNotFound) {
-		if serr := s.store.SaveJob(rctx, j); serr != nil {
-			s.log.Warn("job: writing the outcome failed", "job", j.ID, "err", serr)
-		}
+	// Same rule as fire(): the outcome update carries no configuration, so a
+	// switch-off, edit or delete that landed while the prompt was working stands.
+	if serr := s.store.FinishJob(rctx, core.JobOutcome{
+		ID:         j.ID,
+		Cron:       j.Cron,
+		LastRun:    &j.LastRun,
+		LastResult: j.LastResult,
+		SessionID:  j.SessionID,
+	}); serr != nil {
+		s.log.Warn("job: writing the outcome failed", "job", j.ID, "err", serr)
+	}
+	// Report what is stored now rather than the copy claimed before the run, so a
+	// caller that draws the row from this response does not show a stale switch.
+	if cur, gerr := s.store.GetJob(rctx, j.ID); gerr == nil {
+		j = cur
 	}
 	return j, out, err
 }

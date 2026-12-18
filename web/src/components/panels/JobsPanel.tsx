@@ -38,7 +38,6 @@ const runPollEvery = 4000;
 interface FormState {
   cron: string;
   prompt: string;
-  sessionID: string;
   agent: string;
   mode: string;
   model: string;
@@ -49,7 +48,6 @@ interface FormState {
 const EMPTY_FORM: FormState = {
   cron: "",
   prompt: "",
-  sessionID: "",
   agent: "",
   mode: "",
   model: "",
@@ -62,7 +60,6 @@ const selectCls =
 
 export function JobsPanel() {
   const t = useStore((s) => s.t);
-  const sessions = useStore((s) => s.sessions);
   const agents = useStore((s) => s.agents);
   const models = useStore((s) => s.models);
   const refreshSessions = useStore((s) => s.refreshSessions);
@@ -128,7 +125,6 @@ export function JobsPanel() {
     setForm({
       cron: j.cron || "",
       prompt: j.prompt || "",
-      sessionID: j.sessionID || "",
       agent: j.agent || "",
       mode: j.mode || "",
       model: j.model || "",
@@ -147,7 +143,6 @@ export function JobsPanel() {
     setFormError("");
     setSaving(true);
     const body: Record<string, unknown> = { cron, prompt };
-    if (form.sessionID) body.sessionID = form.sessionID;
     if (form.agent) body.agent = form.agent;
     if (form.mode) body.mode = form.mode;
     if (form.model) body.model = form.model;
@@ -158,7 +153,7 @@ export function JobsPanel() {
     }
     try {
       if (editing) {
-        // PATCH 只认这五个字段；目标会话 / agent / mode / 模型建作业时定下就不可改，
+        // PATCH 只认时间与补跑这几项；agent / mode / 模型建作业时定下就不可改，
         // 多发几个键服务端会静默丢掉，界面不能假装它们生效了。
         const patch: Record<string, unknown> = { cron, prompt };
         if (form.catchUp) patch.catchUp = form.catchUp;
@@ -419,21 +414,9 @@ export function JobsPanel() {
           />
         </Field>
 
-        <Field label={t("jobs.session")}>
-          <select
-            value={form.sessionID}
-            onChange={(e) => set("sessionID", e.target.value)}
-            disabled={!!editing}
-            className={cn(selectCls, editing && "cursor-not-allowed opacity-50")}
-          >
-            <option value="">—</option>
-            {sessions.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.title || t("session.untitled")} · {truncate(s.id, 10)}
-              </option>
-            ))}
-          </select>
-        </Field>
+        {/* 目标任务不再是人的选择：每次触发自动落在「任务历史 → 定时任务」这一摞，
+            与唤醒模式归位的方式相同。这里只把归宿写出来，省得用户回头去找。 */}
+        <p className="text-[10.5px] leading-relaxed text-faint">{t("jobs.autoGroup")}</p>
 
         <div className="grid grid-cols-2 gap-2">
           {agents.length ? (

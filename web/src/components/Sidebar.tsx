@@ -32,7 +32,7 @@ import { useGatewayUp } from "./freetokens";
 import { api } from "@/lib/api";
 import { ambientOpenTasks, isDesktopNative, onTasksRefresh, onWakeWatchdog, signalTaskDeleted, signalTasksRefresh } from "@/lib/desktop";
 import { fmtWhen } from "@/lib/format";
-import { AMBIENT_WAKE_GROUP, ARCHIVED, CURRENT_TASKS, HISTORY_START, WORKSPACES_START, buildSidebarGroups } from "@/lib/sessionGroups";
+import { AMBIENT_WAKE_GROUP, JOB_SCHEDULED_GROUP, ARCHIVED, CURRENT_TASKS, HISTORY_START, WORKSPACES_START, buildSidebarGroups } from "@/lib/sessionGroups";
 import type { ShownGroup } from "@/lib/sessionGroups";
 import { COLLAPSED_KEY, readJSON, useStore } from "@/store/useStore";
 import type { Session } from "@/lib/types";
@@ -214,6 +214,7 @@ export function Sidebar() {
         pinnedLabel: t("session.pinned"),
         archivedLabel: t("session.archived"),
         ambientLabel: t("settings.wakeMode"),
+        scheduledLabel: t("nav.jobs"),
         // 「当前任务」的组头名字由 i18n 给：漏传就用会话分组那份中文兜底，英文界面下
         // 这一个分类会单独变成中文。
         currentLabel: t("session.currentTasks"),
@@ -367,7 +368,7 @@ export function Sidebar() {
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
               {/* 分类头部的 + 按钮：在这组自己的工作目录下新建任务，而不是当前
                   serve 的那个。stopPropagation 防止触发分类的折叠点击。 */}
-              {g.key !== AMBIENT_WAKE_GROUP ? (
+              {g.key !== AMBIENT_WAKE_GROUP && g.key !== JOB_SCHEDULED_GROUP ? (
                 <button
                   onClick={(e) => {
                     e.stopPropagation();

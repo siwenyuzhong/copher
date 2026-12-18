@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"copher/internal/core"
+	"copher/internal/job"
 	"copher/internal/store"
 )
 
@@ -86,6 +87,12 @@ func (m *Manager) jobSession(ctx context.Context, j core.Job) (*Actor, error) {
 		Mode:     j.Mode,
 		Model:    j.Model,
 		Location: j.Workdir,
+		// A job-made conversation is not a directory task: file it under the
+		// 定时任务 section the same way wake tasks are filed under 唤醒模式. The
+		// title is written up front so the row is readable even when the first
+		// firing fails before the model gets to name the conversation.
+		Title:   fmt.Sprintf("[定时任务] %s", core.ClipBytes(j.Prompt, 40)),
+		GroupID: job.SessionGroupID,
 	})
 	if err != nil {
 		return nil, err

@@ -1223,6 +1223,47 @@ func (s *SQLite) SaveJob(ctx context.Context, j core.Job) error {
 	return err
 }
 
+// FinishJob writes what a firing produced onto the stored row. It is an UPDATE,
+// not the whole-job upsert SaveJob performs, and it never touches cron, prompt,
+// enabled or the catch-up policy: a job the user switched off, edited or deleted
+// while a prompt was still working keeps that edit instead of being overwritten by
+// the copy the scheduler claimed before the run. Rows that are gone are left gone,
+// and an update that matched nothing is not an error.
+//
+// next_run and the disable flag are guarded by the cron the outcome was computed
+// from: if the schedule was edited mid-run, that edit's own next_run stands.
+func (s *SQLite) FinishJob(ctx context.Context, o core.JobOutcome) error {
+	var hasLast, hasNext int64
+	var lastRun, nextRun int64
+	if o.LastRun != nil {
+		hasLast, lastRun = 1, o.LastRun.Unix()
+	}
+	if o.NextRun != nil {
+		hasNext, nextRun = 1, o.NextRun.Unix()
+	}
+	disable := int64(0)
+	if o.Disable {
+		disable = 1
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE jobs SET
+		 last_run=CASE WHEN ? THEN ? ELSE last_run END,
+		 last_result=?,
+		 session_id=CASE WHEN ?<>'' THEN ? ELSE session_id END,
+		 next_run=CASE WHEN ? AND cron=? THEN ? ELSE next_run END,
+		 enabled=CASE WHEN ? AND cron=? THEN 0 ELSE enabled END,
+		 lease_owner='', lease_until=0
+		 WHERE id=?`,
+		hasLast, lastRun,
+		o.LastResult,
+		o.SessionID, o.SessionID,
+		hasNext, o.Cron, nextRun,
+		disable, o.Cron,
+		o.ID,
+	)
+	return err
+}
+
 // ListJobs returns the scheduled prompts, most soon to fire first. An empty
 // projectID lists every tenant's jobs; a scheduled run is a write on someone's
 // behalf, so a client that names a project only ever sees its own.

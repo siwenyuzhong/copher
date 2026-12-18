@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState, type TouchEvent } from "react";
 import { ArrowDown, CheckCircle2, ChevronDown, ChevronRight, GitBranch, Loader, MessageSquare, Pin, Plus, Search, Trash2, XCircle } from "lucide-react";
 import { cn, btnDanger, btnGhost, Pill, Spin, Spinner } from "@/components/ui";
-import { AMBIENT_WAKE_GROUP, ARCHIVED, buildSessionGroups } from "@/lib/sessionGroups";
+import { AMBIENT_WAKE_GROUP, JOB_SCHEDULED_GROUP, ARCHIVED, buildSessionGroups } from "@/lib/sessionGroups";
 import { useStore } from "@/store/useStore";
 
 // 手机端「任务」tab 在没有打开会话时显示的会话列表。
@@ -80,6 +80,7 @@ export function MobileSessionList() {
         pinnedLabel: t("session.pinned"),
         archivedLabel: t("session.archived"),
         ambientLabel: t("settings.wakeMode"),
+        scheduledLabel: t("nav.jobs"),
         // 与 Sidebar 同因：不传就用那份中文兜底，英文界面下组头会单独变中文。
         currentLabel: t("session.currentTasks"),
         scratchWorkspace,
@@ -157,7 +158,7 @@ export function MobileSessionList() {
                     <span className="font-mono">{g.list.length}</span>
                     {/* 只能按分类新建：目录取自该组会话的共同工作目录，确保任务落在电脑上的
                         对应目录，而不是 serve 的当前目录。点 + 不触发展开/折叠。 */}
-                    {g.key !== AMBIENT_WAKE_GROUP ? (
+                    {g.key !== AMBIENT_WAKE_GROUP && g.key !== JOB_SCHEDULED_GROUP ? (
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

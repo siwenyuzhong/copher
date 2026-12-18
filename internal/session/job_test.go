@@ -2,9 +2,11 @@ package session_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"copher/internal/core"
+	"copher/internal/job"
 	"copher/internal/session"
 )
 
@@ -51,6 +53,32 @@ func TestRunJobStartsAFreshSessionWhenTheBoundOneIsGone(t *testing.T) {
 	}
 	if act.Meta().Agent != "build" {
 		t.Fatalf("the fresh session lost the job's agent: %q", act.Meta().Agent)
+	}
+}
+
+// TestRunJobFilesItsFreshSessionUnderScheduledJobs is the grouping rule: a job that
+// starts its own conversation files it under 定时任务 in history, mirroring the way a
+// wake task lands under 唤醒模式. The title is written up front so the row is
+// readable before the model has had a chance to name it. A bound session keeps its
+// own grouping; only a conversation the firing starts is filed here.
+func TestRunJobFilesItsFreshSessionUnderScheduledJobs(t *testing.T) {
+	e, _ := spawnEnv(t, 0)
+	ctx := context.Background()
+
+	sid, _, err := e.mgr.RunJob(ctx, core.Job{ID: "job_group", Cron: "0 9 * * *", Prompt: "standup"})
+	if err != nil {
+		t.Fatalf("firing a job that starts its own session: %v", err)
+	}
+	act, err := e.mgr.Get(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := act.Meta()
+	if meta.GroupID != job.SessionGroupID {
+		t.Fatalf("fresh job session group = %q, want %q", meta.GroupID, job.SessionGroupID)
+	}
+	if !strings.HasPrefix(meta.Title, "[定时任务]") {
+		t.Fatalf("fresh job session title = %q, want the job prefix", meta.Title)
 	}
 }
 

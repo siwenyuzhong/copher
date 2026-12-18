@@ -273,6 +273,137 @@ func TestDeleteJob(t *testing.T) {
 	}
 }
 
+// TestFinishJobWritesOnlyTheOutcome is the store half of the "I switched it off
+// and it came back on" fix: the outcome of a firing updates the columns the run
+// owns and nothing a user may have changed while the prompt was working.
+func TestFinishJobWritesOnlyTheOutcome(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	base := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+
+	j := newJob("job_finish", "", "0 9 * * *", "long prompt", base)
+	j.LeaseOwner = "host-123"
+	j.LeaseUntil = base.Add(time.Minute)
+	if err := st.SaveJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+
+	runEnd := base.Add(2 * time.Minute)
+	next := runEnd.Add(24 * time.Hour)
+	if err := st.FinishJob(ctx, core.JobOutcome{
+		ID: "job_finish", Cron: "0 9 * * *",
+		LastRun: &runEnd, LastResult: "ok", NextRun: &next, SessionID: "ses_bound",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetJob(ctx, "job_finish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Enabled || got.Prompt != "long prompt" || got.Cron != "0 9 * * *" {
+		t.Fatalf("the outcome rewrote configuration: %+v", got)
+	}
+	if !got.LastRun.Equal(runEnd) || got.LastResult != "ok" || !got.NextRun.Equal(next) {
+		t.Fatalf("the outcome was not recorded: %+v", got)
+	}
+	if got.SessionID != "ses_bound" {
+		t.Fatalf("the conversation was not bound: %+v", got)
+	}
+	if got.LeaseOwner != "" || !got.LeaseUntil.IsZero() {
+		t.Fatalf("the claim should be given back: %+v", got)
+	}
+
+	// A nil LastRun keeps the stored one (a skipped minute is not a run), and an
+	// empty SessionID keeps the conversation already bound.
+	if err := st.FinishJob(ctx, core.JobOutcome{
+		ID: "job_finish", Cron: "0 9 * * *", LastResult: "skipped: too late",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetJob(ctx, "job_finish")
+	if !got.LastRun.Equal(runEnd) || got.LastResult != "skipped: too late" || got.SessionID != "ses_bound" {
+		t.Fatalf("a nil field was written anyway: %+v", got)
+	}
+}
+
+// TestFinishJobRespectsAnEditMadeDuringTheRun covers the guards: a switch-off, a new
+// cron or a delete that landed while the prompt ran must outlive the outcome write.
+func TestFinishJobRespectsAnEditMadeDuringTheRun(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	base := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+
+	j := newJob("job_edit", "", "0 9 * * *", "long prompt", base)
+	if err := st.SaveJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	runEnd := base.Add(2 * time.Minute)
+
+	// The user switches the job off while it is still running.
+	j.Enabled = false
+	if err := st.SaveJob(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	staleNext := base.Add(24 * time.Hour)
+	if err := st.FinishJob(ctx, core.JobOutcome{
+		ID: "job_edit", Cron: "0 9 * * *", LastRun: &runEnd, LastResult: "ok", NextRun: &staleNext,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.GetJob(ctx, "job_edit")
+	if got.Enabled {
+		t.Fatalf("the outcome turned a switched-off job back on: %+v", got)
+	}
+
+	// The user edits the schedule (which also recomputes next_run and, here, leaves
+	// the job off). The outcome computed from the old cron must not move it back.
+	got.Cron = "30 9 * * *"
+	edited := base.Add(90 * time.Minute)
+	got.NextRun = edited
+	if err := st.SaveJob(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishJob(ctx, core.JobOutcome{
+		ID: "job_edit", Cron: "0 9 * * *", NextRun: &staleNext, Disable: true,
+		LastResult: "ok",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetJob(ctx, "job_edit")
+	if got.Cron != "30 9 * * *" || !got.NextRun.Equal(edited) || got.Enabled {
+		t.Fatalf("the edit made during the run was overwritten: %+v", got)
+	}
+
+	// Same expression, still enabled: an unschedulable schedule takes itself out.
+	got.Enabled = true
+	if err := st.SaveJob(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishJob(ctx, core.JobOutcome{
+		ID: "job_edit", Cron: "30 9 * * *", NextRun: &staleNext, Disable: true,
+		LastResult: "unschedulable",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetJob(ctx, "job_edit")
+	if got.Enabled {
+		t.Fatalf("an expression that never fires again stayed enabled: %+v", got)
+	}
+
+	// A delete that landed during the run stays a delete.
+	if err := st.DeleteJob(ctx, "job_edit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FinishJob(ctx, core.JobOutcome{
+		ID: "job_edit", Cron: "30 9 * * *", LastRun: &runEnd, LastResult: "ok",
+	}); err != nil {
+		t.Fatalf("finishing a deleted job should be quiet, got %v", err)
+	}
+	if _, err := st.GetJob(ctx, "job_edit"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the outcome resurrected a deleted job: %v", err)
+	}
+}
+
 func ids(jobs []core.Job) []string {
 	out := make([]string, 0, len(jobs))
 	for _, j := range jobs {

@@ -41,6 +41,36 @@ func (f *fakeStore) SaveJob(_ context.Context, j core.Job) error {
 	return nil
 }
 
+// FinishJob mirrors the SQLite update: outcome columns land, configuration the
+// fake's caller changed meanwhile stands, and a deleted job is not resurrected.
+func (f *fakeStore) FinishJob(_ context.Context, o core.JobOutcome) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j, ok := f.jobs[o.ID]
+	if !ok {
+		return nil
+	}
+	if o.LastRun != nil {
+		j.LastRun = *o.LastRun
+	}
+	j.LastResult = o.LastResult
+	if o.SessionID != "" {
+		j.SessionID = o.SessionID
+	}
+	if j.Cron == o.Cron {
+		if o.NextRun != nil {
+			j.NextRun = *o.NextRun
+		}
+		if o.Disable {
+			j.Enabled = false
+		}
+	}
+	j.LeaseOwner = ""
+	j.LeaseUntil = time.Time{}
+	f.jobs[o.ID] = j
+	return nil
+}
+
 func (f *fakeStore) GetJob(_ context.Context, id string) (core.Job, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -349,6 +379,120 @@ func TestRunningJobIsNotClaimedAgain(t *testing.T) {
 	settle(s)
 	if got := run.ranIDs(); len(got) != 1 {
 		t.Fatalf("want exactly one run, got %v", got)
+	}
+}
+
+// TestSwitchOffDuringRunSticks is why the outcome is written with FinishJob rather
+// than a whole-job SaveJob: the scheduler claims the job while it is enabled, the
+// prompt keeps running, and the user turns the schedule off before it lands. Writing
+// the claimed copy back would put enabled=1 on the row again and fire it on the next
+// tick — the "I switched it off and it came back on" report.
+func TestSwitchOffDuringRunSticks(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	run := &fakeRunner{block: make(chan struct{}), called: make(chan core.Job, 4), out: "ran late"}
+	s := newScheduler(st, run)
+	s.SetLease(time.Hour)
+	j, err := s.Create(ctx, core.Job{Cron: "* * * * *", Prompt: "long"}, morning.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := tickAt(s, ctx, morning); n != 1 {
+		t.Fatalf("want one firing, got %d", n)
+	}
+	<-run.called
+	// The prompt is still working; the switch goes off now.
+	if _, err := s.SetEnabled(ctx, j.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	close(run.block)
+	settle(s)
+
+	stored, _ := st.get(j.ID)
+	if stored.Enabled {
+		t.Fatalf("the run's outcome turned a switched-off job back on: %+v", stored)
+	}
+	if stored.LastResult != "ran late" || stored.LastRun.IsZero() {
+		t.Fatalf("the outcome was not recorded: %+v", stored)
+	}
+	if stored.LeaseOwner != "" || !stored.LeaseUntil.IsZero() {
+		t.Fatalf("the claim should be given back after the run: %+v", stored)
+	}
+	// The minute after the run must not fire it again.
+	if n := tickAt(s, ctx, morning.Add(time.Minute)); n != 0 {
+		t.Fatalf("a switched-off job fired anyway")
+	}
+}
+
+// TestEditDuringRunIsNotOverwritten covers the other fields a user can change while
+// a prompt runs: the outcome write carries only what the run produced, so the new
+// cron, prompt and next_run survive it.
+func TestEditDuringRunIsNotOverwritten(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	run := &fakeRunner{block: make(chan struct{}), called: make(chan core.Job, 4)}
+	s := newScheduler(st, run)
+	s.SetLease(time.Hour)
+	j, err := s.Create(ctx, core.Job{Cron: "* * * * *", Prompt: "long"}, morning.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := tickAt(s, ctx, morning); n != 1 {
+		t.Fatalf("want one firing, got %d", n)
+	}
+	<-run.called
+	if _, err := s.Update(ctx, j.ID, "0 * * * *", "hourly now", nil); err != nil {
+		t.Fatal(err)
+	}
+	close(run.block)
+	settle(s)
+
+	stored, _ := st.get(j.ID)
+	if stored.Cron != "0 * * * *" || stored.Prompt != "hourly now" {
+		t.Fatalf("the edit was overwritten by the run: %+v", stored)
+	}
+	if want := morning.Add(time.Hour); !stored.NextRun.Equal(want) {
+		t.Fatalf("the outcome moved next_run onto the old schedule: want %v, got %v", want, stored.NextRun)
+	}
+}
+
+// TestSwitchOffDuringRunNowSticks is the same race on the manual path: RunNow takes
+// the lease from a fresh copy, but the run can outlive a switch-off there too.
+func TestSwitchOffDuringRunNowSticks(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	run := &fakeRunner{block: make(chan struct{}), called: make(chan core.Job, 4), out: "ran now"}
+	s := newScheduler(st, run)
+	j, err := s.Create(ctx, core.Job{Cron: "0 9 * * *", Prompt: "manual"}, morning)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type done struct {
+		job core.Job
+	}
+	finished := make(chan done, 1)
+	go func() {
+		got, _, _ := s.RunNow(ctx, j.ID)
+		finished <- done{job: got}
+	}()
+	<-run.called
+	if _, err := s.SetEnabled(ctx, j.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	close(run.block)
+	if got := (<-finished).job; got.Enabled {
+		t.Fatalf("RunNow reported the claimed copy instead of the stored switch: %+v", got)
+	}
+
+	stored, _ := st.get(j.ID)
+	if stored.Enabled {
+		t.Fatalf("the manual run turned a switched-off job back on: %+v", stored)
+	}
+	if stored.LastResult != "ran now" {
+		t.Fatalf("the outcome was not recorded: %+v", stored)
 	}
 }
 

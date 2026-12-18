@@ -799,6 +799,28 @@ type Job struct {
 	LeaseUntil time.Time `json:"-"`
 }
 
+// JobOutcome is what a finished firing writes back to a stored job. It is applied
+// in place rather than as a whole-job read-modify-write: the scheduler's copy of a
+// job is as old as its claim, so writing all of it back would resurrect a schedule
+// the user switched off while the run was going.
+type JobOutcome struct {
+	ID string
+	// Cron is the expression this outcome was computed from. NextRun, and the
+	// Disable below, only apply while the stored cron still matches: a schedule
+	// edited mid-run keeps the next firing that edit computed and keeps its switch.
+	Cron string
+	// LastRun nil keeps the stored last_run; a skipped minute is not a run.
+	LastRun    *time.Time
+	LastResult string
+	// NextRun nil keeps the stored next_run; a manual run does not move the clock.
+	NextRun *time.Time
+	// SessionID empty keeps the conversation already bound to the job.
+	SessionID string
+	// Disable takes the job out of the schedule because its expression can never
+	// fire again. It is ignored when the stored cron no longer equals Cron.
+	Disable bool
+}
+
 // FormOption is one choice in a question.
 type FormOption struct {
 	Label       string `json:"label"`

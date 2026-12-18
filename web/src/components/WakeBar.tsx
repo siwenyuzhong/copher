@@ -34,6 +34,9 @@ export function WakeBar() {
   const [exiting, setExiting] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const closed = useRef(false);
+  // 输入法组合态：WKWebView 里选词的那个回车既可能不带 isComposing，也可能带着
+  // keyCode 229 进来。组合中不认回车，否则话还没打完任务就先跑了。
+  const composingRef = useRef(false);
 
   const close = useCallback(() => {
     if (closed.current) return;
@@ -71,10 +74,11 @@ export function WakeBar() {
     reset();
     const off = onAmbientWake(reset);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        close();
-      }
+      if (e.key !== "Escape") return;
+      // 输入法开着时 Esc 是取消候选词，不是关窗
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      close();
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -156,11 +160,22 @@ export function WakeBar() {
             setText(e.target.value);
             if (error) setError("");
           }}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            // 有些引擎把 compositionend 排在选词 keydown 之前：延迟一帧，
+            // 让那颗回车先看到还在组合的 ref
+            setTimeout(() => {
+              composingRef.current = false;
+            }, 0);
+          }}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              void submit();
-            }
+            if (e.key !== "Enter") return;
+            // 原生 isComposing 与 keyCode 229 都要看：不同引擎只给其中一种
+            if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+            e.preventDefault();
+            void submit();
           }}
           placeholder={busy ? t("wake.busyPlaceholder") : reportLoading ? t("wake.querying") : t("wake.placeholder")}
           className="wake-input"
