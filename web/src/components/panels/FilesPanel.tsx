@@ -11,6 +11,7 @@ import { kindOf, usesRawBytes } from "@/lib/filekind";
 import { fmtBytes, langOfPath, relTime } from "@/lib/format";
 import { useStore } from "@/store/useStore";
 import { isDesktopNative } from "@/lib/desktop";
+import { revealPath } from "@/lib/fs";
 import type { FsEntry, FsFile } from "@/lib/types";
 
 // 单次最多取这么多行：抽屉宽度有限，再多也只是让浏览器排版卡顿
@@ -96,6 +97,13 @@ export function FilesPanel() {
     }
   };
 
+  // 右键在本地文件管理器中显示：目录直接打开、文件在其所在目录里选中。交给服务端
+  // resolve 绝对路径并做边界校验，和 TreePanel 右键同一条 /api/fs/reveal。草稿态没有
+  // sid，把浏览根一并带过去（与列表/预览用的同一份 root），否则会被判越界。
+  const revealEntry = (e: FsEntry) => {
+    void revealPath(e.path, draftRoot);
+  };
+
   // 铺满只给桌面 C 列（PanelHost 那条定高宿主）：那里才有 C 区一半这块高度可量。
   // 手机端的设置页是普通滚动区，列表仍是自己的 42vh，所以铺满的那几条类必须由
   // desktop 开关放行，不能无条件写上 —— 否则同一个组件在手机上会得到 h-full
@@ -162,6 +170,11 @@ export function FilesPanel() {
             <li key={e.path}>
               <button
                 onClick={() => openEntry(e)}
+                onContextMenu={(ev) => {
+                  ev.preventDefault();
+                  revealEntry(e);
+                }}
+                title={t("files.reveal")}
                 className={cn(
                   "flex w-full items-center gap-2 rounded-[8px] px-2 py-1 text-left text-[12px] transition-colors",
                   file?.path === e.path ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised hover:text-fg",

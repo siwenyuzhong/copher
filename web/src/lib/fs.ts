@@ -4,9 +4,9 @@ import { useStore } from "@/store/useStore";
 
 // 右键"在本地目录中显示"：由服务端调系统文件管理器（macOS open -R / Windows
 // explorer /select,），浏览器与桌面壳都能用。路径边界与其余 fs 路由同一套（fsTarget）。
-export async function revealPath(path: string): Promise<void> {
+export async function revealPath(path: string, root?: string): Promise<void> {
   try {
-    await api(`/api/fs/reveal?path=${encodeURIComponent(path)}${sidParam()}`, { method: "POST" });
+    await api(`/api/fs/reveal?path=${encodeURIComponent(path)}${sidParam(undefined, root)}`, { method: "POST" });
   } catch (e) {
     useStore.getState().toast(String((e as Error)?.message || e), "error");
   }
