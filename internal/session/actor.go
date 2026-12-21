@@ -2197,6 +2197,17 @@ func (a *Actor) Spawn(ctx context.Context, agent, prompt string, opts core.Spawn
 func (a *Actor) publish(typ string, data any, durable bool) {
 	a.pubMu.Lock()
 	defer a.pubMu.Unlock()
+	// While this actor watches a turn another process owns, it must not append: its
+	// sequence counter only follows the owner's log through relay, and two writers
+	// on one session hand out colliding sequences. The owner is the only writer of
+	// the record for the duration of the turn.
+	if durable && a.Observing() {
+		if a.mgr.log != nil {
+			a.mgr.log.Warn("refusing durable write while observing another process's turn",
+				"session", a.id, "type", typ)
+		}
+		return
+	}
 	a.seq++
 	ev := core.Event{Seq: a.seq, Type: typ, Time: time.Now().UTC(), Data: data}
 	if durable {
@@ -2209,8 +2220,18 @@ func (a *Actor) publish(typ string, data any, durable bool) {
 			// the person just deleted.
 			return
 		}
-		if err != nil && a.mgr.log != nil {
-			a.mgr.log.Error("append event", "session", a.id, "type", typ, "err", err)
+		if err != nil {
+			// The append did not land, so the record does not hold this event. Two
+			// processes sharing one database can hand out the same sequence number
+			// for one session; the loser's INSERT collides with the winner's and the
+			// whole transaction — including the session row it would have updated —
+			// rolls back. Fanning the event out anyway would tell every attached
+			// client a status the record never took, and the next poll would read
+			// the other one back: a session that flips between running and idle.
+			if a.mgr.log != nil {
+				a.mgr.log.Error("append event", "session", a.id, "type", typ, "seq", ev.Seq, "err", err)
+			}
+			return
 		}
 	}
 	a.bus.Publish(ev)

@@ -146,9 +146,8 @@ export function UsageBar({ inline = false }: { inline?: boolean }) {
           aria-label={t("usage.context")}
         >
           <Minimize2 size={10} />
-          {/* 移动端底部那条本就只在 md 以下出现，文字一挤出就换行；这里只留图标，
-              宽屏的 inline 版照旧在 lg 以上带文字。 */}
-          {inline ? <span className="hidden lg:inline">{t("usage.context")}</span> : null}
+          {/* 输入框行里只留图标：紧挨成本按钮，点开已能看到完整上下文用量，
+              文字挤掉模型/模式下拉框的宽度。aria-label 留着，无障碍不受影响。 */}
         </button>
       )}
     </>

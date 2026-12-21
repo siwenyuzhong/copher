@@ -121,6 +121,13 @@ func (s *Server) updateSession(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	// The turn running elsewhere owns this record until it ends: editing the session
+	// here would write through an actor whose sequence only follows the owner's log,
+	// so the write collides (and the update is lost) while the owner keeps writing.
+	if a.Observing() {
+		s.fail(w, session.ErrForeignBusy)
+		return
+	}
 	if body.Model != nil && *body.Model != "" {
 		if _, ok := s.d.Providers.Model(*body.Model); !ok {
 			s.bad(w, "unknown model "+*body.Model)

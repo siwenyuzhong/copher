@@ -315,6 +315,13 @@ html[data-desktop-native] .topbar-safe .topbar-chat-slot {
   );
 }
 
+/* 侧栏收起后：收起按钮停在交通灯留白右侧（绝对 x≈86px），B 区标题让出按钮
+   再往前站 —— 内距整体抬到 38px，标题左缘落在按钮右缘之后而不是窗口最左，
+   「按钮显示在任务标题前面」就是这一条。宽度公式读同一个变量，右缘不会失配。 */
+html[data-desktop-native][data-sidebar-closed] .topbar-safe .topbar-chat-slot {
+  --topbar-chat-pad: max(38px, calc(var(--sidebar-w, 260px) - var(--topbar-safe-left) + 22px));
+}
+
 /* C 区槽位同理：宽度就是面板那一列，左内距在宽度之外补。 */
 html[data-desktop-native] .topbar-safe .topbar-panel-slot {
   box-sizing: content-box;
@@ -499,17 +506,29 @@ html[data-desktop-native] .topbar-safe .topbar-brand {
   display: none;
 }
 
-/* 收起/展开任务栏按钮：绝对定位到 A 区（侧栏列，宽度 --c-zone-a-w）的水平中线，
+/* 收起/展开任务栏按钮：默认（侧栏展开）绝对定位到 A 区（侧栏列）的水平中线，
    与交通灯同一行。顶栏是 relative，这颗按钮脱离文档流后 B/C 槽位的定位公式
-   就不用再给按钮那 35px 让位（见下面 .topbar-chat-slot 的 --topbar-chat-pad）。
-   Tauri 的拖动区判定遇到 BUTTON 会停住，点击照常生效。 */
+   就不用再给按钮让位。Tauri 的拖动区判定遇到 BUTTON 会停住，点击照常生效。 */
 html[data-desktop-native] .topbar-safe .topbar-sidebar-toggle {
   display: block;
   position: absolute;
-  left: calc(var(--c-zone-a-w, 260px) / 2 - 17px);
+  /* A 区中线（--c-zone-a-w / 2 - 17px）。再叠一条兜底：绝对定位的 left 从
+     padding box 左缘算，交通灯那 78px 留白并不占位，侧栏被拖到最窄时中线会
+     落到交通灯下面。max 保证按钮永远停在交通灯右缘之后，默认窗口下仍是中线。 */
+  left: max(
+    calc(var(--topbar-safe-left, 78px) + 8px),
+    calc(var(--c-zone-a-w, 260px) / 2 - 17px)
+  );
   top: 50%;
   transform: translateY(-50%);
   z-index: 11;
+}
+/* 侧栏收起后 A 区宽度归零，中线公式会算出负值退到交通灯后面被盖住。
+   停在交通灯留白右侧（safe-left + 8px，与展开时的兜底同一个起点），并把
+   B 区标题让出按钮那一段站到它后面 —— 见下面那条 .topbar-chat-slot 的收起规则。
+   注意 left 从 padding box 左缘算，不是窗口最左的 8px。 */
+html[data-desktop-native][data-sidebar-closed] .topbar-safe .topbar-sidebar-toggle {
+  left: calc(var(--topbar-safe-left, 78px) + 8px);
 }
 
 /* MyGo 桌面壳：交通灯由 mygo 用 TitleBarHiddenInset 浮在页面顶部（与顶栏同一行），
@@ -523,7 +542,7 @@ html[data-mygo] .topbar-safe .topbar-brand {
 html[data-mygo] .topbar-safe {
   padding-left: var(--mygo-titlebar-inset-left, 78px);
   /* 注意：这里的 padding-left 跟 mygo 的 inset 走（最大化后 macOS 收小交通灯留白），
-     但下面按钮的 margin-left 会把按钮补偿回 A 区中线，使按钮绝对位置不随 inset 变。
+     但下面按钮的 position:absolute 会把按钮定位到 A 区中线，使按钮绝对位置不随 inset 变。
      因此 B/C 槽位的定位公式用的 --topbar-safe-left 必须保持 78px 常量 —— 它参与
      「按钮占位 35px」那套反推，只有恒定才能让标题在最大化/还原时停在同一个 x。
      若让 --topbar-safe-left 也跟随 inset，pad 公式会随 inset 变大，标题最大化后右移。 */
@@ -532,14 +551,29 @@ html[data-mygo] .topbar-safe {
 /* MyGo 既是原生桌面（B/C 标题进顶栏），又要把收起按钮留在 A 区：上面的
    [data-desktop-native] 规则会隐藏它，这里按 data-mygo 恢复。排在隐藏规则之后、
    同优先级，因此生效。
-   按钮不直接贴着 padding-left：maximize 后 mygo 把 inset-left 收小，按钮会贴到
-   窗口最左、和 B 区标题挤在一起。用 margin-left 把它推到 A 区中线（--c-zone-a-w
-   是侧栏实际宽度），无论普通窗口还是最大化都稳定停在 A 区中间。保留它在 flex
-   流里占位，B/C 槽位那条按「按钮 35px」反推的公式才不会失配。 */
+   按钮使用 position:absolute 脱离文档流，与 Tauri 版本一致：这样按钮不占 flex 流空间，
+   B/C 槽位的定位公式不用为按钮让位，标题左缘才能与 Tauri 版本对齐。按钮定位到
+   A 区中线（--c-zone-a-w 是侧栏实际宽度），无论普通窗口还是最大化都稳定停在
+   A 区中间。 */
 html[data-mygo] .topbar-safe .topbar-sidebar-toggle {
   display: block;
-  margin-left: max(0px, calc(var(--c-zone-a-w, 260px) / 2 - var(--mygo-titlebar-inset-left, 78px) - 8px));
+  position: absolute;
+  /* 展开时停在 A 区中线（--c-zone-a-w / 2 - 17px）。注意绝对定位的 left 是
+     相对 padding box 左缘（header x=0）算的，padding-left 78px 在这之内，
+     不能拿它当起点。收起后 --c-zone-a-w 归零，纯中线公式会算出 -17px 退到
+     交通灯后面；用 max 兜底到交通灯右缘 + 8px。 */
+  left: max(calc(var(--mygo-titlebar-inset-left, 78px) + 8px), calc(var(--c-zone-a-w, 260px) / 2 - 17px));
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 11;
   --app-region: no-drag;
+}
+/* 收起后的按钮位置单独一条：必须比 Tauri 那条 [data-desktop-native] 的收起
+   规则（left:8px）更晚且同/更高优先级才压得住 —— 8px 是相对 padding box
+   左缘的，直接把按钮退到交通灯后面被盖住。mygo 的 inset 跟随交通灯实际占宽，
+   最大化收小留白时按钮跟着收，不会被系统按钮压住。 */
+html[data-mygo][data-sidebar-closed] .topbar-safe .topbar-sidebar-toggle {
+  left: calc(var(--mygo-titlebar-inset-left, 78px) + 8px);
 }
 /* B/C 区标题与 A 区收起按钮同一水平：标题 portal 进顶栏后，槽位是 flex
    items-center（中心 y 与按钮一致），13px 文字在默认 1.6 行高下中心偏低，
@@ -548,6 +582,20 @@ html[data-mygo] .topbar-chat-slot .topbar-title-text,
 html[data-mygo] .topbar-panel-slot .topbar-title-text {
   display: inline;
   line-height: 1;
+}
+/* B 区槽位的内距：展开时把它推到侧栏右缘，标题与对话列左缘对齐；
+   收起时下面那条专属规则接管。 */
+html[data-mygo] .topbar-safe .topbar-chat-slot {
+  --topbar-chat-pad: max(
+    14px,
+    calc(var(--sidebar-w, 260px) - var(--topbar-safe-left) - 2px)
+  );
+}
+/* 侧栏收起后：按钮停在交通灯右侧（inset + 8px，宽 27px），B 区标题随对话
+   一起左靠，但要站在按钮后面 —— 内距 = 8px 起点 + 27px 按钮 + 8px 间距。
+   pad 相对顶栏 padding box 左缘（即 inset）算，与按钮 left 同一坐标系。 */
+html[data-mygo][data-sidebar-closed] .topbar-safe .topbar-chat-slot {
+  --topbar-chat-pad: 43px;
 }
 /* 侧栏延伸到窗口顶部，交通灯浮在它左上角：侧栏第一行（品牌/徽章行）要避开按钮。 */
 html[data-mygo] .sidebar-top {
