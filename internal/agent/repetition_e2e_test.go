@@ -1,8 +1,14 @@
 package agent_test
 
 import (
+	"context"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
+
+	"copher/internal/config"
+	"copher/internal/provider"
 )
 
 // A model can degenerate inside one stream: the same "让我读 X。继续。" said
@@ -103,5 +109,72 @@ func TestAModelThatKeepsLoopingIsConcluded(t *testing.T) {
 	}
 	if synthetic != 3 {
 		t.Errorf("synthetic messages = %d, want 3 (2 corrections + 1 conclude)", synthetic)
+	}
+}
+
+// loopToolProvider alternates a degenerate stream with an executed tool call: the
+// shape that used to buy the repetition guard a fresh budget on every step.
+type loopToolProvider struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *loopToolProvider) ID() string { return "looptool" }
+
+func (p *loopToolProvider) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
+	if req.MaxTokens <= 64 { // titling
+		return &scriptStream{d: []provider.Delta{
+			{Kind: provider.DeltaText, Text: "Loop title"}, {Kind: provider.DeltaDone},
+		}, finish: "stop"}, nil
+	}
+	p.mu.Lock()
+	p.calls++
+	n := p.calls
+	p.mu.Unlock()
+	switch {
+	case n <= 5 && n%2 == 1:
+		return &scriptStream{d: []provider.Delta{
+			{Kind: provider.DeltaReasoning, Text: strings.Repeat(degenerateThought, 80)},
+			{Kind: provider.DeltaDone},
+		}, finish: "stop"}, nil
+	case n <= 4:
+		return &scriptStream{d: []provider.Delta{
+			{Kind: provider.DeltaToolStart, ToolIndex: 0, ToolID: fmt.Sprintf("call_%d", n), ToolName: "glob"},
+			{Kind: provider.DeltaToolArgs, ToolIndex: 0, Args: `{"pattern":"*.go"}`},
+			{Kind: provider.DeltaDone},
+		}, finish: "stop"}, nil
+	default:
+		return &scriptStream{d: []provider.Delta{
+			{Kind: provider.DeltaText, Text: "已交付，收尾完成。"}, {Kind: provider.DeltaDone},
+		}, finish: "stop"}, nil
+	}
+}
+
+// The turn that went five rounds without ever concluding: every executed tool
+// reset the repetition budget, so a model alternating one tool call with one
+// degenerate stream paid the ceiling out a step at a time and looped until the
+// step limit. The budget belongs to the turn; an executed tool does not refill it.
+func TestExecutedToolsDoNotRefillTheRepetitionBudget(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Limits.LoopBreaks = 2
+	p := &loopToolProvider{}
+	h.reg.Register(p, config.Provider{Type: "looptool", Models: []config.ModelConfig{{ID: "b1"}}})
+	a, fail, notices := modelRun(t, h, "looptool/b1", "看看消息渲染")
+	if fail != "" {
+		t.Fatalf("the concluded turn should end cleanly, got: %s", fail)
+	}
+	if joined := strings.Join(notices, " | "); !strings.Contains(joined, "2/2") {
+		t.Fatalf("the repetition budget was never reported as spent: %q", joined)
+	}
+	if joined := strings.Join(syntheticTexts(a), " | "); !strings.Contains(joined, "输出反复陷入重复循环") {
+		t.Fatalf("the turn never concluded on the loop: %q", joined)
+	}
+	// Loop, tool, loop, tool, loop, conclude, answer: seven streams, no more. A
+	// refilled budget would keep the alternation running to the step ceiling.
+	if p.calls > 7 {
+		t.Errorf("inference calls = %d; the loop ran on past its budget", p.calls)
+	}
+	if text, _, _ := answerText(a); !strings.Contains(text, "已交付") {
+		t.Errorf("the turn never delivered after the conclusion: %q", text)
 	}
 }

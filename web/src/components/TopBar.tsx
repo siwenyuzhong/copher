@@ -89,7 +89,7 @@ export function TopBar() {
       {desktop ? null : (
         <div className="topbar-brand flex min-w-0 flex-1 items-center gap-2">
           <img src="/icon.svg" alt="Copher" className="h-6 w-6 shrink-0 rounded-[6px]" />
-          <span className="text-[14px] font-semibold tracking-tight">Copher Aide</span>
+          <span className="text-[14px] font-semibold tracking-tight"><span className="brand-aide">Copher Aide</span><span className="brand-pure">Copher <span className="pure-gold">Pure</span></span></span>
         </div>
       )}
 

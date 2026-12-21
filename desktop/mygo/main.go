@@ -70,7 +70,7 @@ func main() {
 				// No directory chosen: there is nothing for the sidecar to
 				// serve. Show a short-lived page explaining that rather than
 				// opening an empty window.
-				openMessageWindow("尚未选择工作目录", "重新启动 Copher 并在对话框中选择一个工作目录即可开始。")
+				openMessageWindow("尚未选择工作目录", "重新启动 Copher Pure 并在对话框中选择一个工作目录即可开始。")
 				return
 			}
 			workspace = chosen
@@ -82,7 +82,7 @@ func main() {
 
 		started, err := startSidecar(cfg, settings, workspace)
 		if err != nil {
-			openMessageWindow("Copher 启动失败", err.Error())
+			openMessageWindow("Copher Pure 启动失败", err.Error())
 			return
 		}
 
@@ -106,7 +106,7 @@ func main() {
 		}
 
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Copher",
+			Title:     "Copher Pure",
 			Width:     1200,
 			Height:    800,
 			MinWidth:  640,

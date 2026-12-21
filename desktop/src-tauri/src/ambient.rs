@@ -550,7 +550,7 @@ fn floating_window(
         .append_pair("ambient", page_marker)
         .append_pair("v", env!("CARGO_PKG_VERSION"));
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(parsed))
-        .title("Copher")
+        .title("Copher Freetokens")
         .inner_size(width, height)
         .resizable(false)
         .skip_taskbar(true)

@@ -23,7 +23,7 @@
 - 系统 WebView：macOS 自带 WKWebView；Windows 10 需 WebView2 Runtime（Win11 自带）；Linux 需 WebKitGTK 6.0。
 - `web/` 前端已构建（产出 `internal/httpapi/ui/index.html`）；构建脚本会检查这一点。
 
-已验证：copher 根模块在 Go 1.27.2 下 `go build ./...` 通过、`copher --version` 正常（1.8.20）；本 mygo 项目在 1.27.4 下 `go build ./...`、`go vet ./...`、`go test ./...` 全部通过，并成功打包出 `Copher.app`（含签名的 sidecar）与 dmg。
+已验证：copher 根模块在 Go 1.27.2 下 `go build ./...` 通过、`copher --version` 正常（1.8.20）；本 mygo 项目在 1.27.4 下 `go build ./...`、`go vet ./...`、`go test ./...` 全部通过，并成功打包出 `Copher Pure.app`（含签名的 sidecar）与 dmg。
 
 ## 构建与运行
 
@@ -44,7 +44,7 @@ npm --prefix web ci && npm --prefix web run build
 ./desktop/mygo/build-mygo.sh sidecar darwin/arm64
 ```
 
-脚本先把 copher 按平台编到 `resources/<平台>/bin/copher`（如 `resources/darwin-arm64/bin/copher`），mygo 打包时把它放进 app bundle 并签名：macOS 上位于 `Copher.app/Contents/Resources/bin/copher`，运行时由 `App.Path(PathResources)` 定位。`CGO_ENABLED=0` 构建即可（copher 不依赖 cgo）。
+脚本先把 copher 按平台编到 `resources/<平台>/bin/copher`（如 `resources/darwin-arm64/bin/copher`），mygo 打包时把它放进 app bundle 并签名：macOS 上位于 `Copher Pure.app/Contents/Resources/bin/copher`，运行时由 `App.Path(PathResources)` 定位。`CGO_ENABLED=0` 构建即可（copher 不依赖 cgo）。
 
 首次启动会弹出原生对话框选择工作目录；也可用 `COPHER_WORKSPACE=/path/to/work` 跳过。设置一次后写入 `copher-mygo.json`，之后静默复用。
 

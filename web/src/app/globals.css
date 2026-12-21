@@ -289,15 +289,17 @@ html[data-desktop-native][data-window-fullscreen] .topbar-safe {
 /* --sidebar-w 是侧栏当前占宽：展开 260px、收起 0px，由 page.tsx 写进 root。
    收起时 B 槽位的内距跟着收窄，任务标题与对话内容一起贴到最左，不再停在 260px。 */
 html[data-desktop-native] .topbar-safe .topbar-chat-slot {
-  /* 槽位起点 = 安全区内距 + 收起按钮 + gap-2 = --topbar-safe-left + 35px；
-     这段补偿让内容左缘正好落在侧栏右缘（--sidebar-w）上。 */
-  --topbar-chat-pad: max(14px, calc(var(--sidebar-w, 260px) - var(--topbar-safe-left) - 35px));
+  /* 槽位起点 = 安全区内距 + 顶栏内距 px-3（12px）。收起按钮已改成绝对定位、
+     不再占文档流，那 35px 让位取消；这段补偿让内容左缘正好落在侧栏右缘
+     （--sidebar-w）上。末尾 +10px：B 区标题的左缘与 A|B 分割线错开一截，
+     文字不再压在线上（对话列正文有 px-3.5 的内距，标题右移后与它仍基本对齐）。 */
+  --topbar-chat-pad: max(14px, calc(var(--sidebar-w, 260px) - var(--topbar-safe-left) - 2px));
   box-sizing: content-box;
   padding-left: var(--topbar-chat-pad);
 }
 
 /* 宽度要按「内容右缘 - 内容左缘」算，不是按对话列宽直接减内距：
-   - 内容左缘 = 槽位起点(safe + 35px) + 左内距；
+   - 内容左缘 = 槽位起点(safe + 12px) + 左内距；
    - 内容右缘 = 对话列右缘(--sidebar-w + --chat-col-w) - 14px（让回 px-3.5）。
    旧公式漏了 --sidebar-w 和槽位起点，收起侧栏时 --sidebar-w=0、--chat-col-w
    反而变大，槽位右缘就溢出窗口约 100px，「运行中」状态标签被顶出可视区、
@@ -309,7 +311,7 @@ html[data-desktop-native] .topbar-safe .topbar-chat-slot {
 html[data-desktop-native] .topbar-safe .topbar-chat-slot {
   width: calc(
     var(--sidebar-w, 260px) + var(--chat-col-w) - var(--topbar-chat-pad)
-      - var(--topbar-safe-left) - 49px
+      - var(--topbar-safe-left) - 26px
   );
 }
 
@@ -490,12 +492,24 @@ html[data-wallpaper-c] header .topbar-c-wallpaper.wallpapered::after {
    标题与「运行中」。现在不留单独一条透明规则：那一段只有面板列宽（见上一条），
    C 壁纸照旧由 .topbar-c-wallpaper 那张底片画在它上面。 */
 
-/* 桌面原生壳里顶栏左侧整块交还给交通灯：图标与产品名不再显示，收起任务栏的按钮
-   也搬到了中间对话区的会话标题前（ChatPanel 的 SidebarToggle）。只隐藏元素，
-   不改顶栏高度，下面的侧栏与对话区起点保持不动。 */
-html[data-desktop-native] .topbar-safe .topbar-brand,
-html[data-desktop-native] .topbar-safe .topbar-sidebar-toggle {
+/* 桌面原生壳里顶栏左侧整块交还给交通灯：图标与产品名不再显示。只隐藏元素，
+   不改顶栏高度，下面的侧栏与对话区起点保持不动。收起/展开任务栏的按钮不隐藏，
+   而是绝对定位到 A 区（侧栏列）的正中，见下面那组规则。 */
+html[data-desktop-native] .topbar-safe .topbar-brand {
   display: none;
+}
+
+/* 收起/展开任务栏按钮：绝对定位到 A 区（侧栏列，宽度 --c-zone-a-w）的水平中线，
+   与交通灯同一行。顶栏是 relative，这颗按钮脱离文档流后 B/C 槽位的定位公式
+   就不用再给按钮那 35px 让位（见下面 .topbar-chat-slot 的 --topbar-chat-pad）。
+   Tauri 的拖动区判定遇到 BUTTON 会停住，点击照常生效。 */
+html[data-desktop-native] .topbar-safe .topbar-sidebar-toggle {
+  display: block;
+  position: absolute;
+  left: calc(var(--c-zone-a-w, 260px) / 2 - 17px);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 11;
 }
 
 /* MyGo 桌面壳：交通灯由 mygo 用 TitleBarHiddenInset 浮在页面顶部（与顶栏同一行），
@@ -545,6 +559,45 @@ html[data-mygo] .sidebar-top {
 html[data-mygo] [data-browser-fullscreen],
 html[data-mygo] [data-mygo-hide-gateway] {
   display: none !important;
+}
+
+/* 品牌名：MyGo 纯净版叫「Copher Pure」，Tauri 版与浏览器仍是「Copher Aide」。
+   两段文案都写在静态产物里，靠 html[data-mygo] 切——这个属性由 layout 的内联
+   脚本在首帧前写好，所以不会先闪一下旧名字；用 React 状态切则要等挂载，静态
+   预渲染那一下总会露出「Copher Aide」。 */
+.brand-pure {
+  display: none;
+}
+html[data-mygo] .brand-aide {
+  display: none;
+}
+html[data-mygo] .brand-pure {
+  display: inline;
+}
+/* 「Pure」二字用金色：只在 MyGo 纯净版出现，与旁边的金标徽章同一色系。
+   用较深的一档金（#c98f12 系）而不是最亮的 #ffd86b——浅色主题下亮金在白底上
+   对比度不足，深金两主题都可读。 */
+.brand-pure .pure-gold {
+  color: #d99a12;
+}
+
+/* src-tauri 打包版叫「Copher Freetokens」：data-ft 属性由 desktop-shell 的
+   index.html 内联脚本在首帧前写入（与 data-mygo 同一套做法），避免静态预渲染
+   那一下露出旧名字。 */
+.brand-ft {
+  display: none;
+}
+html[data-ft] .brand-aide,
+html[data-ft] .brand-pure {
+  display: none;
+}
+html[data-ft] .brand-ft {
+  display: inline;
+}
+/* 「Freetokens」用金色（src-tauri 版专属）：与 MyGo 纯净版的「Pure」同一色系，
+   取较深的 #d99a12 而非最亮金——浅色主题下亮金在白底上对比度不足，深金两主题都可读。 */
+html[data-ft] .brand-ft .ft-gold {
+  color: #d99a12;
 }
 
 /* 顶栏在 A 区那一段透明：顶栏原来是 surface 底 + 一条 border-b，和侧栏玻璃的

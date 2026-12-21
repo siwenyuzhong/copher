@@ -438,7 +438,10 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// A stream that degenerates into repeating one sentence is cut mid-flight by
 	// consume (see loopwatch.go). The correction gets the same small budget as an
 	// empty reply: two re-asks, then the turn is withdrawn to its deliverables
-	// instead of burning the whole output cap on the same loop again.
+	// instead of burning the whole output cap on the same loop again. The budget
+	// is the turn's, not the step's: an executed tool does not refill it, or a
+	// model that alternates one tool call with one degenerate stream pays the
+	// ceiling out a step at a time and loops until the step limit.
 	loopBreaks := 0
 	loopBreakLimit := e.cfg.Limits.LoopBreaks
 	if loopBreakLimit <= 0 {
@@ -1148,10 +1151,10 @@ turn:
 		// has to become a message of its own before the model can see it.
 		e.attachImages(h, agentName, model, calls)
 		// Executed tools mean real progress: the truncation budget is for one
-		// half-written answer, not for a whole turn of them.
+		// half-written answer, not for a whole turn of them. The repetition budget
+		// is deliberately not refilled here — see where loopBreaks is declared.
 		truncs = 0
 		empties = 0
-		loopBreaks = 0
 		callsRun += len(calls)
 		callsAsked += len(calls)
 		// Evidence accumulates across the whole turn: a test run in step three is

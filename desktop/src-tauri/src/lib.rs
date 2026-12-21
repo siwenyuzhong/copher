@@ -348,7 +348,7 @@ fn show_url(app: &AppHandle, url: &str) -> Result<(), String> {
             }
             Ok(())
         }
-        None => open(app, WebviewUrl::External(parsed), "Copher", true),
+        None => open(app, WebviewUrl::External(parsed), "Copher Freetokens", true),
     }
 }
 
@@ -680,13 +680,13 @@ pub(crate) fn failed(app: &AppHandle, reason: &str, log_path: &std::path::Path) 
 
     match app.get_webview_window("main") {
         Some(window) => {
-            let _ = window.set_title("Copher — 本地服务已退出");
+            let _ = window.set_title("Copher Freetokens — 本地服务已退出");
         }
         None => {
             let _ = open(
                 app,
                 WebviewUrl::App("index.html".into()),
-                "Copher — 本地服务没能就绪",
+                "Copher Freetokens — 本地服务没能就绪",
                 false,
             );
         }

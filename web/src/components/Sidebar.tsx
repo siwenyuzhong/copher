@@ -469,7 +469,7 @@ export function Sidebar() {
       {/* 品牌行：图标 + 名字 + 金标徽章（自定义内容来自设置页；空时给一句引导，点了去设置）。 */}
       <div className="flex items-center gap-2 px-3 pb-2 pt-3">
         <img src="/icon.svg" alt="Copher" className="h-5 w-5 shrink-0 rounded-[6px]" />
-        <span className="min-w-0 truncate text-[13px] font-semibold tracking-tight text-fg">Copher Aide</span>
+        <span className="min-w-0 truncate text-[13px] font-semibold tracking-tight text-fg"><span className="brand-aide">Copher Aide</span><span className="brand-pure">Copher <span className="pure-gold">Pure</span></span><span className="brand-ft">Copher <span className="ft-gold">Freetokens</span></span></span>
         {goldBadge ? (
           // 徽章高度由上下内距给出来，不再只靠 leading-none 贴着字：那样盒子只有
           // 10px 高、金底在字的上下两沿就没了，看上去是一条扁黄条而不是一枚徽章。

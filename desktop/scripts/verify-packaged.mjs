@@ -67,8 +67,8 @@ function probe(cmd, args) {
 // — macOS: mount the dmg, run the app, talk to its server, quit cleanly —
 
 async function verifyMacOS() {
-  const app = bundleDir("macos", "Copher.app");
-  check("Copher.app bundled", app !== null, app ?? bundleRoots.join(", "));
+  const app = bundleDir("macos", "Copher Freetokens.app");
+  check("Copher Freetokens.app bundled", app !== null, app ?? bundleRoots.join(", "));
   if (!app) return;
 
   const dmg = firstFile(bundleDir("dmg"), (n) => n.endsWith(".dmg"));
@@ -91,7 +91,7 @@ async function verifyMacOS() {
       execFileSync("hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mounted, dmg], {
         stdio: "pipe",
       });
-      check("dmg contains the app", fs.existsSync(path.join(mounted, "Copher.app")));
+      check("dmg contains the app", fs.existsSync(path.join(mounted, "Copher Freetokens.app")));
     } catch (e) {
       check("dmg mounts", false, String(e).slice(0, 200));
     } finally {
@@ -177,7 +177,7 @@ async function verifyMacOS() {
           child.pid +
           ")",
       ], { encoding: "utf8" }).trim();
-      check("window is titled Copher", title.startsWith("Copher"), title);
+      check("window is titled Copher Freetokens", title.startsWith("Copher Freetokens"), title);
     } catch (e) {
       console.log(`note  window title unreadable (needs Accessibility permission): ${e.message}`);
     }

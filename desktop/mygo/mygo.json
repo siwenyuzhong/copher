@@ -1,6 +1,6 @@
 {
-  "name": "Copher",
-  "identifier": "com.copher.desktop.mygo",
+  "name": "Copher Pure",
+  "identifier": "com.copher.desktop.pure",
   "version": "1.8.20",
   "out": "build"
 }
