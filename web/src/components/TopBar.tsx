@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Bot, ListChecks, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { cn } from "./ui";
 import { useStore } from "@/store/useStore";
-import { isDesktop, isDesktopNative } from "@/lib/desktop";
+import { isDesktop, isDesktopLayout } from "@/lib/desktop";
 
 // 顶栏。功能区入口全部搬进 Sidebar 的「更多」之后，顶栏右边那一排（含开合功能区的
 // 「任务」图标）整排撤掉：同一份入口只留一处。
@@ -28,7 +28,7 @@ export function TopBar() {
   // 桌面壳判定放在 state 里：服务端预渲染时读不到 __TAURI__，两边首帧不一样会让
   // hydration 对不上。挂载后再定，槽位随之出现。
   const [desktop, setDesktop] = useState(false);
-  useEffect(() => setDesktop(isDesktopNative()), []);
+  useEffect(() => setDesktop(isDesktopLayout()), []);
   // 浏览器里给一颗全屏开关：整页进/出全屏（Fullscreen API）。桌面壳的窗口全屏是系统
   // 那套，手机壳没有这块屏幕可退，两边都不画。事件监听是为了在用户按 Esc / F11 退出
   // 全屏时把图标状态跟回来，不至于还显示着「退出全屏」。
@@ -77,7 +77,7 @@ export function TopBar() {
           侧栏是同一种「窗口怎么摆」的操作，放一起才顺手）；下面的槽位从它后面接过去。 */}
       <button
         onClick={() => setSidebarOpen(!sidebarOpen)}
-        className="shrink-0 rounded-lg p-1.5 text-faint transition-colors hover:bg-raised hover:text-fg"
+        className="topbar-sidebar-toggle shrink-0 rounded-lg p-1.5 text-faint transition-colors hover:bg-raised hover:text-fg"
         aria-label={t("nav.toggleSidebar")}
         title={t("nav.toggleSidebar")}
       >
@@ -146,6 +146,7 @@ export function TopBar() {
 
       {browser ? (
         <button
+          data-browser-fullscreen
           onClick={toggleFullscreen}
           className="shrink-0 rounded-lg p-1.5 text-faint transition-colors hover:bg-raised hover:text-fg"
           aria-label={fullscreen ? t("preview.exitFullscreen") : t("preview.fullscreen")}

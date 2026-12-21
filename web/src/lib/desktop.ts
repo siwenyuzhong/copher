@@ -12,6 +12,25 @@ function invoke(): (<T>(cmd: string, args?: Record<string, unknown>) => Promise<
   return typeof tauri?.core?.invoke === "function" ? tauri.core.invoke : null;
 }
 
+// MyGo 壳通过 window.mygo.call 暴露绑定的 Go 方法；浏览器与 Tauri 壳里没有这个对象。
+// 只在目录选择这类两端都实现了的能力上用它，避免让 MyGo 误以为自己支持所有 Tauri 命令。
+function mygoCall(): (<T>(method: string, ...args: unknown[]) => Promise<T>) | null {
+  const mygo = (window as any).mygo;
+  return typeof mygo?.call === "function"
+    ? (method, ...args) => mygo.call(method, ...args)
+    : null;
+}
+
+export function isMyGoShell(): boolean {
+  if (typeof window === "undefined") return false;
+  return mygoCall() !== null || document.documentElement.dataset.mygo === "1";
+}
+
+// 侧栏「新任务」只需要一个原生目录框：Tauri 与 MyGo 都能给，浏览器不能。
+export function canPickWorkspaceDir(): boolean {
+  return isDesktop() || isMyGoShell();
+}
+
 // 在任意 Tauri 壳里（桌面 + 手机）。只用于「壳能力」本身：通知、文件保存、外链、
 // FCM 这类两端都有的原生桥。要区分桌面/手机的功能不要用这个 —— 手机壳也是壳。
 export function isDesktop(): boolean {
@@ -35,6 +54,17 @@ export function isMobileShell(): boolean {
 
 export function isDesktopNative(): boolean {
   return isDesktop() && !isMobileShell();
+}
+
+// 「顶栏布局」判据：Tauri 原生桌面与 MyGo 桌面都把 B/C 标题收进顶栏，和 A 区
+// 收起按钮落在同一水平；浏览器与手机壳保留各自面板里的标题带。
+//
+// 与 isDesktopNative() 分开是刻意的：唤醒模式、流水线自动弹出、壁纸等是 Tauri
+// 专属功能（MyGo 点了没反应），仍由 isDesktopNative() 守卫；这里只管布局几何，
+// 不把那批功能带进 MyGo 的纯净版设置页。
+export function isDesktopLayout(): boolean {
+  if (isMyGoShell()) return !isMobileShell();
+  return isDesktopNative();
 }
 
 export function syncSystemBars(theme: string): void {
@@ -170,6 +200,23 @@ function parsePickFile(body: unknown, request: string, started: number): PickRes
 let picking = false;
 
 export function pickFolder(): Promise<string | null> {
+  // MyGo 壳的 Shell.PickWorkspace 直接返回选中的目录（取消返回空串），走的是
+  // window.mygo.call，不依赖 Tauri 的命令/事件通道。
+  const mygo = mygoCall();
+  if (mygo) {
+    if (picking) return Promise.resolve(null);
+    picking = true;
+    return mygo<string>("Shell.PickWorkspace")
+      .then((dir) => dirOf(dir))
+      .catch((e: unknown) => {
+        const msg = typeof e === "string" ? e : ((e as Error)?.message ?? "");
+        if (msg === "cancelled") return null;
+        throw e;
+      })
+      .finally(() => {
+        picking = false;
+      });
+  }
   const tauri = (window as any).__TAURI__;
   const call = invoke();
   const listen = tauri?.event?.listen;

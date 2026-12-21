@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Copher",
+  "productName": "Copher·FT",
   "version": "1.8.20",
   "identifier": "com.copher.desktop",
   "build": {

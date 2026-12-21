@@ -1,5 +1,14 @@
 # Copher 桌面应用
 
+仓库里有**两套可并行的桌面壳**，打开的是同一个 copher 后端与同一份 Web UI，会话数据也共用：
+
+- **Tauri 版**（本文档，`src-tauri/`）：Rust + Tauri 2，`npm --prefix desktop run build:*` 构建。
+- **MyGo 版**（`mygo/`）：纯 Go + [MyGo](https://github.com/egoist/mygo)，`./desktop/mygo/build-mygo.sh build` 构建。两者端口段错开（Tauri 42090–42109，MyGo 42110–42129）、状态文件隔离，可同时安装运行，互不干扰。详见 `desktop/mygo/README.md`。
+
+以下 Tauri 版说明保持不变。
+
+---
+
 Tauri 2 的原生窗口 + 把 `copher serve` 作为 sidecar 拉起来。窗口里显示的就是仓库自带的
 Web UI（`web/`，`go:embed` 在 copher 二进制内），所以桌面端没有第二套前端，也没有第二份
 会话数据：它打开的是 TUI 与 CLI 一直在用的那个库。

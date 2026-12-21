@@ -24,7 +24,7 @@ import { TopBar } from "@/components/TopBar";
 import { cn } from "@/components/ui";
 import { scrubToken } from "@/lib/api";
 import { detectLang } from "@/lib/i18n";
-import { isDesktopNative, onAmbientResume, onTasksRefresh, onWindowFullscreen, onWorkspaceChanged, syncSystemBars } from "@/lib/desktop";
+import { isDesktopLayout, isDesktopNative, onAmbientResume, onTasksRefresh, onWindowFullscreen, onWorkspaceChanged, syncSystemBars } from "@/lib/desktop";
 import { startSpinDriver } from "@/lib/spin";
 import { useStore } from "@/store/useStore";
 
@@ -213,8 +213,8 @@ function MainApp() {
   }, [lang]);
 
   useEffect(() => {
-    // 只有桌面原生壳会切到 Overlay 标题栏；浏览器和手机壳保留普通顶部安全区。
-    if (isDesktopNative()) document.documentElement.dataset.desktopNative = "1";
+    // 桌面原生壳与 MyGo 都把标题收进顶栏（Overlay 布局）；浏览器和手机壳保留普通顶部安全区。
+    if (isDesktopLayout()) document.documentElement.dataset.desktopNative = "1";
     else delete document.documentElement.dataset.desktopNative;
     document.documentElement.dataset.theme = theme;
     syncSystemBars(theme);

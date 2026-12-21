@@ -498,6 +498,55 @@ html[data-desktop-native] .topbar-safe .topbar-sidebar-toggle {
   display: none;
 }
 
+/* MyGo 桌面壳：交通灯由 mygo 用 TitleBarHiddenInset 浮在页面顶部（与顶栏同一行），
+   所以这里不隐藏顶栏的收起按钮，而是让它紧跟在交通灯后面——收起/展开任务栏和
+   系统的关闭/最小化/最大化排在同一条线上。产品名（Copher Aide）不显示，A 区
+   整段让给交通灯和这颗按钮。--mygo-titlebar-inset-left 是 mygo 提供的控件占位，
+   全屏时它会变成 0px，留白随之收回。 */
+html[data-mygo] .topbar-safe .topbar-brand {
+  display: none;
+}
+html[data-mygo] .topbar-safe {
+  padding-left: var(--mygo-titlebar-inset-left, 78px);
+  /* 注意：这里的 padding-left 跟 mygo 的 inset 走（最大化后 macOS 收小交通灯留白），
+     但下面按钮的 margin-left 会把按钮补偿回 A 区中线，使按钮绝对位置不随 inset 变。
+     因此 B/C 槽位的定位公式用的 --topbar-safe-left 必须保持 78px 常量 —— 它参与
+     「按钮占位 35px」那套反推，只有恒定才能让标题在最大化/还原时停在同一个 x。
+     若让 --topbar-safe-left 也跟随 inset，pad 公式会随 inset 变大，标题最大化后右移。 */
+  --app-region: drag;
+}
+/* MyGo 既是原生桌面（B/C 标题进顶栏），又要把收起按钮留在 A 区：上面的
+   [data-desktop-native] 规则会隐藏它，这里按 data-mygo 恢复。排在隐藏规则之后、
+   同优先级，因此生效。
+   按钮不直接贴着 padding-left：maximize 后 mygo 把 inset-left 收小，按钮会贴到
+   窗口最左、和 B 区标题挤在一起。用 margin-left 把它推到 A 区中线（--c-zone-a-w
+   是侧栏实际宽度），无论普通窗口还是最大化都稳定停在 A 区中间。保留它在 flex
+   流里占位，B/C 槽位那条按「按钮 35px」反推的公式才不会失配。 */
+html[data-mygo] .topbar-safe .topbar-sidebar-toggle {
+  display: block;
+  margin-left: max(0px, calc(var(--c-zone-a-w, 260px) / 2 - var(--mygo-titlebar-inset-left, 78px) - 8px));
+  --app-region: no-drag;
+}
+/* B/C 区标题与 A 区收起按钮同一水平：标题 portal 进顶栏后，槽位是 flex
+   items-center（中心 y 与按钮一致），13px 文字在默认 1.6 行高下中心偏低，
+   用 leading-none 让文字居中于槽位即可对齐。只影响 MyGo，不动 Tauri/浏览器。 */
+html[data-mygo] .topbar-chat-slot .topbar-title-text,
+html[data-mygo] .topbar-panel-slot .topbar-title-text {
+  display: inline;
+  line-height: 1;
+}
+/* 侧栏延伸到窗口顶部，交通灯浮在它左上角：侧栏第一行（品牌/徽章行）要避开按钮。 */
+html[data-mygo] .sidebar-top {
+  padding-top: calc(var(--mygo-titlebar-controls-bottom, 24px) + 4px);
+}
+
+/* MyGo 是纯净版 agent 桌面：顶栏那颗浏览器全屏开关不画（系统窗口按钮已经管着
+   全屏），「更多」里的网关入口也不给（只保留「模型」页添加外部模型信息）。 */
+html[data-mygo] [data-browser-fullscreen],
+html[data-mygo] [data-mygo-hide-gateway] {
+  display: none !important;
+}
+
 /* 顶栏在 A 区那一段透明：顶栏原来是 surface 底 + 一条 border-b，和侧栏玻璃的
    rgb(250 250 250 / .62) 不是同一个颜色，两者相接处就是一道看得见的分割线（还有
    竖着的那一条）。现在 A 区顶上没东西了，那段顶栏直接让给侧栏玻璃：文字、拖拽区、
@@ -604,6 +653,26 @@ html:not([data-wallpaper-a])[data-desktop-native] .topbar-zone-a {
    收窄时连 A 槽位一起撤掉，顶栏整条只剩 B 区色 —— 否则左侧那 78px 的灰带
    会盖在一个已经不存在的 A 区上。 */
 html:not([data-wallpaper-a])[data-desktop-native][data-sidebar-closed] .topbar-zone-a {
+  background-image: none !important;
+}
+
+/* MyGo 顶栏与 A/B/C 三区背景统一、边界线对齐 Copher·FT：和上面的桌面原生规则一样
+   放在各主题规则之后，并且同样用 :not 凑出四段特异度，否则深色等主题的
+   html:not([data-wallpaper-a])[data-theme="dark"] .topbar-zone-a 会在后面赢回去。 */
+html[data-mygo]:not([data-wallpaper-b]) .topbar-safe {
+  background-color: var(--c-zone-b) !important;
+  background-image: none !important;
+}
+html:not([data-wallpaper-a])[data-mygo] .topbar-zone-a {
+  background-image: linear-gradient(var(--c-zone-a-glass), var(--c-zone-a-glass)) !important;
+  background-origin: border-box !important;
+  background-clip: border-box !important;
+  background-repeat: no-repeat !important;
+  --c-zone-a-end: var(--c-zone-a-w, 260px);
+  background-size: var(--c-zone-a-end) 100% !important;
+  border-bottom-color: transparent !important;
+}
+html:not([data-wallpaper-a])[data-mygo][data-sidebar-closed] .topbar-zone-a {
   background-image: none !important;
 }
 

@@ -26,7 +26,7 @@ import type { Key } from "@/lib/i18n";
 import { useStore, type Panel } from "@/store/useStore";
 import { api } from "@/lib/api";
 import { useFetch } from "@/lib/useFetch";
-import { isDesktopNative } from "@/lib/desktop";
+import { isDesktopLayout, isDesktopNative } from "@/lib/desktop";
 
 // 一次巡逻在空闲的库上 20ms 就回来了。转圈只闪一帧，看起来像点了没反应，所以
 // 「巡逻中」这段状态给它一个最小停留：真实的几秒巡逻不受影响，快的补足。正文那颗
@@ -121,7 +121,7 @@ function PanelTitle({ panel, badge, doneN, total, running, flowFull, termFull }:
       {/* 面板标题在手机上是多余的：那时 C 区铺满整屏，MobileSettings 自己画了一条标题栏，
           再留一份会把巡逻、开关、关闭三颗按钮挤出 440px 之外。桌面壳与浏览器都用 C 区那一列，
           标题要占满剩余宽度并截断，好让右边那几颗按钮始终在列内。 */}
-      <span className="hidden min-w-0 flex-1 truncate text-[13px] font-medium text-fg md:inline">
+      <span className="topbar-title-text hidden min-w-0 flex-1 truncate text-[13px] font-medium text-fg md:inline">
         {t(TITLES[panel as keyof typeof TITLES])}{badge !== null ? ` · ${badge}` : null}
       </span>
       <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -274,7 +274,7 @@ export function PanelHost() {
   const setPanelWidth = useStore((s) => s.setPanelWidth);
   // 桌面壳判定放在 state 里（与服务端预渲染保持一致），它决定标题带画在哪。
   const [desktop, setDesktop] = useState(false);
-  useEffect(() => setDesktop(isDesktopNative()), []);
+  useEffect(() => setDesktop(isDesktopLayout()), []);
 
   // 拖 C 列左边缘调整宽度。拖动用 pointer capture：鼠标移出细条后仍继续跟踪，
   // 松手（含拖到窗口外）都能结束。宽度变化时 ResizeObserver 会把实测值写回

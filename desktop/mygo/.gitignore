@@ -1,0 +1,10 @@
+# mygo build/dev artifacts
+/.mygo/
+/build/
+/dist/
+
+# Sidecar copied in by build-mygo.sh
+/binaries/
+
+# Local state from a smoke test
+/.state/

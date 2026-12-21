@@ -30,7 +30,7 @@ import { SessionRow } from "./sidebarSessionRow";
 import { PANELS, type IconType } from "./sidebarEntries";
 import { useGatewayUp } from "./freetokens";
 import { api } from "@/lib/api";
-import { ambientOpenTasks, isDesktopNative, onTasksRefresh, onWakeWatchdog, signalTaskDeleted, signalTasksRefresh } from "@/lib/desktop";
+import { ambientOpenTasks, canPickWorkspaceDir, isDesktopNative, onTasksRefresh, onWakeWatchdog, signalTaskDeleted, signalTasksRefresh } from "@/lib/desktop";
 import { fmtWhen } from "@/lib/format";
 import { AMBIENT_WAKE_GROUP, JOB_SCHEDULED_GROUP, ARCHIVED, CURRENT_TASKS, HISTORY_START, WORKSPACES_START, buildSidebarGroups } from "@/lib/sessionGroups";
 import type { ShownGroup } from "@/lib/sessionGroups";
@@ -98,9 +98,9 @@ export function Sidebar() {
   // 「工作区」是范围不是分类，它的开合不进 COLLAPSED_KEY：那份清单里存的是目录路径，
   // 混进去以后用户删了又加回同一个目录时，它会带着上一次的收起状态回来。
   const [wsFolded, setWsFolded] = useState(false);
-  // 目录选择器只在 Tauri 壳里调得到（浏览器没有原生对话框），挂载后问一次。
+  // 目录选择器在 Tauri 与 MyGo 两个桌面壳里都调得到（浏览器没有原生对话框），挂载后问一次。
   const [canPickFolder, setCanPickFolder] = useState(false);
-  useEffect(() => setCanPickFolder(isDesktopNative()), []);
+  useEffect(() => setCanPickFolder(canPickWorkspaceDir()), []);
   // 「任务历史」也是范围，不是目录：「它的开合同样不进 COLLAPSED_KEY（那份存的是目录路径）。
   const [histFolded, setHistFolded] = useState(false);
   // 「更多」弹窗的开合。这是浮层，不进 localStorage：重载后收起，不然每次打开侧栏都摊着。
@@ -638,6 +638,7 @@ export function Sidebar() {
                     <span className="w-full truncate text-center">{lang === "zh" ? "中文" : "EN"}</span>
                   </button>
                   <button
+                    data-mygo-hide-gateway
                     onClick={() => {
                       setMoreOpen(false);
                       setPanel(panel === "freetokens" ? (welcomePersistent ? "welcome" : null) : "freetokens");

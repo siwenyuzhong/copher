@@ -1,0 +1,136 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestStartSidecar exercises the full loopback chain without a GUI: it starts
+// a real `copher serve` as the sidecar, waits for /healthz, checks the URL the
+// window would receive, and confirms the process can be stopped.
+//
+// Run with a built copher binary:
+//
+//	COPHER_SIDECAR=/path/to/copher go test ./...
+//
+// When COPHER_SIDECAR is unset the test is skipped so `go test ./...` stays
+// hermetic in CI without a built backend.
+func TestStartSidecar(t *testing.T) {
+	bin := os.Getenv("COPHER_SIDECAR")
+	if bin == "" {
+		t.Skip("COPHER_SIDECAR not set; skipping live sidecar test")
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatalf("sidecar binary %q: %v", bin, err)
+	}
+	dir := t.TempDir()
+	cfg := sidecarConfig{
+		Binary:   bin,
+		StateDir: dir,
+		LogPath:  filepath.Join(dir, "copher-serve.log"),
+		Version:  appVersion,
+	}
+	const testPort = 42115 // inside the shell's 42110–42129 range
+	settings := Settings{Port: testPort, Token: "testtoken1234567890"}
+
+	started, err := startSidecar(cfg, settings, dir)
+	if err != nil {
+		t.Fatalf("startSidecar: %v (log: %s)", err, readLog(cfg.LogPath))
+	}
+	t.Cleanup(started.Stop)
+
+	// The port we asked for (free, in range) must be the one used.
+	if started.Port != testPort {
+		t.Fatalf("port = %d, want %d", started.Port, testPort)
+	}
+	// URL must carry the token in the fragment, never the query.
+	url := started.URL()
+	if !strings.Contains(url, "#token="+settings.Token) {
+		t.Fatalf("URL missing fragment token: %s", url)
+	}
+	if strings.Contains(url, "?token=") {
+		t.Fatalf("token leaked into query: %s", url)
+	}
+	if !strings.Contains(url, "?v="+appVersion) {
+		t.Fatalf("URL missing cache buster: %s", url)
+	}
+
+	// /healthz must answer without the token (as the Tauri shell expects).
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/healthz", testPort))
+	if err != nil {
+		t.Fatalf("healthz: %v (log: %s)", err, readLog(cfg.LogPath))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		t.Fatalf("healthz status = %d", resp.StatusCode)
+	}
+
+	// /api/* must be protected by the token.
+	resp2, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/api/sessions", testPort))
+	if err != nil {
+		t.Fatalf("api: %v", err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("api without token status = %d, want 401", resp2.StatusCode)
+	}
+}
+
+func TestChoosePort(t *testing.T) {
+	// Any free port in range should be accepted.
+	p := choosePort(0)
+	if p < portLo || p > portHi {
+		t.Fatalf("choosePort(0) = %d, out of range", p)
+	}
+	// A preferred port outside the range must be ignored.
+	if got := choosePort(9999); got < portLo || got > portHi {
+		t.Fatalf("choosePort(9999) = %d, out of range", got)
+	}
+}
+
+func TestNewToken(t *testing.T) {
+	a, err := newToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := newToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a) != 64 || a == b {
+		t.Fatalf("bad tokens: %q %q", a, b)
+	}
+}
+
+func TestSettingsStore(t *testing.T) {
+	dir := t.TempDir()
+	s := NewSettingsStore(dir)
+	in := Settings{Workspace: "/tmp/work", Port: 42110, Token: "abc"}
+	if err := s.Save(in); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Load(); got != in {
+		t.Fatalf("Load = %+v, want %+v", got, in)
+	}
+}
+
+func TestWaitHealthyTimeout(t *testing.T) {
+	// Nothing is listening on a high port: it must fail promptly, not hang.
+	start := time.Now()
+	if err := waitHealthy(65530, 300*time.Millisecond); err == nil {
+		t.Fatal("waitHealthy unexpectedly succeeded")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("waitHealthy took too long")
+	}
+}
+
+func readLog(path string) string {
+	b, _ := os.ReadFile(path)
+	return string(b)
+}

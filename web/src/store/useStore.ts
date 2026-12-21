@@ -5,7 +5,7 @@ import { detectLang, translate, LANG_KEY, type Key } from "@/lib/i18n";
 import { autoPreviewable } from "@/lib/filekind";
 import { fmtDur } from "@/lib/format";
 import { shortError } from "@/lib/errtext";
-import { notify, getFcmToken, isDesktop, pickFolder } from "@/lib/desktop";
+import { notify, getFcmToken, isDesktop, canPickWorkspaceDir, pickFolder } from "@/lib/desktop";
 import { fetchRemoteHosts, type RemoteHostsPayload } from "@/lib/remote";
 import type {
   AgentInfo,
@@ -2587,7 +2587,7 @@ export const useStore = create<AppState>((set, get) => {
     // 只负责把目录选回来：桌面壳走原生选择器，浏览器里没有原生目录框，返回 null 由
     // 调用方叫用户手填。这里不读也不写 workspaces —— 那是 Sidebar 的本地列表。
     async pickWorkspaceDir() {
-      if (!isDesktop()) return null;
+      if (!canPickWorkspaceDir()) return null;
       return pickFolder();
     },
 
@@ -2595,7 +2595,7 @@ export const useStore = create<AppState>((set, get) => {
     // 并重启 sidecar」那条路 —— 那会把整个应用带去另一个目录。这里只换这条草稿的
     // location：它的消息从此写进选中的目录，别的工作区不动。
     async chooseDraftWorkspace() {
-      if (!isDesktop()) return null;
+      if (!canPickWorkspaceDir()) return null;
       const dir = await pickFolder();
       if (!dir) return null;
       get().addWorkspace(dir);

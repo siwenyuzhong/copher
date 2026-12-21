@@ -18,7 +18,7 @@ import { botForAgent, groupDialogFor, groupSessionIDs } from "@/lib/workgroup";
 import type { GroupDialog } from "@/lib/workgroup";
 import type { Key } from "@/lib/i18n";
 import { useStore, inflightList } from "@/store/useStore";
-import { isDesktopNative } from "@/lib/desktop";
+import { isDesktopLayout, isDesktopNative } from "@/lib/desktop";
 import { liveTool } from "@/lib/stream";
 import { currentActivity } from "@/lib/activity";
 import type { Message, TaskItem, ToolPartState } from "@/lib/types";
@@ -55,7 +55,7 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
   // 桌面壳判定放在 state 里：服务端预渲染时读不到 __TAURI__，两边首帧不一样会让
   // hydration 对不上。挂载后再定，标题带的去留随之决定。
   const [desktop, setDesktop] = useState(false);
-  useEffect(() => setDesktop(isDesktopNative()), []);
+  useEffect(() => setDesktop(isDesktopLayout()), []);
   const [historyVersion, setHistoryVersion] = useState(0);
   // 输入条是否浮在对话区正中（新建任务的空草稿）。决定这一列要不要为它留出底部高度：
   // 浮着的时候它脱离文档流，对话区才有一整屏可以居中。
@@ -878,7 +878,7 @@ function ChatTitleBar() {
     <div data-tauri-drag-region className="flex h-8 min-w-0 flex-1 items-center gap-2 pl-2">
       {/* 标题按剩余宽度截断：状态标签与谱系按钮都是 shrink-0，长标题不截断就会把它们
           顶到 B、C 两区的分界线外。min-w-0 让"可收缩"传到标题这一层。 */}
-      <span className="truncate min-w-0 text-[13px] font-medium text-fg" title={current?.title || undefined}>
+      <span className="topbar-title-text truncate min-w-0 text-[13px] font-medium text-fg" title={current?.title || undefined}>
         {current?.title || (drafting ? t("session.newDraft") : t("session.untitled"))}
       </span>
       {/* 草稿还没落成会话，报一个"空闲"状态是假信息 */}
@@ -923,7 +923,7 @@ function SidebarToggle() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const setSidebarOpen = useStore((s) => s.setSidebarOpen);
   const [desktop, setDesktop] = useState(false);
-  useEffect(() => setDesktop(isDesktopNative()), []);
+  useEffect(() => setDesktop(isDesktopLayout()), []);
   if (!desktop) return null;
   return (
     <button

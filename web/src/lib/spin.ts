@@ -3,11 +3,20 @@
 // 只有物理输入触发。主线程 rAF 改 transform 走的是普通 layer commit，滚动时
 // 照常上屏 —— 桌面壳里改用它驱动转圈；浏览器/手机端没有这个问题，保留 CSS 动画。
 
-const SELECTOR = ".anim-spin,.animate-spin,.stream-ring";
+// 包含任务列表里那颗 .tasks-spin：它和 .anim-spin 一样是 CSS 关键帧动画，
+// 在 WKWebView 滚动时同样会被挂起，必须一起交给 JS 驱动（用户看到的三处冻结：
+// A 区任务列表、B 区标题「运行中」、对话框上方「等待模型响应」）。
+const SELECTOR = ".anim-spin,.animate-spin,.tasks-spin,.stream-ring";
 
 export function startSpinDriver() {
   if (typeof window === "undefined") return;
-  if (!("__TAURI__" in window) && !("__TAURI_INTERNALS__" in window)) return;
+  // MyGo 壳和 Tauri 壳都用 WKWebView，滚动时都会挂起合成器动画，都要 JS 驱动转圈。
+  // MyGo 没有 __TAURI__，它靠 window.mygo.call / <html data-mygo> 暴露身份。
+  const tauri = "__TAURI__" in window || "__TAURI_INTERNALS__" in window;
+  const mygo =
+    typeof (window as any).mygo?.call === "function" ||
+    document.documentElement.dataset.mygo === "1";
+  if (!tauri && !mygo) return;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   if (reduced.matches) return;
 
