@@ -37,8 +37,13 @@ export function isDesktop(): boolean {
   return typeof window !== "undefined" && invoke() !== null;
 }
 
-// 真正的「桌面原生」：在 Tauri 壳里，且不是手机。唤醒模式、流水线自动弹出这类
-// 只操作桌面窗口/托盘/sidecar 的功能用它做守卫，避免在手机壳里显示点了没反应的按钮。
+// 真正的「桌面原生」：在桌面壳里（Tauri 桌面，或 MyGo 桌面壳），且不是手机。唤醒模式、
+// 流水线自动弹出、壁纸、终端入口、「欢迎页面常驻」这类只在桌面壳有效的功能用它做守卫，
+// 避免在手机壳（远程客户端）里显示点了没反应的按钮。
+//
+// MyGo 壳没有 window.__TAURI__，但同样是桌面原生：它有自己的窗口、sidecar 和设置
+// （见 desktop/mygo）。只认 isDesktop() 会让 MyGo 版把「终端」入口、「欢迎页面常驻」
+// 和「壁纸」这几项整个藏掉 —— 设置页看起来就像少了几节。
 //
 // 手机判据取两个信号，任一命中即视为手机：
 //   1. Android 壳注入的 JS 桥 CopherSystemBars（configure-android.mjs 里 addJavascriptInterface），
@@ -53,17 +58,14 @@ export function isMobileShell(): boolean {
 }
 
 export function isDesktopNative(): boolean {
-  return isDesktop() && !isMobileShell();
+  return (isDesktop() || isMyGoShell()) && !isMobileShell();
 }
 
 // 「顶栏布局」判据：Tauri 原生桌面与 MyGo 桌面都把 B/C 标题收进顶栏，和 A 区
 // 收起按钮落在同一水平；浏览器与手机壳保留各自面板里的标题带。
-//
-// 与 isDesktopNative() 分开是刻意的：唤醒模式、流水线自动弹出、壁纸等是 Tauri
-// 专属功能（MyGo 点了没反应），仍由 isDesktopNative() 守卫；这里只管布局几何，
-// 不把那批功能带进 MyGo 的纯净版设置页。
+// 它与 isDesktopNative() 同义（两者都已包含 MyGo 桌面壳），保留这个名字是因为
+// 布局与能力两处调用点的语义不同，读代码的人不该被混在一起。
 export function isDesktopLayout(): boolean {
-  if (isMyGoShell()) return !isMobileShell();
   return isDesktopNative();
 }
 
@@ -291,21 +293,35 @@ export function pickFolder(): Promise<string | null> {
 // 只有壳重启才会拉起新版本。浏览器里没有壳，调用方应改为提示手动重启服务。
 export function relaunch(): Promise<void> {
   const call = invoke();
-  if (!call) return Promise.reject(new Error("not running in the desktop shell"));
-  return call("restart_app");
+  if (call) return call("restart_app");
+  const mygo = mygoCall();
+  if (!mygo) return Promise.reject(new Error("not running in the desktop shell"));
+  return mygo("Shell.Relaunch");
 }
 
 // 设置页「添加壁纸」：壳弹原生图片选择器并把图片读成 data URL 返回。
 // 用户取消时壳回 Err("cancelled")，这里吞掉并返回 null，调用方安静收场。
 export async function chooseWallpaper(): Promise<string | null> {
   const call = invoke();
-  if (!call) return null;
+  if (call) {
+    try {
+      return await call<string>("choose_wallpaper");
+    } catch (e) {
+      const msg = typeof e === "string" ? e : ((e as Error)?.message ?? "");
+      if (msg === "cancelled") return null;
+      throw e;
+    }
+  }
+  // MyGo 壳：桌面版设置页的「壁纸」在 MyGo 里也要能选图。
+  const mygo = mygoCall();
+  if (!mygo) return null;
+  if (picking) return null;
+  picking = true;
   try {
-    return await call<string>("choose_wallpaper");
-  } catch (e) {
-    const msg = typeof e === "string" ? e : ((e as Error)?.message ?? "");
-    if (msg === "cancelled") return null;
-    throw e;
+    const data = await mygo<string>("Shell.ChooseWallpaper");
+    return data || null;
+  } finally {
+    picking = false;
   }
 }
 

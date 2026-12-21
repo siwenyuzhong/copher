@@ -17,8 +17,10 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -37,12 +39,13 @@ func main() {
 		log.Fatalf("[copher-mygo] 无法定位状态目录: %v", err)
 	}
 	store := NewSettingsStore(stateDir)
+	shell := Shell{store: store}
 
 	// Bind a small Go object the page can call. The Web UI itself needs none of
 	// this — it talks to the copher HTTP API — but a MyGo window can only call
 	// Go methods from its own page, and having one here keeps the door open for
 	// shell-only features without touching the Tauri code.
-	mygo.Bind(Shell{store: store})
+	mygo.Bind(shell)
 
 	mygo.App.WhenReady(func() {
 		// Resolve the sidecar now that the App (and its resource paths) is ready.
@@ -151,6 +154,26 @@ func main() {
 		win.OnClosed(func() {
 			started.Stop()
 		})
+
+		// Relaunch (settings page "restart after update"): start an independent
+		// copy of this executable, then quit so the new one takes over the
+		// Dock icon and the port. The old sidecar is stopped by OnClosed above.
+		shell.restart = func() {
+			exe, err := os.Executable()
+			if err != nil {
+				log.Printf("[copher-mygo] 重启失败: %v", err)
+				return
+			}
+			cmd := exec.Command(exe)
+			cmd.Env = os.Environ()
+			if err := cmd.Start(); err != nil {
+				log.Printf("[copher-mygo] 重启失败: %v", err)
+				return
+			}
+			// Let the new process settle before the old window disappears.
+			time.Sleep(200 * time.Millisecond)
+			mygo.App.Quit()
+		}
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
@@ -161,6 +184,19 @@ func main() {
 // deliberately tiny: the copher HTTP API remains the source of truth.
 type Shell struct {
 	store SettingsStore
+	// restart, when set, replaces the running app with a fresh copy of itself.
+	// main installs it; tests leave it nil.
+	restart func()
+}
+
+// Relaunch is the MyGo pendant of Tauri's restart_app: after a self-update the
+// sidecar on disk is new while the running one is still the old inode, so the
+// shell has to come back up. It returns at once and the relaunch happens a
+// moment later, so the page's call promise settles before the window goes away.
+func (s Shell) Relaunch() {
+	if s.restart != nil {
+		go s.restart()
+	}
 }
 
 // Version returns the shell version.

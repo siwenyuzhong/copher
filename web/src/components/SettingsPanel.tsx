@@ -117,7 +117,7 @@ export function SettingsPanel() {
     cacheRead: number;
     cacheWrite: number;
     total: number;
-  }>("/api/usage/today");
+  }>("/api/usage/today?projectID=*");
   const [gatewayUsage, setGatewayUsage] = useState<number | null>(null);
   const reloadGatewayUsage = useCallback(() => {
     if (!isDesktopNative()) return;
