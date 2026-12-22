@@ -129,6 +129,14 @@ go test ./...          # 单元与集成测试
 go test -race ./...    # 并发相关改动建议跑一遍
 ```
 
+### 打包须知
+```bash
+1、纯净版:【Copher Pure】安装包：desktop/mygo
+2、Token版:【Copher FreeTokens】安装包：desktop/src-tauri
+```
+
 ### 许可
 
 [MIT](LICENSE)
+
+
