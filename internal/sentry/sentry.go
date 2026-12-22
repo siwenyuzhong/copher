@@ -28,6 +28,9 @@
 //     list will not finish it on the ninth prompting, and a bot that keeps trying
 //     spends money to prove something already proven. The count is read back from
 //     the trail, so restarting the process does not reset anybody's patience.
+//   - It never speaks when the last assistant turn ended by asking the person
+//     something. A step-by-step interview or a decision paused on a human has an
+//     open task list by design; "you stopped" is the wrong reading of that silence.
 package sentry
 
 import (
@@ -53,6 +56,11 @@ type Deps struct {
 	Sessions func(ctx context.Context, projectID string) ([]core.Session, error)
 	// Tasks reads one conversation's list.
 	Tasks func(ctx context.Context, sessionID string) ([]core.Task, error)
+	// LastAssistantText reads the newest assistant message's text. The bot uses it
+	// to tell "the model stopped to ask the person something" from "the model gave
+	// up with the list unfinished". Optional: when nil, the bot assumes the turn
+	// was not waiting on a person.
+	LastAssistantText func(ctx context.Context, sessionID string) (string, error)
 	// Busy reports whether a conversation has a turn in flight, so the bot never
 	// queues behind work that is already happening.
 	Busy func(ctx context.Context, sessionID string) bool
@@ -346,6 +354,20 @@ func (r *Runner) inspect(ctx context.Context, s core.Session, now time.Time, cfg
 	open := Open(tasks)
 	if len(open) == 0 {
 		return
+	}
+	// The assistant may have stopped on purpose: its last message ends by asking
+	// the person something (a mock interview, a multiple-choice decision, "what
+	// next?"). Pushing it to continue would answer the question for them and race
+	// the reply already being typed. Read the newest assistant line and leave the
+	// conversation alone when it is waiting on a person.
+	if r.deps.LastAssistantText != nil {
+		text, err := r.deps.LastAssistantText(ctx, s.ID)
+		if err != nil {
+			r.log.Warn("sentry: reading the last assistant message failed", "session", s.ID, "err", err)
+		} else if core.AwaitsUserReply(text) {
+			rep.Skipped = append(rep.Skipped, Guard{SessionID: s.ID, Title: s.Title, Reason: "awaiting-user", Open: len(open)})
+			return
+		}
 	}
 	// The quiet window. A turn that ended ten seconds ago may still be followed by
 	// the person's next message, and a nudge that lands first makes the list look

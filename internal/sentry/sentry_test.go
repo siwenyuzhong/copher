@@ -23,6 +23,7 @@ type fake struct {
 	events    []core.SentryEvent
 	rounds    map[string]int
 	lastNudge map[string]time.Time
+	lastText  map[string]string
 	now       time.Time
 	nudgeErr  error
 }
@@ -38,6 +39,7 @@ func newFake(now time.Time) *fake {
 		busy:      map[string]bool{},
 		rounds:    map[string]int{},
 		lastNudge: map[string]time.Time{},
+		lastText:  map[string]string{},
 		now:       now,
 	}
 }
@@ -59,6 +61,11 @@ func (f *fake) deps() sentry.Deps {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			return f.tasks[sessionID], nil
+		},
+		LastAssistantText: func(ctx context.Context, sessionID string) (string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.lastText[sessionID], nil
 		},
 		Busy: func(ctx context.Context, sessionID string) bool {
 			f.mu.Lock()
@@ -137,6 +144,56 @@ func TestPassNudgesAnIdleSessionWithOpenSteps(t *testing.T) {
 	}
 	if len(f.events[0].Open) != 2 {
 		t.Fatalf("trail recorded %d open steps, want 2", len(f.events[0].Open))
+	}
+}
+
+// A conversation that stopped to ask the person something — a mock interview
+// walking through steps one by one — has an open list by design. It must not be
+// nudged to carry on: that would answer the question for them.
+func TestPassSkipsASessionWaitingOnTheUser(t *testing.T) {
+	now := time.Now()
+	f := newFake(now)
+	f.sessions = []core.Session{{
+		ID: "ses_1", Title: "模拟面试", ProjectID: "prj",
+		Status: core.StatusIdle, UpdatedAt: now.Add(-10 * time.Minute),
+	}}
+	f.tasks["ses_1"] = []core.Task{
+		{ID: "t1", Subject: "第一题", Status: core.TaskDone},
+		{ID: "t2", Subject: "第二题", Status: core.TaskPending},
+	}
+	f.lastText["ses_1"] = "第一题答得不错。接下来第二题：请解释 TIME_WAIT 状态的意义？"
+
+	rep := sentry.New(f.deps(), sentry.Defaults(), nil).Pass(context.Background())
+
+	if len(f.nudges) != 0 || len(rep.Nudged) != 0 {
+		t.Fatalf("nudged a conversation waiting on the user: %+v", f.nudges)
+	}
+	if len(rep.Skipped) != 1 || rep.Skipped[0].Reason != "awaiting-user" {
+		t.Fatalf("skipped = %+v, want an awaiting-user guard", rep.Skipped)
+	}
+	if len(f.events) != 0 {
+		t.Fatalf("a waiting conversation left a trail: %+v", f.events)
+	}
+}
+
+// Once the last assistant turn is a statement rather than a question, the same
+// open list is once again unfinished work — the guard is not a blanket exemption.
+func TestPassNudgesAfterTheQuestionWasAnswered(t *testing.T) {
+	now := time.Now()
+	f := newFake(now)
+	f.sessions = []core.Session{{
+		ID: "ses_1", Status: core.StatusIdle, UpdatedAt: now.Add(-10 * time.Minute),
+	}}
+	f.tasks["ses_1"] = []core.Task{
+		{ID: "t1", Subject: "第一题", Status: core.TaskDone},
+		{ID: "t2", Subject: "第二题", Status: core.TaskPending},
+	}
+	f.lastText["ses_1"] = "很好，第二题也答完了。本轮面试到此结束，辛苦了。"
+
+	rep := sentry.New(f.deps(), sentry.Defaults(), nil).Pass(context.Background())
+
+	if len(f.nudges) != 1 || len(rep.Nudged) != 1 {
+		t.Fatalf("did not nudge a concluded session with an open list: %+v / %+v", f.nudges, rep)
 	}
 }
 

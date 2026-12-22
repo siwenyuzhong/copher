@@ -887,6 +887,32 @@ func (s *SQLite) LastSeq(ctx context.Context, sessionID string) (uint64, error) 
 	return uint64(seq.Int64), nil
 }
 
+// LastAssistantText returns the text of the newest assistant message in a session
+// without loading the whole transcript. Sentry uses it to tell a conversation
+// waiting on the person's answer from one that stopped mid-task.
+func (s *SQLite) LastAssistantText(ctx context.Context, sessionID string) (string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT data FROM messages WHERE session_id=? ORDER BY seq DESC`, sessionID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var data []byte
+		if err := rows.Scan(&data); err != nil {
+			return "", err
+		}
+		var m core.Message
+		if err := json.Unmarshal(data, &m); err != nil {
+			return "", err
+		}
+		if m.Role == core.RoleAssistant {
+			return m.Text(), nil
+		}
+	}
+	return "", rows.Err()
+}
+
 // Messages loads the materialized messages for a session.
 func (s *SQLite) Messages(ctx context.Context, sessionID string) ([]core.Message, error) {
 	rows, err := s.db.QueryContext(ctx,

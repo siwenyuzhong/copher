@@ -174,6 +174,11 @@ func (a *answerState) handle() (answerAction, error) {
 	// turn carries on into execution.
 	if room(1) && e.approvePlan(ctx, h) {
 		rebind()
+		if pg != nil {
+			// An approved plan is acting. The continuation that follows is the
+			// plan's execution, so the plan gate must not demand a plan from it.
+			pg.executed = true
+		}
 		return answerContinue, nil
 	}
 	// A turn that rewrote files and ran nothing that could have failed them

@@ -28,7 +28,7 @@ import (
 // appVersion is the version stamped into the window title and the `?v=` cache
 // buster. Keep it in sync with the root module's version; there is deliberately
 // no import from the root module so this stays an independent build.
-const appVersion = "1.9.2"
+const appVersion = "1.9.3"
 
 func main() {
 	// Resolve the app's own state directory before anything else: every file

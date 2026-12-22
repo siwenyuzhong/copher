@@ -423,6 +423,9 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		Tasks: func(ctx context.Context, sessionID string) ([]core.Task, error) {
 			return st.ListTasks(ctx, sessionID)
 		},
+		LastAssistantText: func(ctx context.Context, sessionID string) (string, error) {
+			return st.LastAssistantText(ctx, sessionID)
+		},
 		Busy: func(ctx context.Context, sessionID string) bool {
 			// 载入失败就是不值得碰：一个连会话都读不出来的 bot 谈不上帮上忙。
 			// 没用 Manager 的实时句柄，是因为巡逻会走过很久没打开过的会话：把它们

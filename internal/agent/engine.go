@@ -956,13 +956,11 @@ turn:
 			touched = appendUnique(touched, touchedPaths(ran, toolMap))
 		}
 		if pg != nil && wrap == 0 {
-			ranAny := false
-			for _, part := range ran {
-				if part != nil && part.Tool != nil {
-					ranAny = true
-					break
-				}
-			}
+			// Any attempted call counts as executed, refusals included: the
+			// permission layer said no before the tool ran, so `ran` is empty,
+			// but the turn did act — the plan gate answers turns that never
+			// tried anything, not turns a refusal stopped.
+			ranAny := len(calls) > 0
 			if nudge, notice := pg.step(ranAny, stepMadeProgress(ran, toolMap), todoSnapshot(ctx, e.tasks, h)); nudge != "" {
 				h.AppendMessage(&core.Message{
 					ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,

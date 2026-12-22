@@ -11,24 +11,23 @@ import (
 )
 
 // Progress guard: the harness keeps a turn moving toward its task instead of
-// reasoning or searching in a loop. Four bounded checks, each injected a small
+// reasoning or searching in a loop. Three bounded checks, each injected a small
 // bounded number of times as a RoleSynthetic correction, so a weak model is
 // pushed back to work and a strong model is never delayed:
 //
-//  1. plan gate    — a substantive prose reply that executed nothing and has no
-//     task list gets a "write a 2–5 step plan and do step one" nudge (prose plan
-//     when the todo tool is unavailable). A task list whose steps are all done or
-//     skipped is a finished turn, not a missing plan: the reply stands.
-//  2. action gate  — once a plan was demanded and ignored, and the turn still has
-//     no visible progress and unfinished work, the model is bounced back to action;
-//     once it has acted, or its task list is fully closed, the reply is accepted as
-//     the final answer instead of being asked to "act immediately" again.
-//  3. no-progress  — consecutive steps that changed nothing (no write-class call,
+//  1. plan gate — a turn that never executed anything and answers in prose
+//     without a task list gets one "write a 2–5 step plan and do step one"
+//     nudge (prose plan when the todo tool is unavailable). A turn that ran
+//     tools — reads and searches included — has acted: its prose reply is a
+//     conclusion drawn from evidence, not talk standing in for work, and it
+//     stands. A task list whose steps are all done or skipped is a finished
+//     turn, not a missing plan: the reply stands too.
+//  2. no-progress  — consecutive steps that changed nothing (no write-class call,
 //     no todo state change) earn a nudge; once the streak reaches the longer
 //     threshold the correction turns into a focus nudge that sends the model back
 //     to its goal. The guard never concludes the turn on its own — the step,
 //     call, time and repeated-failure ceilings are what bound a stuck turn.
-//  4. todo close-out — a task list left with pending/in_progress items is checked
+//  3. todo close-out — a task list left with pending/in_progress items is checked
 //     once: finish them or mark them skipped with a reason.
 //
 // The whole guard is gated by limits.progressGuard, and none of it runs once
@@ -41,8 +40,6 @@ const (
 	// the model back to its goal instead of concluding the turn.
 	emptyNudgeAt, noProgressFocusAt = 6, 12
 	maxNoProgressNudges             = 2
-	planGateMinRunes                = 40
-	planGateAt                      = 2
 )
 
 const noProgressNudge = "[系统] 最近连续几步只有检索/读取，没有任何写入或任务清单变化，任务没有向前推进。不要再重复同样的搜索或反复思考：按已经得到的信息，下一步就直接调用能改变状态的工具（写文件、改文件、跑命令，或用 todo 记录进度）；先产出可见的进展，再补细节。确实只需读取就能回答时，立刻给出结论并结束。"
@@ -51,24 +48,18 @@ const noProgressFocusNudge = "[系统] 已经连续多步只有检索/读取，�
 
 const unfinishedTodoNudge = "[系统] 任务清单里还有未完成（pending/in_progress）的步骤，但本回合已经准备结束了。请核对清单：还没做的步骤现在做完；确实无法完成或不该做的步骤，用 todo update 显式标成 skipped 并在回答里说明原因。不要把没做的事标成 done。"
 
-const planGateNudgeTodo = "[系统] 上一条回复只给了文字说明，没有任何工具调用，也没有建立任务清单。请先把工作拆成 2–5 步写进 todo（todo create），然后把第一步立刻做掉：该调用的工具马上调用，该写的文件马上写；把计划说出来不等于完成任务。"
+const planGateNudgeTodo = "[系统] 本回合还没有执行过任何工具，只输出了文字说明。请先把工作拆成 2–5 步写进 todo（todo create），然后把第一步立刻做掉：该调用的工具马上调用，该写的文件马上写；把计划说出来不等于完成任务。"
 
-const planGateNudgeProse = "[系统] 上一条回复只给了文字说明，没有任何工具调用。请先用 2–5 步说清接下来的计划，然后立刻调用完成第一步所需的工具；把计划说出来不等于完成任务。"
-
-const actionNudgeTodo = "[系统] 上一条回复只有说明、没有调用任何工具，任务还没有任何实际进展。请立即调用能推进任务的工具（写文件、改文件、跑命令，或用 todo 记录步骤），不要再只输出文字。"
-
-const actionNudgeWork = "[系统] 上一条回复没有调用任何工具。如果任务还没完成，下一步就调用工具继续推进；如果已经完成，就直接给出最终结论并结束。"
+const planGateNudgeProse = "[系统] 本回合还没有执行过任何工具，只输出了文字说明。请先用 2–5 步说清接下来的计划，然后立刻调用完成第一步所需的工具；把计划说出来不等于完成任务。"
 
 // progressGuard is the per-turn guard state.
 type progressGuard struct {
 	noProgress  int  // consecutive steps with no actual progress
 	emptyStreak int  // consecutive steps with no actual progress and no errors either
 	nudges      int  // no-progress nudges injected
-	looked      bool // the turn ran a read/search call (not just talked)
-	planNudged  bool // the plan gate nudge was injected
-	planBounced bool // the model ignored the plan nudge and was bounced once
+	executed    bool // the turn ran at least one tool call, reads included
+	planNudged  bool // the plan gate nudge was already injected once
 	todoNudged  bool // the todo close-out check was injected
-	sawProgress bool // the turn executed a state-changing call at all
 	todoSeen    bool // the turn created/updated the task list
 	todoState   string
 }
@@ -167,58 +158,56 @@ func todoSnapshot(ctx context.Context, tasks tool.TaskStore, h core.Host) string
 	return b.String()
 }
 
-// nudge is the post-answer check, run when the model ended a reply in prose with
-// nothing executed ahead of it. It returns the text to inject and its notice;
-// empty means the reply stands as the answer.
+// nudge is the post-answer check, run when the model ended a reply in prose. It
+// returns the text to inject and its notice; empty means the reply stands as
+// the answer.
 //
-// The plan gate needs a basis: the turn must have spent at least planGateAt steps
-// without producing anything, and still have no task list to show for them. A
-// first-step answer, or a read that was itself the answer, is not a model that
-// needs a plan — it is a turn that is done, and the reply stands. The plan-gate
-// bounce fires once when the model ignored that nudge and talked again, and the
-// todo close-out fires once when a task list is left open.
-//
-// Both action gates depend on the state of the work, not just on the shape of the
-// reply: a task list whose steps are all done/skipped means the work is finished,
-// so a prose reply is its conclusion and no plan or immediate-action demand is
-// injected. The bounce also stands down once the turn has shown real progress —
-// an answer after acting is a conclusion, not a model dodging its task.
+// The plan gate fires only on a turn that never executed anything: a long
+// explanation standing in for work. Running tools — reads and searches
+// included — is acting, and the prose that follows them is a conclusion drawn
+// from evidence: an ask-read-answer turn is done, and demanding a plan there
+// punishes exactly the shape a question deserves. The gate fires once, after
+// which the reply stands whatever it is.
 func (pg *progressGuard) nudge(asst *core.Message, inPlan, hasTodo, hasTaskList, todoOpen bool) (nudge, notice string) {
 	if inPlan || !textOnly(asst) {
 		// Plan mode's prose is a proposal the person is being asked to approve;
 		// pushing the model back to work there would pre-empt that decision.
 		return "", ""
 	}
-	if hasTaskList && !todoOpen {
-		// A finished task list is a finished turn; the prose is its conclusion.
-		// Do not ask for a plan or for immediate action that is no longer due.
+	if core.AwaitsUserReply(asst.Text()) {
+		// The turn stopped on purpose: the assistant ended by asking the person
+		// something (a mock interview, a decision, "what next?"). An open task
+		// list is expected mid-dialogue; demanding it be closed now would answer
+		// the question for them and race the reply already being typed.
 		return "", ""
 	}
-	if !pg.planNudged && !pg.sawProgress && !pg.todoSeen && pg.noProgress >= planGateAt {
+	if hasTaskList && !todoOpen {
+		// A finished task list is a finished turn; the prose is its conclusion.
+		return "", ""
+	}
+	if !pg.todoNudged && todoOpen {
+		// An open list is a debt the turn owes no matter what it executed.
+		pg.todoNudged = true
+		return unfinishedTodoNudge, "任务清单还有未完成项，要求核对或显式跳过"
+	}
+	if pg.executed {
+		// The turn ran tools, so this reply is its answer, not talk dodging work.
+		return "", ""
+	}
+	if len([]rune(strings.TrimSpace(asst.Text()))) < 40 {
+		// A one-line acknowledgement is not a plan the person is waiting on.
+		return "", ""
+	}
+	if !pg.planNudged {
 		pg.planNudged = true
-		if len([]rune(strings.TrimSpace(asst.Text()))) < planGateMinRunes {
+		if len([]rune(strings.TrimSpace(asst.Text()))) < 40 {
 			// A one-line acknowledgement is not a plan the person is waiting on.
 			return "", ""
 		}
 		if hasTodo {
-			return planGateNudgeTodo, "只回复了文字没有行动，已提示先列计划再执行"
+			return planGateNudgeTodo, "整回合只回复了文字没有执行任何工具，已提示先列计划再执行"
 		}
-		return planGateNudgeProse, "只回复了文字没有行动，已提示先列计划再执行"
-	}
-	if pg.planNudged && !pg.planBounced {
-		pg.planBounced = true
-		if pg.sawProgress {
-			// It acted after the plan nudge; this reply is the conclusion.
-			return "", ""
-		}
-		if hasTodo {
-			return actionNudgeTodo, "只说了没做，要求立即行动"
-		}
-		return actionNudgeWork, "只说了没做，要求立即行动"
-	}
-	if !pg.todoNudged && todoOpen {
-		pg.todoNudged = true
-		return unfinishedTodoNudge, "任务清单还有未完成项，要求核对或显式跳过"
+		return planGateNudgeProse, "整回合只回复了文字没有执行任何工具，已提示先列计划再执行"
 	}
 	return "", ""
 }
@@ -231,12 +220,12 @@ func (pg *progressGuard) nudge(asst *core.Message, inPlan, hasTodo, hasTaskList,
 // The thresholds are deliberately generous — they are meant to catch a model that
 // is clearly stuck, not a long turn. A retrieval agent that reads forty sources
 // before writing is a long turn, not a stuck one; the point of the guard is a turn
-// that has no plan yet (not tracked), a turn with a plan that has stopped moving
-// (noProgress after planning), and the "all talk, no action" plane above. The
-// call and step ceilings still bound the long ones.
+// that never executed anything (the plan gate), a turn with a plan that has stopped
+// moving (noProgress after planning), and a no-progress streak on a planned turn.
+// The call and step ceilings still bound the long ones.
 func (pg *progressGuard) step(ran, madeProgress bool, todo string) (nudge, notice string) {
 	if ran {
-		pg.looked = true
+		pg.executed = true
 	}
 	todoProgress := todo != pg.todoState
 	pg.todoState = todo
@@ -244,7 +233,7 @@ func (pg *progressGuard) step(ran, madeProgress bool, todo string) (nudge, notic
 		pg.todoSeen = true
 	}
 	if madeProgress || todoProgress {
-		pg.sawProgress = true
+		pg.executed = true
 		pg.noProgress = 0
 		pg.emptyStreak = 0
 		return "", ""
