@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"copher/internal/attach"
@@ -95,6 +96,13 @@ type Engine struct {
 	// a test engine or an embedding that never serves /metrics still runs turns.
 	met *metrics.Metrics
 	log *slog.Logger
+	// skillLoads records which skills each session's turn loaded (via the skill
+	// tool or an @id mention), so the turn's ending can be attributed back to
+	// them: a failed turn marks what it loaded harmful, a clean turn lets the
+	// same marks heal. This is the RSI outcome signal retro reads; it is
+	// telemetry, so best-effort everywhere — nil map just means nothing recorded.
+	skillLoadsMu sync.Mutex
+	skillLoads   map[string][]string
 
 	spawn    func(ctx context.Context, parent core.Session, agent, prompt string, opts core.SpawnOptions) (core.SpawnResult, error)
 	spawnAll func(ctx context.Context, parent core.Session, tasks []core.SubagentTask, opts core.SpawnOptions, limit int) ([]core.SpawnOutcome, error)
@@ -261,6 +269,10 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// retargets the session mid-turn, so the label is the one that finished.
 	defer func() {
 		e.met.Turn(agentName, time.Since(started), err)
+		// RSI outcome attribution: the turn's ending is written back to the
+		// skills it loaded (failed turn → harmful+1, clean turn → heal). The
+		// list is drained here, so what the next turn loads starts fresh.
+		e.attributeSkillOutcome(h.ID(), err == nil)
 		// A turn is over (success, error, or cancellation); the browser it opened
 		// must not linger as an invisible Chrome process on the user's machine.
 		tool.StopBrowserForSession(h.ID())
@@ -1309,6 +1321,25 @@ func (e *Engine) stepLimit(agent config.Agent) int {
 	return n
 }
 
+// refusesThinkingOff reports whether an error is a provider refusing the
+// thinking-off switch itself — an always-thinking model (glm-5.3-flash and
+// friends) answers `enable_thinking: false` with a 400 naming the switch,
+// rather than ignoring it. Only explicit signatures qualify: a bare mention of
+// "thinking" in an unrelated 400 must not buy a second request.
+func refusesThinkingOff(err error) bool {
+	var herr *provider.HTTPError
+	if !errors.As(err, &herr) || herr.Status != 400 {
+		return false
+	}
+	body := herr.Body
+	// "1210" is BigModel's code for it (该模型始终思考，不支持关闭思考；
+	// 请使用 low、high 或 max); DashScope-style gateways name the switch.
+	return strings.Contains(body, "1210") ||
+		strings.Contains(body, "始终思考") ||
+		strings.Contains(body, "不支持关闭思考") ||
+		strings.Contains(body, "enable_thinking")
+}
+
 // compact folds the older prefix of the conversation into a rolling summary. It
 // reports whether anything was actually folded, so a caller that is retrying a
 // refused request can tell a no-op from a success.
@@ -1397,7 +1428,19 @@ func (e *Engine) compact(ctx context.Context, h core.Host, model string) (bool, 
 	}
 	st, err := e.providers.Stream(ctx, model, req)
 	if err != nil {
-		return false, fmt.Errorf("compaction model %s: %w", model, err)
+		if !refusesThinkingOff(err) {
+			return false, fmt.Errorf("compaction model %s: %w", model, err)
+		}
+		// An always-thinking model (glm-5.3-flash and friends) answers the off
+		// switch with a 400 instead of ignoring it. The switch is the request's
+		// only quality guard, and a stubborn thinker that folds badly still folds
+		// better than a session that cannot fold at all, so the retry drops it.
+		// The reasoning-channel fallback above still covers a summary that never
+		// reaches the text channel.
+		req.ReasoningEffort = ""
+		if st, err = e.providers.Stream(ctx, model, req); err != nil {
+			return false, fmt.Errorf("compaction model %s: %w", model, err)
+		}
 	}
 	defer st.Close()
 

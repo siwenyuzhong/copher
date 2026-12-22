@@ -269,6 +269,9 @@ func (c *Catalog) LoadBody(name string) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	// Every body load — the skill tool, an @id mention — funnels through here, so
+	// this is where usage is counted. Best-effort: telemetry never blocks a load.
+	c.RecordUsage(s.Name)
 	body := s.Content
 	if !s.Builtin && s.Dir != "" {
 		body += "\nSkill files: " + s.Dir + "\n"
@@ -276,17 +279,27 @@ func (c *Catalog) LoadBody(name string) (string, bool) {
 	return body, true
 }
 
-// Index renders the short prompt index of available skills.
+// Index renders the short prompt index of available skills. The rendering is
+// subject to the workdir's manifest.jsonc — the evolvable policy layer: sort by
+// usage and keep the top N instead of listing everything in name order. With no
+// manifest the output is exactly what it has always been.
 func (c *Catalog) Index() string {
 	c.rescanned()
+	p := c.policy()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if len(c.order) == 0 {
 		return ""
 	}
+	names := make([]string, len(c.order))
+	copy(names, c.order)
+	ordered := make([]Skill, 0, len(names))
+	for _, name := range names {
+		ordered = append(ordered, *c.skills[name])
+	}
+	ordered = c.applyPolicy(p, ordered)
 	var b strings.Builder
-	for _, name := range c.order {
-		s := c.skills[name]
+	for _, s := range ordered {
 		if s.ID != "" && s.ID != s.Name {
 			fmt.Fprintf(&b, "- %s (@%s): %s\n", s.Name, s.ID, s.Description)
 			continue

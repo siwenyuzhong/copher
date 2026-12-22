@@ -131,7 +131,11 @@ func (e *Engine) EnvFor(h core.Host) *tool.Env {
 			if e.skills == nil {
 				return "", false
 			}
-			return e.skills.LoadBody(name)
+			body, ok := e.skills.LoadBody(name)
+			if ok {
+				e.recordSkillLoad(h.ID(), name)
+			}
+			return body, ok
 		},
 		Spawn: func(sctx context.Context, agent, prompt string, opts core.SpawnOptions) (core.SpawnResult, error) {
 			if e.spawn == nil {

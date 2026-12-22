@@ -46,6 +46,26 @@ files and configuration; "fix the binary" is not one of them.
 When a lesson could be both a project fact and a copher defect, split it: the workaround
 goes to `AGENTS.md`, the defect goes to the report.
 
+## Attribute the outcome to the skills this task loaded (Reflector)
+
+Before sorting lessons, read `<workdir>/.copher/skills/usage.json`. Every skill whose body
+this task loaded has an entry there. Write back what the task's ending says about it:
+the task ended well means each loaded skill keeps its record; the task went badly (user
+corrected the approach, the skill's steps misled, its checklist missed the trap that bit
+you) means add 1 to that skill's `harmful` count. Edit the JSON directly — `count` stays,
+`harmful` moves by one, and a `+` outcome may pull `harmful` back toward zero but never
+below it. This is the signal the next retro reads; a task that skips it leaves the next
+one rewriting blind.
+
+## Curate descriptions before you rewrite them (Curator)
+
+When a skill you are about to edit carries a `harmful` count at or above its useful
+history, the description in its SKILL.md frontmatter is the suspect — say when to load it
+and when not to. Rewriting a description is prompt-layer self-modification: make the
+smallest edit that fixes the misguidance, never rewrite the whole file, and say in one
+line what you changed and why. Leave wholesale restructuring to a proposal the user
+confirms; a retro is not the place for it.
+
 ## Write a structured copher bug report
 
 Create `<workdir>/.copher/feedback/<timestamp>-<short-title>/report.md`. Use a folder per

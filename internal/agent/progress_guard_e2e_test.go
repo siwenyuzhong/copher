@@ -16,7 +16,7 @@ import (
 // step one. The next reply stands as the answer instead of collecting a second
 // nudge.
 func TestProgressGuardAsksAProsePlanForAction(t *testing.T) {
-	const prose = "我已经把这个仓库的结构看清楚了：入口在 cmd 下，核心逻辑在 internal 里，测试放在同目录。接下来我准备先确认构建脚本，再动手修改相关的两个文件，最后跑一遍测试验证改动，整个过程大概需要几分钟时间。"
+	const prose = "我已经把这个仓库的结构看清楚了：入口在 cmd 下，核心逻辑在 internal 里，测试放在同目录。接下来我准备先确认构建脚本和依赖版本，再动手修改相关的两个文件的实现细节，然后补上对应的单元测试用例，最后完整跑一遍测试套件验证改动没有引入新的回归，整个过程大概需要几分钟时间，期间不需要人工介入，遇到无法绕开的阻塞我会第一时间说明阻塞点在哪里、需要什么决策，而不是停在原地空转，等所有步骤都完成后我会把每一步实际执行的命令和结果整理成一份清单汇报出来，方便后续复查和回滚。"
 	h, _ := scriptHarness(t,
 		scriptTurn{text: prose},
 		scriptTurn{text: "完成。"},

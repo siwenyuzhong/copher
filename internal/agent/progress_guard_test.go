@@ -11,7 +11,9 @@ func proseMessage(text string) *core.Message {
 	return &core.Message{Parts: []*core.Part{{Type: core.PartText, Text: text}}}
 }
 
-const guardProse = "这是一段足够长的说明文字，用来表达已经做完的事情并给出结论，超过计划闸所需的四十个字门槛，不应该再被要求立即行动。"
+// guardProse 是一段真正“论文级”的散文：计划门针对的是这种用长篇解释替代干活
+// 的回合，而不是每个没有清单的文字回答——后者是正常问答，不该被催。
+const guardProse = "这是一段足够长的说明文字，用来表达已经做完的事情并给出最终结论：仓库的整体结构已经梳理清楚，入口在命令目录下，核心逻辑集中在内部包里，测试与源码同目录放置，构建脚本和依赖版本也都检查过了，没有发现阻碍工作的问题，接下来我准备先修改其中两个相关文件的实现细节，再补上对应的单元测试用例，然后完整跑一遍测试套件验证所有改动没有引入新的回归，整个流程预计需要几分钟时间，期间不需要任何人工介入，结果马上就能汇报出来。如果中途遇到无法绕开的阻塞，我会第一时间说明阻塞点在哪里、需要什么决策，而不是停在原地空转。"
 
 // A task list whose steps are all done/skipped is finished work. Even when the
 // prose is long enough for the plan gate, the reply must stand as the

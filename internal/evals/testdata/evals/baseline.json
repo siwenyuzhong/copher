@@ -40,8 +40,8 @@
       "name": "quest-loop-stops-on-an-exit-code-not-an-answered-claim",
       "pass": true,
       "steps": 2,
-      "peakInputTokens": 12607,
-      "inputTokens": 25160,
+      "peakInputTokens": 12263,
+      "inputTokens": 24471,
       "outputTokens": 29,
       "tools": 0
     },
@@ -58,8 +58,8 @@
       "name": "rate-limit-waits-and-retries",
       "pass": true,
       "steps": 3,
-      "peakInputTokens": 12270,
-      "inputTokens": 36810,
+      "peakInputTokens": 11922,
+      "inputTokens": 35766,
       "outputTokens": 18,
       "tools": 0
     },
@@ -67,8 +67,8 @@
       "name": "scheduled-prompt-fires-and-reports-arrears",
       "pass": true,
       "steps": 1,
-      "peakInputTokens": 12285,
-      "inputTokens": 12285,
+      "peakInputTokens": 11937,
+      "inputTokens": 11937,
       "outputTokens": 13,
       "tools": 0
     },
@@ -76,8 +76,8 @@
       "name": "subagent-batch-and-detached-run",
       "pass": true,
       "steps": 10,
-      "peakInputTokens": 12388,
-      "inputTokens": 109750,
+      "peakInputTokens": 12041,
+      "inputTokens": 106277,
       "outputTokens": 191,
       "tools": 2
     },

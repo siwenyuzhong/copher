@@ -40,6 +40,11 @@ const (
 	// the model back to its goal instead of concluding the turn.
 	emptyNudgeAt, noProgressFocusAt = 6, 12
 	maxNoProgressNudges             = 2
+	// longProseRunes is how long an answer must be before the plan gate reads it
+	// as an explanation standing in for work. Below this, prose is just an
+	// answer: the plan gate exists for a model that writes a plan-sized essay
+	// instead of touching a tool, not for every reply that skips the todo list.
+	longProseRunes = 200
 )
 
 const noProgressNudge = "[系统] 最近连续几步只有检索/读取，没有任何写入或任务清单变化，任务没有向前推进。不要再重复同样的搜索或反复思考：按已经得到的信息，下一步就直接调用能改变状态的工具（写文件、改文件、跑命令，或用 todo 记录进度）；先产出可见的进展，再补细节。确实只需读取就能回答时，立刻给出结论并结束。"
@@ -194,16 +199,15 @@ func (pg *progressGuard) nudge(asst *core.Message, inPlan, hasTodo, hasTaskList,
 		// The turn ran tools, so this reply is its answer, not talk dodging work.
 		return "", ""
 	}
-	if len([]rune(strings.TrimSpace(asst.Text()))) < 40 {
-		// A one-line acknowledgement is not a plan the person is waiting on.
+	if len([]rune(strings.TrimSpace(asst.Text()))) < longProseRunes {
+		// A question answered in prose — the ask→answer shape that needs no work —
+		// is done, and nagging it to "plan first" is a regression: every ordinary
+		// Q&A turn would cost a second request. The gate is for a LONG explanation
+		// standing in for work; longProseRunes is what long means.
 		return "", ""
 	}
 	if !pg.planNudged {
 		pg.planNudged = true
-		if len([]rune(strings.TrimSpace(asst.Text()))) < 40 {
-			// A one-line acknowledgement is not a plan the person is waiting on.
-			return "", ""
-		}
 		if hasTodo {
 			return planGateNudgeTodo, "整回合只回复了文字没有执行任何工具，已提示先列计划再执行"
 		}
