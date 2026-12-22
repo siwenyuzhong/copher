@@ -248,6 +248,10 @@ function MainApp() {
     // B 区色，顶部与下方侧栏接不上。工作群模式下同样要把群列算进来，
     // 否则群列头顶那一段顶栏是 B 区的白，和下面群列的 A 区色对不上。
     root.style.setProperty("--c-zone-a-w", `${zoneARight}px`);
+    // 侧栏列单独一份宽度（不含工作群模式的群列）：收起/展开任务栏那颗按钮要停在
+    // 侧栏这一列的中线，而不是「侧栏 + 群列」整条 A 区的中线 —— 否则一进 Bot群工作
+    // 群列把 --c-zone-a-w 撑宽，按钮就滑到群列头顶，压住群列标题。
+    root.style.setProperty("--sidebar-col-w", `${sidebarOpen ? sidebarWidth : 0}px`);
     // 群列宽写进 root：顶栏给群列留的那颗标题槽位按它定位（TopBar 的 topbar-group-slot）。
     root.style.setProperty("--workgroup-col-w", `${workgroupColWidth}px`);
     // 工作群模式标记：globals.css 里补顶栏与对话框之间那道横线要用到。

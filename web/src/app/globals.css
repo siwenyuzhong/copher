@@ -512,12 +512,14 @@ html[data-desktop-native] .topbar-safe .topbar-brand {
 html[data-desktop-native] .topbar-safe .topbar-sidebar-toggle {
   display: block;
   position: absolute;
-  /* A 区中线（--c-zone-a-w / 2 - 17px）。再叠一条兜底：绝对定位的 left 从
+  /* 侧栏列中线（--sidebar-col-w / 2 - 17px）。再叠一条兜底：绝对定位的 left 从
      padding box 左缘算，交通灯那 78px 留白并不占位，侧栏被拖到最窄时中线会
-     落到交通灯下面。max 保证按钮永远停在交通灯右缘之后，默认窗口下仍是中线。 */
+     落到交通灯下面。max 保证按钮永远停在交通灯右缘之后，默认窗口下仍是中线。
+     用侧栏列宽而非 --c-zone-a-w：后者在工作群模式下把群列也算进去，按钮会滑到
+     群列头顶压住群列标题。 */
   left: max(
     calc(var(--topbar-safe-left, 78px) + 8px),
-    calc(var(--c-zone-a-w, 260px) / 2 - 17px)
+    calc(var(--sidebar-col-w, 260px) / 2 - 17px)
   );
   top: 50%;
   transform: translateY(-50%);
@@ -553,16 +555,17 @@ html[data-mygo] .topbar-safe {
    同优先级，因此生效。
    按钮使用 position:absolute 脱离文档流，与 Tauri 版本一致：这样按钮不占 flex 流空间，
    B/C 槽位的定位公式不用为按钮让位，标题左缘才能与 Tauri 版本对齐。按钮定位到
-   A 区中线（--c-zone-a-w 是侧栏实际宽度），无论普通窗口还是最大化都稳定停在
-   A 区中间。 */
+   侧栏列中线（--sidebar-col-w 是侧栏实际宽度，不含工作群模式的群列），无论普通窗口、
+   最大化还是群模式都稳定停在侧栏这一列中间。 */
 html[data-mygo] .topbar-safe .topbar-sidebar-toggle {
   display: block;
   position: absolute;
-  /* 展开时停在 A 区中线（--c-zone-a-w / 2 - 17px）。注意绝对定位的 left 是
+  /* 展开时停在侧栏列中线（--sidebar-col-w / 2 - 17px）。注意绝对定位的 left 是
      相对 padding box 左缘（header x=0）算的，padding-left 78px 在这之内，
-     不能拿它当起点。收起后 --c-zone-a-w 归零，纯中线公式会算出 -17px 退到
-     交通灯后面；用 max 兜底到交通灯右缘 + 8px。 */
-  left: max(calc(var(--mygo-titlebar-inset-left, 78px) + 8px), calc(var(--c-zone-a-w, 260px) / 2 - 17px));
+     不能拿它当起点。收起后 --sidebar-col-w 归零，纯中线公式会算出 -17px 退到
+     交通灯后面；用 max 兜底到交通灯右缘 + 8px。这里同样不读 --c-zone-a-w：
+     工作群模式下它含群列宽，会把按钮推到群列标题上。 */
+  left: max(calc(var(--mygo-titlebar-inset-left, 78px) + 8px), calc(var(--sidebar-col-w, 260px) / 2 - 17px));
   top: 50%;
   transform: translateY(-50%);
   z-index: 11;
