@@ -5,9 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"copher/internal/agentruntime"
+	"copher/internal/config"
 	"copher/internal/session"
 )
 
@@ -132,12 +134,66 @@ func (a *App) registerRuntimes(mgr *session.Manager) {
 func (a *App) newRuntime(def runtimeDef, command string) agentruntime.Runner {
 	switch def.kind {
 	case "codex":
-		return agentruntime.NewCodex(agentruntime.CodexSpec{Command: command})
+		return agentruntime.NewCodex(agentruntime.CodexSpec{
+			Command:    command,
+			MCPServers: runtimeMCPServers(a.Cfg),
+			Undo:       a.Undo,
+			Mask:       a.Engine.MaskText,
+		})
 	case "qoder":
-		return agentruntime.NewQoder(agentruntime.QoderSpec{Command: command, Args: def.args})
+		return agentruntime.NewQoder(agentruntime.QoderSpec{
+			Command:    command,
+			Args:       def.args,
+			MCPServers: runtimeMCPServers(a.Cfg),
+			Undo:       a.Undo,
+			Mask:       a.Engine.MaskText,
+		})
 	default:
-		return agentruntime.New(agentruntime.Spec{Command: command, Args: def.args})
+		return agentruntime.New(agentruntime.Spec{
+			Command:    command,
+			Args:       def.args,
+			MCPServers: runtimeMCPServers(a.Cfg),
+			Undo:       a.Undo,
+			Mask:       a.Engine.MaskText,
+		})
 	}
+}
+
+// runtimeMCPServers converts the configured MCP entries into the list every
+// external runtime receives in its own form: ACP takes mcpServers on session/new,
+// Codex takes the same table as a thread/start config override, and Qoder takes
+// it as --mcp-config. The built-in engine connects them itself.
+func runtimeMCPServers(cfg *config.Config) []agentruntime.MCPServer {
+	if cfg == nil || len(cfg.MCP.Servers) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(cfg.MCP.Servers))
+	for name := range cfg.MCP.Servers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]agentruntime.MCPServer, 0, len(names))
+	for _, name := range names {
+		sc := cfg.MCP.Servers[name]
+		srv := agentruntime.MCPServer{
+			Name:    name,
+			Command: sc.Command,
+			Args:    sc.Args,
+			Env:     sc.Env,
+			URL:     sc.URL,
+			Headers: sc.Headers,
+			Type:    sc.Type,
+		}
+		if srv.Type == "" {
+			if srv.Command != "" {
+				srv.Type = "local"
+			} else if srv.URL != "" {
+				srv.Type = "remote"
+			}
+		}
+		out = append(out, srv)
+	}
+	return out
 }
 
 // resolveRuntimeCommand finds an executable the way the user's shell would.

@@ -101,7 +101,14 @@ func Recognize(ctx context.Context, path string) (text, engine string, err error
 		if helper, herr := visionBinary(); herr == nil {
 			out, rerr := exec.CommandContext(ctx, helper, path).Output()
 			if rerr == nil {
-				return readVision(string(out)), "macOS Vision", nil
+				// An empty answer is not a reading. Vision exits zero when it
+				// cannot recognize anything, and returning that as success hid
+				// the tesseract fallback behind a silent "" — a test fixture the
+				// system framework missed then looked like a broken OCR engine
+				// rather than a picture this pass could not read.
+				if text := readVision(string(out)); strings.TrimSpace(text) != "" {
+					return text, "macOS Vision", nil
+				}
 			}
 		}
 	}
@@ -112,7 +119,9 @@ func Recognize(ctx context.Context, path string) (text, engine string, err error
 		for _, lang := range []string{"eng+chi_sim", "eng", "chi_sim"} {
 			out, rerr := exec.CommandContext(ctx, "tesseract", path, "stdout", "-l", lang).Output()
 			if rerr == nil {
-				return strings.TrimSpace(string(out)), "tesseract", nil
+				if text := strings.TrimSpace(string(out)); text != "" {
+					return text, "tesseract", nil
+				}
 			}
 		}
 	}

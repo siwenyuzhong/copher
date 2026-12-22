@@ -237,8 +237,19 @@ export interface AuditInfo {
   sessionID: string;
   action: string;
   resource?: string;
+  // host names the machine a remote command ran on, empty for one that ran here.
+  host?: string;
+  // agent and model name the persona that asked, so a row is not anonymous.
+  agent?: string;
+  model?: string;
   decision: string;
   origin: string;
+  // callID is the tool call this decision belongs to; the outcome lands on the
+  // same row after the work, so the two halves are one line.
+  callID?: string;
+  // exitCode is filled in after the command reports back. ACP/Qoder tool calls
+  // have no exit status, and a denied action never ran, so both stay undefined.
+  exitCode?: number;
   createdAt: string;
 }
 

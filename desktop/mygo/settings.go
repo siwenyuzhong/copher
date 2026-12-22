@@ -18,7 +18,17 @@ type Settings struct {
 	// Token is the bearer token handed to the sidecar. Persisted so a phone
 	// that stored it keeps working after the desktop app is relaunched.
 	Token string `json:"token,omitempty"`
+	// Wake is the wake-mode switch: the main window can be collapsed and a
+	// global shortcut opens the small wake bar instead.
+	Wake bool `json:"wake,omitempty"`
+	// WakeHotkey is the global accelerator in the same syntax the Tauri shell
+	// stores (CommandOrControl+Shift+W). Empty means the built-in default.
+	WakeHotkey string `json:"wake_hotkey,omitempty"`
 }
+
+// DefaultWakeHotkey matches the Tauri shell and the settings page's initial
+// value; a user who enables wake mode without editing the field gets this.
+const DefaultWakeHotkey = "CommandOrControl+Shift+W"
 
 // SettingsStore reads and writes Settings under an isolated directory.
 type SettingsStore struct {

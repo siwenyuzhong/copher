@@ -1160,6 +1160,7 @@ export function McpPanel() {
       <div className="rounded-lg border border-line bg-sunken px-2 py-1.5 font-mono text-[10.5px] leading-relaxed text-faint">
         {t("mcp.hint")}
       </div>
+      <div className="px-0.5 text-[10.5px] leading-relaxed text-faint">{t("mcp.externalHint")}</div>
     </div>
   );
 }

@@ -61,9 +61,18 @@ func (rf *refuser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeSSE(w, "SUMMARY: earlier work folded.")
 		return
 	}
-	// Naming the session is an internal call on the same model; it is not a turn.
-	if len(body.Tools) == 0 && strings.Contains(text, "Name this conversation.") {
-		writeSSE(w, "Session title")
+	// Every request without a tool list is an internal call on the same model:
+	// naming the session, distilling a memory note, folding the transcript. None
+	// of them is the turn under test, so none may consume the refusal this fixture
+	// is scripted to deliver. Missing the memory call here made the fixture refuse
+	// the note instead of the second turn, and the turn that was supposed to
+	// compact then succeeded without ever being refused.
+	if len(body.Tools) == 0 {
+		if strings.Contains(text, "Name this conversation.") {
+			writeSSE(w, "Session title")
+		} else {
+			writeSSE(w, "fact|nothing durable to record")
+		}
 		return
 	}
 

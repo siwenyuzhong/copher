@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"copher/internal/core"
+	"copher/internal/undo"
 )
 
 // Spec says which program to run and how.
@@ -25,6 +26,16 @@ type Spec struct {
 	Args []string
 	// Env is the environment, nil to inherit.
 	Env []string
+	// MCPServers are the MCP endpoints a new session should start. ACP enables
+	// per-session MCP, so passing the project's list is how an external harness
+	// sees the same tools a built-in turn does.
+	MCPServers []MCPServer
+	// Undo is the journal the turn's file writes are snapshotted into. Nil keeps
+	// /undo unavailable for this runtime, which is the same as a disabled journal.
+	Undo *undo.Journal
+	// Mask rewrites credential-shaped text in everything the external agent
+	// streams back. Nil masks nothing.
+	Mask func(string) string
 }
 
 // Runtime drives one external agent program as a core.Runner.
@@ -34,6 +45,11 @@ type Spec struct {
 // to the same child. Sessions are told apart by the id the agent assigned them.
 type Runtime struct {
 	spec Spec
+
+	// startMu serializes the first start. Without it two sessions opening at
+	// once both saw started=true while conn was still nil, and the loser of the
+	// race got (nil, nil) and panicked downstream.
+	startMu sync.Mutex
 
 	mu       sync.Mutex
 	conn     *conn
@@ -48,6 +64,9 @@ type Runtime struct {
 	// lastUsed is per agent session id; the reaper closes what nobody has
 	// prompted recently, because an agent session holds model context.
 	lastUsed map[string]time.Time
+
+	// journal holds each live turn's undo group; see undoState.
+	journal undoState
 
 	// onEvent lets the embedder watch the protocol (logging, metrics). Nil is
 	// fine; the events still reach the host.
@@ -99,7 +118,9 @@ func (r *Runtime) Run(ctx context.Context, h core.Host, p core.Prompt) error {
 	agentName := meta.Agent
 	model := meta.Model
 
-	t := &turn{h: h, agent: agentName, model: model, tools: map[string]*core.Part{}}
+	t := &turn{h: h, agent: agentName, model: model, tools: map[string]*core.Part{}, mask: r.spec.Mask}
+	batch := r.journal.begin(r.spec.Undo, h.ID(), h.Workdir(), agentName)
+	defer r.journal.end(h.ID(), ctx, batch)
 
 	c, err := r.ensure(ctx)
 	if err != nil {
@@ -192,11 +213,32 @@ func (r *Runtime) Run(ctx context.Context, h core.Host, p core.Prompt) error {
 
 // ensure starts the agent process once and performs the handshake.
 func (r *Runtime) ensure(ctx context.Context) (*conn, error) {
+	r.startMu.Lock()
+	defer r.startMu.Unlock()
+
 	r.mu.Lock()
 	if r.started {
 		c, err := r.conn, r.startErr
-		r.mu.Unlock()
-		return c, err
+		if err == nil && c.alive() {
+			r.mu.Unlock()
+			return c, nil
+		}
+		if err != nil {
+			// A failed start is cached: a missing binary or a refused handshake
+			// fails the same way for every turn, and retrying it per turn would
+			// only spawn processes. The turn is failed with that error.
+			r.mu.Unlock()
+			return nil, err
+		}
+		// The child is gone — it crashed or was killed. Everything it knew went
+		// with it, so the session ids cached against it are cleared and a fresh
+		// process is started below. Without this a crashed agent left every later
+		// turn of this runtime answering ErrClosed until the server restarted.
+		r.started = false
+		r.conn = nil
+		r.startErr = nil
+		r.sessions = map[string]string{}
+		r.lastUsed = map[string]time.Time{}
 	}
 	r.started = true
 	spec := r.spec
@@ -257,7 +299,7 @@ func (r *Runtime) session(ctx context.Context, c *conn, h core.Host) (string, er
 	}
 	raw, err := c.call(ctx, "session/new", map[string]any{
 		"cwd":        cwd,
-		"mcpServers": []any{},
+		"mcpServers": mcpList(r.spec.MCPServers),
 	})
 	if err != nil {
 		return "", err

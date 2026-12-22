@@ -884,7 +884,9 @@ func TestNewTabOnParkedSessionRaisesThePanel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	settled := make(chan struct{})
 	go func() {
+		defer close(settled)
 		_, _ = act.Ask(ctx, core.PermissionCheck{
 			Action: "external_directory", Resources: []string{"/home/other/.ssh"},
 			Title: "access outside workspace", CallID: "call_c",
@@ -901,5 +903,17 @@ func TestNewTabOnParkedSessionRaisesThePanel(t *testing.T) {
 	m := newFullModel(a, meta.ID, dir, filepath.Join(dir, "copher.db"), "")
 	if m.pendingPerm == nil || m.pendingPerm.SessionID != meta.ID {
 		t.Fatalf("a tab opened on a parked session must show its panel: %v", m.pendingPerm)
+	}
+	// Answer the question the goroutine is parked on before the app closes: an
+	// Ask still in flight when App.Close shuts the store writes its audit row
+	// afterwards, which is both a "disk I/O error" in the log and a file created
+	// while the test's temporary directory is being removed.
+	for _, p := range act.PendingPermissions() {
+		_ = act.ReplyPermission(p.ID, core.DecisionReject)
+	}
+	select {
+	case <-settled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the parked permission did not settle")
 	}
 }

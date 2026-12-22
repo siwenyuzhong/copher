@@ -130,18 +130,30 @@ func (e *Engine) buildRequest(ag config.Agent, system, model string, msgs []*cor
 	if outCap > maxTok {
 		maxTok = outCap
 	}
-	budget := limit - provider.EstimateTokens(system) - toolTokens(specs) - maxTok
-	// A floor exists so a fat tool set cannot squeeze the history down to nothing,
-	// but it must never exceed what the model's window actually holds: for an 8K
-	// model a 4000-token history plus system, schemas and the answer does not fit,
-	// and the only thing that discovers it is the gateway's refusal — which costs
-	// a failed request and a summarisation call. Half the window is the ceiling.
-	floor := limit / 2
-	if floor > 4000 {
-		floor = 4000
+	// One budget holds all four parts of the request: system prompt, tool
+	// schemas, history and the answer. The answer is therefore capped by what
+	// is left after the prompt and schemas, not by the model's configured
+	// output alone. Without this a 2600-token window asked for a 4096-token
+	// answer plus a floor of history and sent a request the runtime had already
+	// measured as too large; only the gateway's refusal noticed.
+	systemTokens := provider.EstimateTokens(system)
+	room := limit - systemTokens - toolTokens(specs)
+	if room < 0 {
+		room = 0
 	}
-	if budget < floor {
-		budget = floor
+	// At most half of the remaining room goes to the answer, so a fat tool set
+	// or a long system prompt cannot squeeze the history to nothing. The cap
+	// only ever lowers maxTok; a model with a large window keeps its configured
+	// output window.
+	if half := room / 2; maxTok > half {
+		maxTok = half
+	}
+	if maxTok < 1 {
+		maxTok = 1
+	}
+	budget := room - maxTok
+	if budget < 0 {
+		budget = 0
 	}
 	converted := convertMessages(msgs)
 	converted = trimOldToolOutputs(converted)

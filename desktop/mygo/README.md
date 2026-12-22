@@ -23,7 +23,7 @@
 - 系统 WebView：macOS 自带 WKWebView；Windows 10 需 WebView2 Runtime（Win11 自带）；Linux 需 WebKitGTK 6.0。
 - `web/` 前端已构建（产出 `internal/httpapi/ui/index.html`）；构建脚本会检查这一点。
 
-已验证：copher 根模块在 Go 1.27.2 下 `go build ./...` 通过、`copher --version` 正常（1.8.20）；本 mygo 项目在 1.27.4 下 `go build ./...`、`go vet ./...`、`go test ./...` 全部通过，并成功打包出 `Copher Pure.app`（含签名的 sidecar）与 dmg。
+已验证：copher 根模块在 Go 1.27.2 下 `go build ./...` 通过、`copher --version` 正常（1.9.1）；本 mygo 项目在 1.27.4 下 `go build ./...`、`go vet ./...`、`go test ./...` 全部通过，并成功打包出 `Copher Pure.app`（含签名的 sidecar）与 dmg。
 
 ## 构建与运行
 

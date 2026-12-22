@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"copher/internal/core"
+	"copher/internal/undo"
 )
 
 // Qoder drives the Qoder CLI through its stream-json protocol. That protocol is
@@ -42,6 +43,16 @@ type QoderSpec struct {
 	Args []string
 	// Env is the environment, nil to inherit.
 	Env []string
+	// MCPServers are passed through --mcp-config, so a Qoder turn sees the
+	// project's tools rather than only the ones in Qoder's own config.
+	MCPServers []MCPServer
+	// Undo is the journal the turn's file writes are snapshotted into. Qoder's
+	// print mode has no approval round trip, so there is no pre-write moment to
+	// copy a file from; the turn records no undo group, which is why /undo is a
+	// no-op for this runtime.
+	Undo *undo.Journal
+	// Mask rewrites credential-shaped text in everything Qoder streams back.
+	Mask func(string) string
 }
 
 // QoderRuntime drives the Qoder CLI as a core.Runner.
@@ -54,6 +65,9 @@ type QoderRuntime struct {
 	sessions map[string]string
 	// live is the set of processes in flight, so CloseAll can end them.
 	live map[*exec.Cmd]struct{}
+
+	// journal holds each live turn's undo group; see undoState.
+	journal undoState
 
 	// readyOnce reports the program's own version to the log a single time.
 	readyOnce sync.Once
@@ -92,7 +106,9 @@ func (r *QoderRuntime) Run(ctx context.Context, h core.Host, p core.Prompt) erro
 		return errors.New("prompt is empty")
 	}
 	meta := h.Meta()
-	t := &turn{h: h, agent: meta.Agent, model: meta.Model, tools: map[string]*core.Part{}}
+	t := &turn{h: h, agent: meta.Agent, model: meta.Model, tools: map[string]*core.Part{}, mask: r.spec.Mask}
+	batch := r.journal.begin(r.spec.Undo, h.ID(), h.Workdir(), meta.Agent)
+	defer r.journal.end(h.ID(), ctx, batch)
 
 	msg := qoderUserMessage(text, p.Attachments, h.Workdir())
 	if msg == nil {
@@ -111,6 +127,9 @@ func (r *QoderRuntime) Run(ctx context.Context, h core.Host, p core.Prompt) erro
 	}
 	if meta.Model != "" {
 		args = append(args, "-m", meta.Model)
+	}
+	if cfg := qoderMCPConfig(r.spec.MCPServers); cfg != "" {
+		args = append(args, "--mcp-config", cfg)
 	}
 
 	cmd := exec.CommandContext(ctx, r.spec.Command, args...)
@@ -192,7 +211,7 @@ func (r *QoderRuntime) Run(ctx context.Context, h core.Host, p core.Prompt) erro
 	// something happened.
 	m := t.assistantMessage()
 	if len(m.Parts) == 0 {
-		text := qoderResultText(final.Result)
+		text := maskText(t.mask, qoderResultText(final.Result))
 		m.Parts = append(m.Parts, &core.Part{
 			ID: idFor("prt"), Type: core.PartText, Text: text, State: core.StateDone,
 		})
@@ -288,6 +307,9 @@ func (r *QoderRuntime) qoderTool(t *turn, id, name string, input json.RawMessage
 		return
 	}
 	m := t.assistantMessage()
+	// The stream reports the call before its result, which is the only
+	// pre-write moment this client gets.
+	r.journal.snapshot(t.h.ID(), qoderEditPaths(name, input))
 	part := &core.Part{
 		ID:    idFor("prt"),
 		Type:  core.PartTool,
@@ -295,8 +317,8 @@ func (r *QoderRuntime) qoderTool(t *turn, id, name string, input json.RawMessage
 		Tool: &core.ToolPart{
 			CallID:    id,
 			Name:      qoderToolName(name),
-			Input:     fmtToolInput(input),
-			RawInput:  string(input),
+			Input:     maskInput(t.mask, fmtToolInput(input)),
+			RawInput:  maskText(t.mask, string(input)),
 			State:     core.StateRunning,
 			StartedAt: nowUTC(),
 		},
@@ -320,7 +342,7 @@ func (r *QoderRuntime) qoderToolResult(t *turn, id string, isErr bool, content j
 		return
 	}
 	m := t.assistantMessage()
-	if out := qoderResultText(content); out != "" {
+	if out := maskText(t.mask, qoderResultText(content)); out != "" {
 		part.Tool.Output = out
 	}
 	if isErr {
@@ -332,6 +354,7 @@ func (r *QoderRuntime) qoderToolResult(t *turn, id string, isErr bool, content j
 	}
 	part.Tool.EndedAt = nowUTC()
 	t.h.UpdateMessage(m)
+	recordToolOutcome(t.h, id, core.AuditOutcome{})
 }
 
 // qoderUserMessage turns a copher prompt into the one user message a print-mode

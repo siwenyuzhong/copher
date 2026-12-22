@@ -138,6 +138,9 @@ type turn struct {
 	agent     string
 	model     string
 	assistant *core.Message
+	// mask rewrites credential-shaped text before it reaches the transcript or a
+	// client. Nil masks nothing.
+	mask func(string) string
 
 	mu    sync.Mutex
 	tools map[string]*core.Part

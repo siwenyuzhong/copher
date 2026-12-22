@@ -122,8 +122,16 @@ func main() {
 				"agentInfo": map[string]any{"name": "FakeAgent", "version": "0.0.1"},
 			}})
 		case "session/new":
+			var p struct {
+				McpServers []json.RawMessage ` + "`json:\"mcpServers\"`" + `
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			sid := "ses_fake"
+			if len(p.McpServers) > 0 {
+				sid = "ses_fake_mcp"
+			}
 			send(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{
-				"sessionId": "ses_fake",
+				"sessionId": sid,
 				"configOptions": []any{map[string]any{
 					"id": "model", "name": "Model", "category": "model", "type": "select",
 					"currentValue": "a/b",
@@ -253,8 +261,8 @@ func TestRuntimeTurnMapsEventsToMessage(t *testing.T) {
 	if len(h.asks) != 1 {
 		t.Fatalf("want 1 permission question, got %d", len(h.asks))
 	}
-	if got := h.asks[0].Action; got != "agent.edit" {
-		t.Errorf("permission action = %q, want agent.edit", got)
+	if got := h.asks[0].Action; got != "edit" {
+		t.Errorf("permission action = %q, want edit", got)
 	}
 	if len(h.asks[0].Resources) == 0 || h.asks[0].Resources[0] != "/tmp/x" {
 		t.Errorf("permission resources = %v, want [/tmp/x]", h.asks[0].Resources)
@@ -382,3 +390,88 @@ func TestEmptyPromptIsRefusedBeforeStarting(t *testing.T) {
 }
 
 var _ = json.Marshal
+
+func TestPermissionActionSpeaksTheBuiltinVocabulary(t *testing.T) {
+	cases := map[string]string{
+		"edit":    "edit",
+		"write":   "edit",
+		"delete":  "edit",
+		"move":    "edit",
+		"execute": "shell",
+		"shell":   "shell",
+		"read":    "read",
+		"search":  "read",
+		"fetch":   "webfetch",
+		"think":   "agent.think",
+		"":        "agent.tool",
+	}
+	for kind, want := range cases {
+		if got := permissionAction(kind); got != want {
+			t.Errorf("permissionAction(%q) = %q, want %q", kind, got, want)
+		}
+	}
+}
+
+// A child process that dies must not take the runtime with it: the next turn
+// starts a new one. Before this, a crashed agent left every later turn answering
+// ErrClosed until copher itself was restarted.
+func TestRuntimeRestartsAfterItsChildDies(t *testing.T) {
+	bin := buildFakeAgent(t)
+	rt := New(Spec{Command: bin})
+	defer rt.CloseAll()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	h := newFakeHost("ses_restart")
+	if err := rt.Run(ctx, h, core.Prompt{Text: "hello"}); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	rt.mu.Lock()
+	first := rt.conn
+	rt.mu.Unlock()
+	if first == nil || first.cmd.Process == nil {
+		t.Fatal("no child process after the first turn")
+	}
+	if err := first.cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill child: %v", err)
+	}
+	waitFor(t, "the dead connection to be noticed", func() bool { return !first.alive() })
+
+	// A new host id is not needed — sessions are keyed by the copher session, and
+	// the runtime clears them with the process — but a fresh transcript is closer
+	// to what a client sees after a crash.
+	h2 := newFakeHost("ses_restart")
+	if err := rt.Run(ctx, h2, core.Prompt{Text: "after the crash"}); err != nil {
+		t.Fatalf("turn after the child died: %v", err)
+	}
+	rt.mu.Lock()
+	second := rt.conn
+	rt.mu.Unlock()
+	if second == nil || second == first {
+		t.Fatal("the runtime reused the dead connection instead of starting a new one")
+	}
+}
+
+func TestSessionNewSharesConfiguredMCPServers(t *testing.T) {
+	bin := buildFakeAgent(t)
+	rt := New(Spec{
+		Command: bin,
+		MCPServers: []MCPServer{{
+			Name: "ctx", Command: "/bin/mcp", Type: "local",
+		}},
+	})
+	defer rt.CloseAll()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	h := newFakeHost("ses_mcp")
+	if err := rt.Run(ctx, h, core.Prompt{Text: "hello"}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	rt.mu.Lock()
+	got := rt.sessions["ses_mcp"]
+	rt.mu.Unlock()
+	if got != "ses_fake_mcp" {
+		t.Fatalf("agent-side session = %q, want the fake to report it received the MCP list", got)
+	}
+}

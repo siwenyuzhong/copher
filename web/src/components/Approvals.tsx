@@ -70,6 +70,7 @@ function PermissionCard({ req, index }: { req: PermissionRequest; index: number 
           {t("permission.always")}
         </button>
       </div>
+      <div className="mt-1.5 text-right text-[10.5px] leading-relaxed text-faint">{t("permission.alwaysScope")}</div>
     </div>
   );
 }

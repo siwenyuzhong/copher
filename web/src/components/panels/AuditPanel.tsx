@@ -26,6 +26,17 @@ function decisionTone(d: string): "err" | "ok" | "muted" {
   return "muted";
 }
 
+// 旧版外置 runtime 把 action 写成 agent.edit / agent.shell；新记录统一成
+// edit / shell，才能被项目的 deny 规则与默认模式的 ask 命中。老行留在库里，
+// 标出来，而不是假装它和新行是同一件事。
+function isLegacyAction(action: string): boolean {
+  return action.startsWith("agent.");
+}
+
+function exitTone(code: number): "ok" | "err" {
+  return code === 0 ? "ok" : "err";
+}
+
 export function AuditPanel() {
   const t = useStore((s) => s.t);
   const lang = useStore((s) => s.lang);
@@ -55,7 +66,9 @@ export function AuditPanel() {
     const q = query.trim().toLowerCase();
     return rows.filter((r) => {
       if (q) {
-        const hay = `${r.action} ${r.resource || ""} ${r.decision}`.toLowerCase();
+        const hay = `${r.action} ${r.resource || ""} ${r.decision} ${r.host || ""} ${r.agent || ""} ${r.model || ""} ${
+          r.exitCode === undefined ? "" : `exit ${r.exitCode}`
+        }`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (seg === "allow") return isAllow(r.decision);
@@ -238,6 +251,16 @@ export function AuditPanel() {
                 <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg" title={r.action}>
                   {r.action}
                 </span>
+                {isLegacyAction(r.action) ? (
+                  <span className="shrink-0" title={t("audit.legacyHint")}>
+                    <Pill tone="muted">{t("audit.legacy")}</Pill>
+                  </span>
+                ) : null}
+                {r.exitCode !== undefined ? (
+                  <Pill tone={exitTone(r.exitCode)} className="shrink-0">
+                    exit {r.exitCode}
+                  </Pill>
+                ) : null}
                 <Pill tone={decisionTone(r.decision)}>{r.decision}</Pill>
                 <Pill tone="muted">{r.origin}</Pill>
               </div>
@@ -280,6 +303,49 @@ export function AuditPanel() {
                       <span className="hidden md:inline">{fmtTime(r.createdAt)}</span>
                     </span>
                   </div>
+                  <div className="flex items-center gap-2">
+                    <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-faint">
+                      {t("audit.exit")}
+                    </span>
+                    <span className="min-w-0 flex-1 break-all font-mono text-[10.5px] text-muted">
+                      {r.exitCode === undefined ? "—" : String(r.exitCode)}
+                    </span>
+                  </div>
+                  {r.host ? (
+                    <div className="flex items-center gap-2">
+                      <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-faint">
+                        {t("audit.host")}
+                      </span>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setAuditHost(r.host || null);
+                        }}
+                        className="min-w-0 flex-1 truncate text-left font-mono text-[10.5px] text-accent hover:underline"
+                        title={t("audit.onlyHost", { host: r.host })}
+                      >
+                        {r.host}
+                      </button>
+                    </div>
+                  ) : null}
+                  {r.agent || r.model ? (
+                    <div className="flex items-center gap-2">
+                      <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-faint">
+                        {t("audit.actor")}
+                      </span>
+                      <span className="min-w-0 flex-1 break-all font-mono text-[10.5px] text-muted">
+                        {[r.agent, r.model].filter(Boolean).join(" · ") || "—"}
+                      </span>
+                    </div>
+                  ) : null}
+                  {r.callID ? (
+                    <div className="flex items-center gap-2">
+                      <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-faint">
+                        {t("audit.call")}
+                      </span>
+                      <span className="min-w-0 flex-1 break-all font-mono text-[10.5px] text-muted">{r.callID}</span>
+                    </div>
+                  ) : null}
                   <div className="flex items-center gap-2">
                     <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-faint">
                       {t("audit.origin")}

@@ -242,6 +242,19 @@ func (c *conn) write(m rpcMessage) error {
 	return nil
 }
 
+// alive reports whether the child process is still there. A caller that caches
+// a connection has to ask before reusing it: the read loop marks the connection
+// closed when the process exits, and a turn that reused it afterwards would only
+// ever see ErrClosed.
+func (c *conn) alive() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed
+}
+
 // call sends a request and waits for its response.
 func (c *conn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	raw, err := json.Marshal(params)

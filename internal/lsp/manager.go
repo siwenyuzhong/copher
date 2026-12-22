@@ -87,6 +87,20 @@ func New(cfg *config.Config) *Manager {
 	if !m.cfg.Enabled {
 		return m
 	}
+	// A config built in code (an embedder, a test) often leaves the parsed
+	// durations at zero. Zero would mean "no time at all", so the first
+	// initialize runs with an already-expired context and every command answers
+	// "context deadline exceeded" instead of using the formatter fallback. Fall
+	// back to the same values config.Default() writes.
+	if m.cfg.InitTimeout <= 0 {
+		m.cfg.InitTimeout = 20 * time.Second
+	}
+	if m.cfg.WaitTimeout <= 0 {
+		m.cfg.WaitTimeout = 12 * time.Second
+	}
+	if m.cfg.Quiet <= 0 {
+		m.cfg.Quiet = 400 * time.Millisecond
+	}
 	for ext, list := range builtinServers {
 		m.cand[ext] = append(m.cand[ext], list...)
 	}
@@ -198,13 +212,19 @@ func (m *Manager) Format(ctx context.Context, path string, content []byte) ([]by
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	if m.cfg.Format {
+		// A language server that rejects the buffer (a syntax error, a server
+		// that has no formatter for this language) is not the last word: the
+		// configured formatter is the documented fallback, so its answer — which
+		// names the file and quotes the parser — is tried before the language
+		// server's error is surfaced.
+		lspNote := ""
 		if s := m.serverFor(ext); s != nil {
 			out, ok, err := s.format(ctx, path, string(content))
 			if ok && out != string(content) {
 				return []byte(out), "formatted by " + filepath.Base(s.name)
 			}
 			if err != nil && !isBroken(err) {
-				return content, "formatter note: " + oneLine(err.Error())
+				lspNote = "formatter note: " + oneLine(err.Error())
 			}
 		}
 		if argv, ok := m.formats[ext]; ok && len(argv) > 0 {
@@ -216,6 +236,9 @@ func (m *Manager) Format(ctx context.Context, path string, content []byte) ([]by
 				// syntax error, so surface it rather than swallowing it.
 				return content, note
 			}
+		}
+		if lspNote != "" {
+			return content, lspNote
 		}
 	} else if s := m.serverFor(ext); s != nil {
 		// Formatting is off but diagnostics still need the buffer synced.

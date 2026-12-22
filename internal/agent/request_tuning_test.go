@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"copher/internal/config"
+	"copher/internal/core"
 	"copher/internal/provider"
 )
 
@@ -158,5 +159,41 @@ func TestTrimOldToolOutputs(t *testing.T) {
 	few := []provider.Message{{Role: "tool", Text: big}, {Role: "tool", Text: big}, {Role: "tool", Text: big}, {Role: "tool", Text: big}}
 	if got := trimOldToolOutputs(few); len(got[0].Text) != 9000 {
 		t.Fatal("recent results must pass through untouched")
+	}
+}
+
+// TestSmallWindowKeepsTheWholeRequestInsideTheBudget checks the four parts of a
+// request share one budget. A 2200-token window with a 6000-byte system prompt
+// used to reserve a floor of history plus the model's full output window and
+// send more than the window could hold; only the gateway's refusal noticed.
+func TestSmallWindowKeepsTheWholeRequestInsideTheBudget(t *testing.T) {
+	e := tuningEngine(t)
+	system := strings.Repeat("system instruction. ", 350) // ~6300 bytes, ~1600 tokens
+	// Several messages, so the budget can be met by dropping the oldest rather
+	// than by the one exemption fitProviderMessages keeps for the newest.
+	var msgs []*core.Message
+	for i := 0; i < 6; i++ {
+		msgs = append(msgs, &core.Message{
+			ID: "m" + string(rune('a'+i)), Role: core.RoleUser,
+			Parts: []*core.Part{{ID: "p" + string(rune('a'+i)), Type: core.PartText, Text: strings.Repeat("history ", 250)}},
+		})
+	}
+	msgs = append(msgs, &core.Message{
+		ID: "last", Role: core.RoleUser,
+		Parts: []*core.Part{{ID: "plast", Type: core.PartText, Text: "the newest question"}},
+	})
+	const limit = 2200
+	req := e.buildRequest(config.Agent{}, system, "fake/tiny4k", msgs, nil, limit, 0)
+
+	sent := provider.EstimateTokens(req.System) + toolTokens(req.Tools) + req.MaxTokens
+	for _, m := range req.Messages {
+		sent += providerMessageTokens(m) + 6
+	}
+	if sent > limit {
+		t.Fatalf("request carries %d tokens into a %d-token budget: system=%d history=%d answer=%d",
+			sent, limit, provider.EstimateTokens(req.System), sent-req.MaxTokens-provider.EstimateTokens(req.System), req.MaxTokens)
+	}
+	if req.MaxTokens <= 0 {
+		t.Fatalf("answer window = %d, want a positive cap", req.MaxTokens)
 	}
 }

@@ -51,21 +51,24 @@ func run(t *testing.T, sc Scenario) *Facts {
 	dir := t.TempDir()
 	writeWorkspace(t, dir, sc.Workspace)
 
+	// Every scenario runs against a private home as well as a private workspace.
+	// The system prompt carries the user's installed skills, so a baseline
+	// recorded against the machine's ~/.copher/skills changes whenever that
+	// directory does — a token count from somebody's laptop is not a regression.
+	// The built-in skills still load, so the prompt keeps its shape.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("COPHER_DB", filepath.Join(t.TempDir(), "copher.db"))
+
 	sv := newServer(allSteps(sc))
 	t.Cleanup(sv.close)
 
 	cfg := buildConfig(sc, sv.url())
-	if sc.Config.Quest != nil {
-		// A quest is keyed to a project root: its session list, its approvals and the
-		// directory its acceptance commands run in all come from here. Without these
-		// three the judge would run commands in the repository this suite happens to
-		// execute from, which is the opposite of what a scenario asserts.
-		cfg.Workdir = dir
-		cfg.Root = dir
-		cfg.Project = config.ProjectID(dir)
-	}
-	t.Setenv("COPHER_DB", filepath.Join(t.TempDir(), "copher.db"))
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	cfg.Workdir = dir
+	cfg.Root = dir
+	cfg.Project = config.ProjectID(dir)
 	a, err := app.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("%s: app: %v", sc.Name, err)
@@ -230,6 +233,9 @@ func buildConfig(sc Scenario, url string) *config.Config {
 			ag.Tools = sc.Config.Tools
 			ag.DisableTools = sc.Config.DisableTools
 			ag.Steps = sc.Config.Steps
+			if sc.Config.Prompt != "" {
+				ag.Prompt = sc.Config.Prompt
+			}
 			if sc.Config.Gates != nil && !*sc.Config.Gates {
 				// The same two switches a person sets in copher.jsonc, not a harness
 				// invention: the gates still run, they just do not apply to this agent.

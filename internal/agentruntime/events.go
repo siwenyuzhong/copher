@@ -76,6 +76,7 @@ func (r *Runtime) eventHandler(t *turn) func(u sessionUpdate) {
 // writes onto the same message model: ACP agents and the Codex app-server
 // differ in their wire vocabulary, not in what the transcript shows.
 func appendText(t *turn, typ, text string) {
+	text = maskText(t.mask, text)
 	if text == "" {
 		return
 	}
@@ -91,6 +92,10 @@ func appendText(t *turn, typ, text string) {
 // startTool publishes a tool call as a running part and remembers it by the
 // agent's call id, because the update that ends it names only that id.
 func (r *Runtime) startTool(t *turn, tc toolCallUpdate) {
+	// ACP announces a call as pending before it runs. Taking the undo copy here
+	// covers the agents that edit without asking (bypassPermissions, an agent
+	// with its own approval memory), where the permission hook never fires.
+	r.journal.snapshot(t.h.ID(), editPaths(tc))
 	m := t.assistantMessage()
 	part := &core.Part{
 		ID:    idFor("prt"),
@@ -99,8 +104,8 @@ func (r *Runtime) startTool(t *turn, tc toolCallUpdate) {
 		Tool: &core.ToolPart{
 			CallID:    tc.ToolCallID,
 			Name:      toolName(tc),
-			Input:     fmtToolInput(tc.RawInput),
-			RawInput:  string(tc.RawInput),
+			Input:     maskInput(t.mask, fmtToolInput(tc.RawInput)),
+			RawInput:  maskText(t.mask, string(tc.RawInput)),
 			State:     core.StateRunning,
 			StartedAt: nowUTC(),
 		},
@@ -114,6 +119,7 @@ func (r *Runtime) startTool(t *turn, tc toolCallUpdate) {
 
 // updateTool folds a later frame about a call onto the part that call opened.
 func (r *Runtime) updateTool(t *turn, tc toolCallUpdate) {
+	r.journal.snapshot(t.h.ID(), editPaths(tc))
 	t.mu.Lock()
 	part := t.tools[tc.ToolCallID]
 	t.mu.Unlock()
@@ -126,10 +132,10 @@ func (r *Runtime) updateTool(t *turn, tc toolCallUpdate) {
 	m := t.assistantMessage()
 	tp := part.Tool
 	if tc.RawInput != nil {
-		tp.Input = fmtToolInput(tc.RawInput)
-		tp.RawInput = string(tc.RawInput)
+		tp.Input = maskInput(t.mask, fmtToolInput(tc.RawInput))
+		tp.RawInput = maskText(t.mask, string(tc.RawInput))
 	}
-	if out := toolOutputText(tc); out != "" {
+	if out := maskText(t.mask, toolOutputText(tc)); out != "" {
 		tp.Output = out
 	}
 	switch tc.Status {
@@ -149,6 +155,9 @@ func (r *Runtime) updateTool(t *turn, tc toolCallUpdate) {
 		tp.Name = toolName(tc)
 	}
 	t.h.UpdateMessage(m)
+	if tp.State == core.StateDone || tp.State == core.StateError {
+		recordToolOutcome(t.h, tc.ToolCallID, core.AuditOutcome{})
+	}
 }
 
 // toolOutputText prefers the structured raw output, and falls back to the
@@ -221,14 +230,19 @@ func (r *Runtime) answerPermission(ctx context.Context, params json.RawMessage) 
 	}
 
 	check := core.PermissionCheck{
-		Action:    "agent." + checkAction(req.ToolCall),
-		Resources: permissionResources(req.ToolCall),
-		Title:     req.ToolCall.Title,
+		Action:    permissionAction(req.ToolCall.Kind),
+		Resources: maskAll(r.spec.Mask, permissionResources(req.ToolCall)),
+		Title:     maskText(r.spec.Mask, req.ToolCall.Title),
 		CallID:    req.ToolCall.ToolCallID,
 	}
 	decision, err := host.Ask(ctx, check)
 	if err != nil {
 		return nil, err
+	}
+	if decision != core.DecisionReject {
+		// This is the last moment before the agent writes: take the undo copy
+		// while the files still hold their old bytes.
+		r.journal.snapshot(host.ID(), editPaths(req.ToolCall))
 	}
 	var kinds []string
 	switch decision {
@@ -270,14 +284,26 @@ func pickOption(options []struct {
 	return ""
 }
 
-// checkAction names what the agent wants to do using the vocabulary the rest
-// of the permission system already speaks, so an existing allow rule applies to
-// an external agent the same way it applies to a built-in tool.
-func checkAction(tc toolCallUpdate) string {
-	if tc.Kind != "" {
-		return tc.Kind
+// permissionAction maps an ACP tool kind onto the action vocabulary the built-in
+// policy engine already uses. Keeping the protocol kind behind an "agent." prefix
+// made a project's own `deny edit` / `deny shell` invisible to an external agent,
+// and skipped the default-mode floor that asks about every edit and shell command.
+// An unrecognised kind keeps the prefix so it stays distinguishable and does not
+// accidentally land on a built-in rule.
+func permissionAction(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "read", "search":
+		return "read"
+	case "edit", "write", "delete", "move":
+		return "edit"
+	case "execute", "shell":
+		return "shell"
+	case "fetch":
+		return "webfetch"
+	case "":
+		return "agent.tool"
 	}
-	return "tool"
+	return "agent." + strings.ToLower(strings.TrimSpace(kind))
 }
 
 // permissionResources lists what the check is about: the paths the call names,

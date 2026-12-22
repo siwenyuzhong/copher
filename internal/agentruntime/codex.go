@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"copher/internal/core"
+	"copher/internal/undo"
 )
 
 // Codex drives OpenAI Codex through its app-server, which is a JSON-RPC 2.0
@@ -40,6 +41,13 @@ type CodexSpec struct {
 	Env []string
 	// Dir is the working directory for the server process, empty for none.
 	Dir string
+	// MCPServers are passed to thread/start as config overrides, so a Codex
+	// thread sees the project's MCP tools in addition to its own config.
+	MCPServers []MCPServer
+	// Undo is the journal the turn's file writes are snapshotted into.
+	Undo *undo.Journal
+	// Mask rewrites credential-shaped text in everything Codex streams back.
+	Mask func(string) string
 }
 
 // CodexRuntime drives Codex as a core.Runner.
@@ -49,6 +57,9 @@ type CodexSpec struct {
 // threads are told apart by the id it assigned them.
 type CodexRuntime struct {
 	spec CodexSpec
+
+	// startMu serializes the first start; see Runtime.startMu.
+	startMu sync.Mutex
 
 	mu       sync.Mutex
 	conn     *conn
@@ -63,6 +74,9 @@ type CodexRuntime struct {
 	// lastUsed is per thread id; the reaper closes what nobody has prompted
 	// recently, because a thread holds model context.
 	lastUsed map[string]time.Time
+
+	// journal holds each live turn's undo group; see undoState.
+	journal undoState
 
 	// onEvent lets the embedder watch the protocol. Nil is fine; the events
 	// still reach the host.
@@ -115,7 +129,9 @@ func (r *CodexRuntime) Run(ctx context.Context, h core.Host, p core.Prompt) erro
 	meta := h.Meta()
 	model := meta.Model
 
-	t := &turn{h: h, agent: meta.Agent, model: model, tools: map[string]*core.Part{}}
+	t := &turn{h: h, agent: meta.Agent, model: model, tools: map[string]*core.Part{}, mask: r.spec.Mask}
+	batch := r.journal.begin(r.spec.Undo, h.ID(), h.Workdir(), meta.Agent)
+	defer r.journal.end(h.ID(), ctx, batch)
 
 	c, err := r.ensure(ctx)
 	if err != nil {
@@ -185,11 +201,28 @@ type codexInitializeResult struct {
 
 // ensure starts the app-server once and performs the handshake.
 func (r *CodexRuntime) ensure(ctx context.Context) (*conn, error) {
+	r.startMu.Lock()
+	defer r.startMu.Unlock()
+
 	r.mu.Lock()
 	if r.started {
 		c, err := r.conn, r.startErr
-		r.mu.Unlock()
-		return c, err
+		if err == nil && c.alive() {
+			r.mu.Unlock()
+			return c, nil
+		}
+		if err != nil {
+			r.mu.Unlock()
+			return nil, err
+		}
+		// The app-server exited. Thread ids belong to that process, so they are
+		// dropped with it and a fresh one is started below; otherwise every later
+		// turn failed with ErrClosed until copher was restarted.
+		r.started = false
+		r.conn = nil
+		r.startErr = nil
+		r.sessions = map[string]string{}
+		r.lastUsed = map[string]time.Time{}
 	}
 	r.started = true
 	spec := r.spec
@@ -254,9 +287,11 @@ func (r *CodexRuntime) thread(ctx context.Context, c *conn, h core.Host) (string
 	if cwd == "" {
 		cwd = h.Workdir()
 	}
-	raw, err := c.call(ctx, "thread/start", map[string]any{
-		"cwd": cwd,
-	})
+	params := map[string]any{"cwd": cwd}
+	if m := codexMCPConfig(r.spec.MCPServers); m != nil {
+		params["config"] = map[string]any{"mcp_servers": m}
+	}
+	raw, err := c.call(ctx, "thread/start", params)
 	if err != nil {
 		return "", err
 	}
@@ -493,6 +528,9 @@ func (r *CodexRuntime) codexItem(t *turn, raw json.RawMessage) {
 // The item id is the call's identity, and the update that ends it names only
 // that id, so the part is remembered under it.
 func (r *CodexRuntime) codexTool(t *turn, id, kind, title string, input json.RawMessage, output, status string, exitCode *int) {
+	title = maskText(t.mask, title)
+	input = json.RawMessage(maskText(t.mask, string(input)))
+	output = maskText(t.mask, output)
 	if id == "" {
 		return
 	}
@@ -546,6 +584,10 @@ func (r *CodexRuntime) codexTool(t *turn, id, kind, title string, input json.Raw
 		tp.EndedAt = nowUTC()
 	}
 	t.h.UpdateMessage(m)
+	switch tp.State {
+	case core.StateDone, core.StateError:
+		recordToolOutcome(t.h, id, core.AuditOutcome{ExitCode: exitCode})
+	}
 }
 
 // handleCall answers the requests Codex makes of this client. Only the
@@ -610,14 +652,17 @@ func (r *CodexRuntime) answerApproval(ctx context.Context, kind string, params j
 	}
 
 	check := core.PermissionCheck{
-		Action:    "agent." + kind,
-		Resources: resources,
-		Title:     title,
+		Action:    permissionAction(kind),
+		Resources: maskAll(r.spec.Mask, resources),
+		Title:     maskText(r.spec.Mask, title),
 		CallID:    req.ItemID,
 	}
 	decision, err := host.Ask(ctx, check)
 	if err != nil {
 		return nil, err
+	}
+	if decision != core.DecisionReject && kind == "edit" {
+		r.journal.snapshot(host.ID(), codexChangePaths(req.Changes))
 	}
 	switch decision {
 	case core.DecisionAlways:

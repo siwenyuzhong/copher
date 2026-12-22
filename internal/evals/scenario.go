@@ -39,7 +39,12 @@ type Cfg struct {
 	Context int    `json:"context"` // the model window the provider claims
 	Output  int    `json:"output"`
 	Agent   string `json:"agent"`
-	Mode    string `json:"mode"` // permission mode: default, acceptEdits, plan, bypassPermissions, fullAccess
+	// Prompt replaces the selected agent's system prompt. A scenario about the
+	// request budget must not be re-baselined every time the product prompt grows:
+	// the prompt is one of the things it measures, and a 2600-token window says
+	// nothing useful when the harness's own instructions no longer fit in it.
+	Prompt string `json:"prompt"`
+	Mode   string `json:"mode"` // permission mode: default, acceptEdits, plan, bypassPermissions, fullAccess
 	// Tools is a whitelist for the agent; empty keeps the default (everything).
 	Tools        []string      `json:"tools"`
 	DisableTools []string      `json:"disableTools"`

@@ -21,6 +21,59 @@ function mygoCall(): (<T>(method: string, ...args: unknown[]) => Promise<T>) | n
     : null;
 }
 
+// 唤醒模式在 Tauri 里是一组 invoke 命令，在 MyGo 里是一组 Shell 方法。这里把
+// 同一个语义收敛成一次调用：调用点不需要知道当前是哪套壳，也不会在 MyGo 里
+// 静默变成 no-op。
+function ambientCall<T>(cmd: string, args?: Record<string, unknown>): Promise<T> | null {
+  const mygo = mygoCall();
+  if (mygo) {
+    switch (cmd) {
+      case "ambient_collapse":
+        return mygo<T>("Shell.AmbientCollapse", args ?? {});
+      case "ambient_restore":
+        return mygo<T>("Shell.AmbientRestore");
+      case "ambient_hide":
+        return mygo<T>("Shell.AmbientHide");
+      case "ambient_set_mode":
+        return mygo<T>("Shell.AmbientSetMode", args ?? {});
+      case "ambient_get_mode":
+        return mygo<T>("Shell.AmbientGetMode");
+      case "ambient_close":
+        return mygo<T>("Shell.AmbientClose", args ?? {});
+      case "ambient_wake_view":
+        return mygo<T>("Shell.AmbientWakeView", args ?? {});
+      case "ambient_open_tasks":
+        return mygo<T>("Shell.AmbientOpenTasks");
+    }
+  }
+  const call = invoke();
+  return call ? call<T>(cmd, args) : null;
+}
+
+// 两端事件订阅的同一入口：MyGo 用 window.mygo.on，Tauri 用 event.listen。
+// 名字与 Go 侧 mygo.NewEvent 保持一致（ambient://wake 等）。
+function shellEvent(name: string, cb: (payload: unknown) => void): (() => void) | null {
+  const mygo = (window as any).mygo;
+  if (typeof mygo?.on === "function") {
+    const off = mygo.on(name, (payload: unknown) => cb(payload));
+    return typeof off === "function" ? (off as () => void) : () => {};
+  }
+  const listen = (window as any).__TAURI__?.event?.listen;
+  if (typeof listen !== "function") return null;
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen(name, (e: any) => cb(e?.payload))
+    .then((dispose: () => void) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
 export function isMyGoShell(): boolean {
   if (typeof window === "undefined") return false;
   return mygoCall() !== null || document.documentElement.dataset.mygo === "1";
@@ -369,20 +422,7 @@ export function onWindowFullscreen(cb: (full: boolean) => void): (() => void) | 
 // 在 window.hide()/show() 之间不可靠，所以恢复靠这个显式信号触发数据自愈，
 // 而不是等前台自愈兜底。浏览器里没有壳，返回 null 让调用方跳过注册。
 export function onAmbientResume(cb: () => void): (() => void) | null {
-  const listen = (window as any).__TAURI__?.event?.listen;
-  if (typeof listen !== "function") return null;
-  let disposed = false;
-  let unlisten: (() => void) | null = null;
-  void listen("ambient://resume", () => cb())
-    .then((dispose: () => void) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-    })
-    .catch(() => {});
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
+  return shellEvent("ambient://resume", () => cb());
 }
 
 // 回合详情的导出要真落到磁盘上：webview 装的是远程页面（http://127.0.0.1:<port>），
@@ -504,23 +544,17 @@ export type AmbientSettings = { wake: boolean; wake_hotkey: string | null };
 
 // 把主窗口收成灵感球，由壳负责置顶 / 任务栏。
 export function ambientCollapse(mode: AmbientMode): Promise<void> {
-  const call = invoke();
-  if (!call) return Promise.resolve();
-  return call("ambient_collapse", { mode });
+  return ambientCall<void>("ambient_collapse", { mode }) ?? Promise.resolve();
 }
 
 // 恢复普通窗口尺寸与焦点。
 export function ambientRestore(): Promise<void> {
-  const call = invoke();
-  if (!call) return Promise.resolve();
-  return call("ambient_restore");
+  return ambientCall<void>("ambient_restore") ?? Promise.resolve();
 }
 
 // 收起动画播完后彻底隐身到托盘。
 export function ambientHide(): Promise<void> {
-  const call = invoke();
-  if (!call) return Promise.resolve();
-  return call("ambient_hide");
+  return ambientCall<void>("ambient_hide") ?? Promise.resolve();
 }
 
 // 写入模式开关 / 唤醒快捷键，返回最新的壳设置。
@@ -529,138 +563,68 @@ export function ambientSetMode(
   enabled: boolean,
   hotkey?: string
 ): Promise<AmbientSettings> {
-  const call = invoke();
-  if (!call) return Promise.resolve({ wake: false, wake_hotkey: null });
-  return call("ambient_set_mode", { mode, enabled, hotkey: hotkey ?? null });
+  return ambientCall<AmbientSettings>("ambient_set_mode", { mode, enabled, hotkey: hotkey ?? null })
+    ?? Promise.resolve({ wake: false, wake_hotkey: null });
 }
 
 export function ambientGetMode(): Promise<AmbientSettings | null> {
-  const call = invoke();
-  if (!call) return Promise.resolve(null);
-  return call("ambient_get_mode");
+  return ambientCall<AmbientSettings>("ambient_get_mode") ?? Promise.resolve(null);
 }
 
 // 壳把窗口收成灵感球 / 恢复普通窗口时发来的事件，页面据此切换动画。
 export function onAmbientForm(cb: (form: "orb" | "full") => void): (() => void) | null {
-  const listen = (window as any).__TAURI__?.event?.listen;
-  if (typeof listen !== "function") return null;
-  let disposed = false;
-  let unlisten: (() => void) | null = null;
-  void listen("ambient://form", (e: any) => {
-    const v = String(e?.payload ?? "full");
-    cb(v === "orb" ? v : "full");
-  })
-    .then((dispose: () => void) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-    })
-    .catch(() => {});
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
+  return shellEvent("ambient://form", (payload) => cb(String(payload) === "orb" ? "orb" : "full"));
 }
 
-// 关掉自己所在的浮窗（wake / notifier / ambient-tasks）。
 export function ambientClose(label: "wake" | "notifier" | "ambient-tasks"): Promise<void> {
-  const call = invoke();
-  if (!call) return Promise.resolve();
-  return call("ambient_close", { label });
+  return ambientCall<void>("ambient_close", { label }) ?? Promise.resolve();
 }
 
 // 唤醒条在输入态与任务报告态之间切换原生窗口尺寸。
 export function ambientWakeView(expanded: boolean): Promise<void> {
-  const call = invoke();
-  if (!call) return Promise.resolve();
-  return call("ambient_wake_view", { expanded });
+  return ambientCall<void>("ambient_wake_view", { expanded }) ?? Promise.resolve();
 }
 
 // 从刘海通知点进任务中心：复用同一个浮窗，壳每次会让它重新拉列表。
 export function ambientOpenTasks(): Promise<void> {
-  const call = invoke();
-  if (!call) return Promise.resolve();
-  return call("ambient_open_tasks");
+  return ambientCall<void>("ambient_open_tasks") ?? Promise.resolve();
 }
 
 export function onTasksRefresh(cb: () => void): (() => void) | null {
-  const listen = (window as any).__TAURI__?.event?.listen;
-  if (typeof listen !== "function") return null;
-  let disposed = false;
-  let unlisten: (() => void) | null = null;
-  void listen("ambient://tasks", () => cb())
-    .then((dispose: () => void) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-    })
-    .catch(() => {});
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
+  return shellEvent("ambient://tasks", () => cb());
 }
 
-// 唤醒窗与主窗口是两个 webview，任务账本变化后用壳事件让主窗口立即刷侧栏。
 export function signalTasksRefresh(): void {
+  const mygo = mygoCall();
+  if (mygo) {
+    void mygo("Shell.AmbientTasksChanged").catch(() => {});
+    return;
+  }
   const emit = (window as any).__TAURI__?.event?.emit;
   if (typeof emit !== "function") return;
   void emit("ambient://tasks", "refresh").catch(() => {});
 }
 
-// 删除一条任务后告诉桌面壳：这条已经不在历史里，别再从待弹队列里把它弹出来。
 export function signalTaskDeleted(taskID: string): void {
+  const mygo = mygoCall();
+  if (mygo) {
+    void mygo("Shell.AmbientTaskDeleted", taskID).catch(() => {});
+    return;
+  }
   const emit = (window as any).__TAURI__?.event?.emit;
   if (typeof emit !== "function") return;
   void emit("ambient://task-deleted", taskID).catch(() => {});
 }
 
 export function onAmbientNotice(cb: (payload: { title?: string; body?: string }) => void): (() => void) | null {
-  const listen = (window as any).__TAURI__?.event?.listen;
-  if (typeof listen !== "function") return null;
-  let disposed = false;
-  let unlisten: (() => void) | null = null;
-  void listen("ambient://notice", (e: any) => cb(e?.payload ?? {}))
-    .then((dispose: () => void) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-    })
-    .catch(() => {});
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
+  return shellEvent("ambient://notice", (payload) => cb((payload ?? {}) as { title?: string; body?: string }));
 }
 
-// 用户按下唤醒快捷键时壳发来的事件，页面收到后弹出指令输入框。
 export function onAmbientWake(cb: () => void): (() => void) | null {
-  const listen = (window as any).__TAURI__?.event?.listen;
-  if (typeof listen !== "function") return null;
-  let disposed = false;
-  let unlisten: (() => void) | null = null;
-  void listen("ambient://wake", () => cb())
-    .then((dispose: () => void) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-    })
-    .catch(() => {});
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
+  return shellEvent("ambient://wake", () => cb());
 }
 
 export function onWakeWatchdog(cb: () => void): (() => void) | null {
-  const listen = (window as any).__TAURI__?.event?.listen;
-  if (typeof listen !== "function") return null;
-  let disposed = false;
-  let unlisten: (() => void) | null = null;
-  void listen("ambient://watchdog", () => cb())
-    .then((dispose: () => void) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-    })
-    .catch(() => {});
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
+  return shellEvent("ambient://watchdog", () => cb());
 }
+

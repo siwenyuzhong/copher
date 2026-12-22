@@ -28,7 +28,7 @@ import (
 // appVersion is the version stamped into the window title and the `?v=` cache
 // buster. Keep it in sync with the root module's version; there is deliberately
 // no import from the root module so this stays an independent build.
-const appVersion = "1.8.20"
+const appVersion = "1.9.1"
 
 func main() {
 	// Resolve the app's own state directory before anything else: every file
@@ -39,7 +39,7 @@ func main() {
 		log.Fatalf("[copher-mygo] 无法定位状态目录: %v", err)
 	}
 	store := NewSettingsStore(stateDir)
-	shell := Shell{store: store}
+	shell := &Shell{store: store}
 
 	// Bind a small Go object the page can call. The Web UI itself needs none of
 	// this — it talks to the copher HTTP API — but a MyGo window can only call
@@ -140,13 +140,24 @@ func main() {
 				return
 			}
 			e.PreventDefault()
-			win.Hide()
+			if shell.ambient != nil {
+				shell.ambient.hide()
+			} else {
+				win.Hide()
+			}
 		})
 		mygo.App.OnWindowAllClosed(func() {}) // stay in the Dock with no window
 		mygo.App.OnActivate(func(hasVisibleWindows bool) {
-			if !hasVisibleWindows {
-				win.Show()
+			if hasVisibleWindows {
+				return
 			}
+			if shell.ambient != nil {
+				// Dock click after a wake-mode collapse: cancel the pending hide,
+				// restore the normal window and tell the page to resume its stream.
+				shell.ambient.restore()
+				return
+			}
+			win.Show()
 		})
 		// The sidecar must die with the window: no bearer token should outlive
 		// the app that minted it. OnClose hides instead of closing, so this only
@@ -154,6 +165,10 @@ func main() {
 		win.OnClosed(func() {
 			started.Stop()
 		})
+
+		// 唤醒模式：设置页通过 Shell.Ambient* 读写开关与快捷键，热键由
+		// GlobalShortcut 注册，浮窗和 Tauri 壳一样是独立的透明窗口。
+		shell.ambient = newWakeController(store, win, started, settings)
 
 		// Relaunch (settings page "restart after update"): start an independent
 		// copy of this executable, then quit so the new one takes over the
@@ -187,6 +202,8 @@ type Shell struct {
 	// restart, when set, replaces the running app with a fresh copy of itself.
 	// main installs it; tests leave it nil.
 	restart func()
+	// ambient owns the wake-mode windows and global shortcut.
+	ambient *wakeController
 }
 
 // Relaunch is the MyGo pendant of Tauri's restart_app: after a self-update the

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbletea"
 
@@ -30,7 +31,24 @@ import (
 // one, and the permission-mode path wants an app, so neither builds it by hand.
 func appModel(t testing.TB) *fullModel {
 	t.Helper()
-	dir := t.TempDir()
+	// Not t.TempDir: the app owns a SQLite file, and a frame written by a close
+	// that is still finishing can land after testing's own RemoveAll has scanned
+	// the directory. Removing it here — registered before the app so it runs
+	// after App.Close — retries that window instead of failing the test on a
+	// cleanup race the assertions never depended on.
+	dir, err := os.MkdirTemp("", "copher-tui-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for i := 0; i < 40; i++ {
+			if err := os.RemoveAll(dir); err == nil {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		_ = os.RemoveAll(dir)
+	})
 	// Benchmarks have no t.Setenv, so the variable is set for real and put back.
 	old := os.Getenv("COPHER_DB")
 	os.Setenv("COPHER_DB", filepath.Join(dir, "copher.db"))

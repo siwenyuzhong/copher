@@ -7,7 +7,8 @@
     "dev": "next dev -p 3000",
     "build": "next build && node scripts/sync.mjs",
     "sync": "node scripts/sync.mjs",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "vitest run"
   },
   "dependencies": {
     "@types/three": "^0.187.0",
@@ -35,6 +36,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "tailwindcss": "^4.0.0",
-    "typescript": "^5.7.0"
+    "typescript": "^5.7.0",
+    "vitest": "^5.1.2"
   }
 }

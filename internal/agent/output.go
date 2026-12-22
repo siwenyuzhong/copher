@@ -54,3 +54,13 @@ func (e *Engine) output(t tool.Tool, s string) string {
 	}
 	return s
 }
+
+// MaskText applies the same credential mask the built-in tool path uses, so an
+// external agent's streamed output is scrubbed by the same patterns.
+func (e *Engine) MaskText(s string) string {
+	if e == nil || e.mask == nil || s == "" {
+		return s
+	}
+	out, _ := e.mask.Text(s)
+	return out
+}

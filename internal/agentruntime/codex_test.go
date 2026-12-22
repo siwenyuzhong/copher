@@ -171,8 +171,8 @@ func TestCodexTurnMapsEventsToMessage(t *testing.T) {
 	if len(h.asks) != 1 {
 		t.Fatalf("want 1 approval question, got %d", len(h.asks))
 	}
-	if got := h.asks[0].Action; got != "agent.shell" {
-		t.Errorf("approval action = %q, want agent.shell", got)
+	if got := h.asks[0].Action; got != "shell" {
+		t.Errorf("approval action = %q, want shell", got)
 	}
 	if len(h.asks[0].Resources) == 0 || h.asks[0].Resources[0] != "go build ./..." {
 		t.Errorf("approval resources = %v, want the command first", h.asks[0].Resources)

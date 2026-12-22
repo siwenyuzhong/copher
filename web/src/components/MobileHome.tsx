@@ -149,6 +149,7 @@ function MobilePermissionRow({
           {t("permission.always")}
         </button>
       </div>
+      <div className="mt-1.5 text-[10.5px] leading-relaxed text-faint">{t("permission.alwaysScope")}</div>
     </div>
   );
 }

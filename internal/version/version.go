@@ -2,7 +2,7 @@
 package version
 
 // Version is the application version.
-const Version = "1.8.20"
+const Version = "1.9.1"
 
 // UserAgent identifies the client to providers and MCP servers.
 const UserAgent = "copher/" + Version
