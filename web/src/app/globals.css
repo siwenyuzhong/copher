@@ -591,7 +591,21 @@ html[data-mygo] .topbar-panel-slot .topbar-title-text {
 html[data-mygo] .topbar-safe .topbar-chat-slot {
   --topbar-chat-pad: max(
     14px,
-    calc(var(--sidebar-w, 260px) - var(--topbar-safe-left) - 2px)
+    calc(var(--sidebar-w, 260px) - var(--mygo-titlebar-inset-left, 78px) - 2px)
+  );
+  /* MyGo 全屏会把 titlebar inset 从 78px 收到 0px：槽位起点随 padding-left 左移，
+     pad 与宽度公式必须用同一个实时 inset 抵消这段位移，标题才能固定在侧栏右缘，
+     不再压进左侧导航栏顶部。变量名仍叫 --topbar-safe-left 的 Tauri 规则不受影响。 */
+  /* MyGo 全屏会把 titlebar inset 从 78px 收到 0px，槽位起点也随之左移；
+     pad 与宽度必须用同一个实时 inset 抵消位移，才能让标题固定在侧栏右缘而不压进侧栏。 */
+  /* MyGo 壳没有走 [data-desktop-native] 那条定宽规则，槽位宽度落回 auto：长任务
+     标题把槽位撑到对话列之外，标题与「运行中」标签越过 A|B 分割线、压到 A 区
+     交通灯那一段上（最大化时窗口更宽、标题更长，正好暴露）。宽度公式与
+     [data-desktop-native] 那条一致：内容右缘 = 对话列右缘 - 14px，左内距在
+     宽度之外补（content-box），长标题于是 truncate 而不是溢出。 */
+  width: calc(
+    var(--sidebar-w, 260px) + var(--chat-col-w) - var(--topbar-chat-pad)
+      - var(--mygo-titlebar-inset-left, 78px) - 26px
   );
 }
 /* 侧栏收起后：按钮停在交通灯右侧（inset + 8px，宽 27px），B 区标题随对话
@@ -2580,3 +2594,39 @@ html[data-ambient='1'] body > div {
   text-align: center;
 }
 .tasks-error { color: #ff9a9a; }
+
+/* ------------------------------------------------------------ 字体大小调节
+   项目里字号几乎都用 text-[11px] 这类 px 钉死，按百分比缩放时逐档覆盖成
+   calc(缩放 * 原px)。100% 时与原来的 px 值完全相等，不改变默认排版。
+   界面字号走 --ui-font-scale，代码块/文件预览等 font-mono 走 --code-font-scale。 */
+@layer utilities {
+  .text-\[9px\] { font-size: calc(var(--ui-font-scale, 1) * 9px); }
+  .text-\[9\.5px\] { font-size: calc(var(--ui-font-scale, 1) * 9.5px); }
+  .text-\[10px\] { font-size: calc(var(--ui-font-scale, 1) * 10px); }
+  .text-\[10\.5px\] { font-size: calc(var(--ui-font-scale, 1) * 10.5px); }
+  .text-\[11px\] { font-size: calc(var(--ui-font-scale, 1) * 11px); }
+  .text-\[11\.5px\] { font-size: calc(var(--ui-font-scale, 1) * 11.5px); }
+  .text-\[12px\] { font-size: calc(var(--ui-font-scale, 1) * 12px); }
+  .text-\[12\.5px\] { font-size: calc(var(--ui-font-scale, 1) * 12.5px); }
+  .text-\[13px\] { font-size: calc(var(--ui-font-scale, 1) * 13px); }
+  .text-\[13\.5px\] { font-size: calc(var(--ui-font-scale, 1) * 13.5px); }
+  .text-\[14px\] { font-size: calc(var(--ui-font-scale, 1) * 14px); }
+  .text-\[15px\] { font-size: calc(var(--ui-font-scale, 1) * 15px); }
+  .text-\[17px\] { font-size: calc(var(--ui-font-scale, 1) * 17px); }
+  .text-\[22px\] { font-size: calc(var(--ui-font-scale, 1) * 22px); }
+
+  .font-mono.text-\[9px\] { font-size: calc(var(--code-font-scale, 1) * 9px); }
+  .font-mono.text-\[9\.5px\] { font-size: calc(var(--code-font-scale, 1) * 9.5px); }
+  .font-mono.text-\[10px\] { font-size: calc(var(--code-font-scale, 1) * 10px); }
+  .font-mono.text-\[10\.5px\] { font-size: calc(var(--code-font-scale, 1) * 10.5px); }
+  .font-mono.text-\[11px\] { font-size: calc(var(--code-font-scale, 1) * 11px); }
+  .font-mono.text-\[11\.5px\] { font-size: calc(var(--code-font-scale, 1) * 11.5px); }
+  .font-mono.text-\[12px\] { font-size: calc(var(--code-font-scale, 1) * 12px); }
+  .font-mono.text-\[12\.5px\] { font-size: calc(var(--code-font-scale, 1) * 12.5px); }
+  .font-mono.text-\[13px\] { font-size: calc(var(--code-font-scale, 1) * 13px); }
+  .font-mono.text-\[13\.5px\] { font-size: calc(var(--code-font-scale, 1) * 13.5px); }
+  .font-mono.text-\[14px\] { font-size: calc(var(--code-font-scale, 1) * 14px); }
+  .font-mono.text-\[15px\] { font-size: calc(var(--code-font-scale, 1) * 15px); }
+  .font-mono.text-\[17px\] { font-size: calc(var(--code-font-scale, 1) * 17px); }
+  .font-mono.text-\[22px\] { font-size: calc(var(--code-font-scale, 1) * 22px); }
+}

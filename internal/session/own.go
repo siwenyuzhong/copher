@@ -332,6 +332,7 @@ func (a *Actor) relay(ev core.Event) {
 	if ev.Seq > a.seq {
 		a.seq = ev.Seq
 	}
+	a.trackCompaction(ev)
 	a.bus.Publish(ev)
 }
 

@@ -194,6 +194,9 @@ interface AppState {
   // 代码字体喂 --font-mono-stack（代码块/文件预览/工具输出/终端）。
   fontUI: string;
   fontCode: string;
+  // 字号百分比（100=默认）；与字体名配套，分别驱动界面与代码字号。
+  fontUISize: number;
+  fontCodeSize: number;
   panel: Panel;
   // panel==="chain" 时这一列显示哪一轮、看的是哪一格：回合的 key（它第一条消息的 id）
   // 与 tab（结论 / 思考过程）
@@ -356,6 +359,8 @@ interface AppState {
   setWorkgroupColWidth: (w: number) => void;
   setFontUI: (v: string) => void;
   setFontCode: (v: string) => void;
+  setFontUISize: (v: number) => void;
+  setFontCodeSize: (v: number) => void;
   setSidebarOpen: (open: boolean) => void;
   setTopbarSlot: (which: "chat" | "panel", el: HTMLElement | null) => void;
   bumpChatColTick: () => void;
@@ -478,8 +483,9 @@ function firstPageSize(): number {
     !!(window.matchMedia?.("(pointer: coarse)")?.matches || window.matchMedia?.("(max-width: 767px)")?.matches);
   return touch ? FIRST_PAGE_TOUCH : FIRST_PAGE;
 }
-// 向上取更早消息时一次要多少条。翻历史的节奏和首屏不同，可以大一些。
-const EARLIER_PAGE = 200;
+// 向上取更早消息时一次要多少条。别一次拉几百条：滚到顶一页就把大半段历史
+// 塞进 DOM，视口会像"闪到最开始"。每次只接一屏左右，用户使劲上翻时逐页往回接。
+const EARLIER_PAGE = 40;
 // loadEarlier 的重入锁：滚轮抖一下会连着触发几次，只该有一次请求在飞。
 let loadingEarlier = false;
 
@@ -637,6 +643,17 @@ function readWallpaper(): Record<WallpaperZone, WallpaperConfig> {
 }
 const FONT_UI_KEY = "copher_font_ui";
 const FONT_CODE_KEY = "copher_font_code";
+// 字号按百分比存（100 = 默认），与字体名一样落在本地：这是这台机器的阅读习惯，
+// 不该塞进服务端会话数据。栈另存一份给首屏 boot 脚本用（见下）。
+const FONT_UI_SIZE_KEY = "copher_font_ui_size";
+const FONT_CODE_SIZE_KEY = "copher_font_code_size";
+export const FONT_SIZE_OPTIONS = [85, 100, 115, 130, 150] as const;
+export const FONT_SIZE_DEFAULT = 100;
+export function normalizeFontSize(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v)
+    ? Math.max(75, Math.min(175, Math.round(v)))
+    : FONT_SIZE_DEFAULT;
+}
 // 解析好的整段栈另存一份：首屏绘制前的 boot 脚本没有本文件的函数可用，
 // 直接读它落地，省得把拼栈规则在 layout 里再抄一遍（layout.tsx 里是同样的键名）。
 const FONT_UI_STACK_KEY = "copher_font_ui_stack";
@@ -654,7 +671,7 @@ export function fontStack(raw: string, slot: FontSlot): string {
   return `${v}, ${fallback}`;
 }
 
-function applyFonts(uiRaw: string, codeRaw: string) {
+function applyFonts(uiRaw: string, codeRaw: string, uiSize: number, codeSize: number) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   const ui = fontStack(uiRaw, "ui");
@@ -663,6 +680,10 @@ function applyFonts(uiRaw: string, codeRaw: string) {
   else root.style.removeProperty("--font-sans-stack");
   if (code) root.style.setProperty("--font-mono-stack", code);
   else root.style.removeProperty("--font-mono-stack");
+  // 百分比缩放：字号写在 html 上，下面所有用 px 钉死的字号都经 html 的
+  // font-size 换算（1rem = 16px * 缩放），对照默认 100% 不改变任何现有排版。
+  root.style.setProperty("--ui-font-scale", String(normalizeFontSize(uiSize) / 100));
+  root.style.setProperty("--code-font-scale", String(normalizeFontSize(codeSize) / 100));
 }
 
 // 侧栏折叠了哪几个项目组。存在 localStorage 而不是会话数据里：这是这台机器的浏览习惯,
@@ -1232,12 +1253,28 @@ export const useStore = create<AppState>((set, get) => {
       ]);
       // 落地时还必须仍是这一条会话；切走之后回来的结果不能覆盖新选中的内容。
       if (get().currentID !== id || signal?.aborted) return;
+      // compaction.progress 是 ephemeral 事件，切走再切回来时 SSE 游标续读拿不到；
+      // 用后端留下的内存快照把压缩进度补回来，否则进度条会凭空消失。
+      const compRes = await api<{ active?: boolean; startedAt?: number; messages?: number; summaryTokens?: number }>(
+        `/api/sessions/${id}/compaction`,
+        { signal },
+      ).catch(() => ({ active: false } as { active?: boolean; startedAt?: number; messages?: number; summaryTokens?: number }));
+      if (get().currentID !== id || signal?.aborted) return;
       set({
         messages: msgs.messages || [],
         historyAbove: !!msgs.hasMore,
         permissions: perms.permissions || [],
         forms: formsRes.forms || [],
         lastSeq: eventsRes.lastSeq || 0,
+        compaction: compRes.active
+          ? {
+              active: true,
+              startedAt: compRes.startedAt || Date.now(),
+              messages: compRes.messages || 0,
+              received: compRes.summaryTokens || 0,
+              last: get().compaction.last,
+            }
+          : { active: false, last: get().compaction.last },
       });
     } catch (e: any) {
       if (e?.status !== 401 && !signal?.aborted) get().toast(String(e?.message || e), "error");
@@ -1474,6 +1511,8 @@ export const useStore = create<AppState>((set, get) => {
     workgroupColWidth: WORKGROUP_COL_WIDTH_DEFAULT,
     fontUI: "",
     fontCode: "",
+    fontUISize: FONT_SIZE_DEFAULT,
+    fontCodeSize: FONT_SIZE_DEFAULT,
     panel: null,
     chainTurn: null,
     chainTab: "answer",
@@ -2420,7 +2459,9 @@ export const useStore = create<AppState>((set, get) => {
       const splashOn = readJSON<boolean>(SPLASH_KEY, true);
       const fontUI = readJSON<string>(FONT_UI_KEY, "");
       const fontCode = readJSON<string>(FONT_CODE_KEY, "");
-      applyFonts(fontUI, fontCode);
+      const fontUISize = normalizeFontSize(readJSON<unknown>(FONT_UI_SIZE_KEY, FONT_SIZE_DEFAULT));
+      const fontCodeSize = normalizeFontSize(readJSON<unknown>(FONT_CODE_SIZE_KEY, FONT_SIZE_DEFAULT));
+      applyFonts(fontUI, fontCode, fontUISize, fontCodeSize);
       set({
         // asTheme 而不是直接把存储里的值当主题：认不出的值必须回落到默认值，让 store 和
         // 首屏 boot 脚本白名单同一套规矩。手机 App（Tauri 壳）默认是深色：原生窗口底色
@@ -2466,6 +2507,8 @@ export const useStore = create<AppState>((set, get) => {
         })(),
         fontUI,
         fontCode,
+        fontUISize,
+        fontCodeSize,
         // 关着开屏时首帧就撤掉它：水合前那段脚本已用 data-splash-off 把 .splash
         // 藏住，这里补上状态，欢迎页照旧由 boot 接手，用户一眼开屏都看不见
         ...(splashOn ? null : { splash: false }),
@@ -2574,14 +2617,28 @@ export const useStore = create<AppState>((set, get) => {
       set({ fontUI: v });
       localStorage.setItem(FONT_UI_KEY, JSON.stringify(v));
       localStorage.setItem(FONT_UI_STACK_KEY, JSON.stringify(fontStack(v, "ui")));
-      applyFonts(v, get().fontCode);
+      applyFonts(v, get().fontCode, get().fontUISize, get().fontCodeSize);
     },
 
     setFontCode(v) {
       set({ fontCode: v });
       localStorage.setItem(FONT_CODE_KEY, JSON.stringify(v));
       localStorage.setItem(FONT_CODE_STACK_KEY, JSON.stringify(fontStack(v, "code")));
-      applyFonts(get().fontUI, v);
+      applyFonts(get().fontUI, v, get().fontUISize, get().fontCodeSize);
+    },
+
+    setFontUISize(v) {
+      const next = normalizeFontSize(v);
+      set({ fontUISize: next });
+      localStorage.setItem(FONT_UI_SIZE_KEY, JSON.stringify(next));
+      applyFonts(get().fontUI, get().fontCode, next, get().fontCodeSize);
+    },
+
+    setFontCodeSize(v) {
+      const next = normalizeFontSize(v);
+      set({ fontCodeSize: next });
+      localStorage.setItem(FONT_CODE_SIZE_KEY, JSON.stringify(next));
+      applyFonts(get().fontUI, get().fontCode, get().fontUISize, next);
     },
 
     // 只负责把目录选回来：桌面壳走原生选择器，浏览器里没有原生目录框，返回 null 由

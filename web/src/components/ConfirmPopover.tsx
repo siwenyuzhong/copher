@@ -22,7 +22,10 @@ export function ConfirmPopover({
   onConfirm,
   cancelLabel,
   deleteLabel,
+  confirmLabel,
+  confirmTone = "danger",
   width = 224,
+  placement = "auto",
   className,
 }: {
   anchorRef?: RefObject<HTMLElement | null>;
@@ -32,7 +35,12 @@ export function ConfirmPopover({
   onConfirm: () => void;
   cancelLabel: string;
   deleteLabel: string;
+  /** 非破坏性确认可改写确认按钮文案；不传则沿用 deleteLabel。 */
+  confirmLabel?: string;
+  confirmTone?: "danger" | "accent";
   width?: number;
+  /** auto：优先锚点下方、放不下翻上方；top：强制贴锚点上方（菜单向上翻时跟着走）。 */
+  placement?: "auto" | "top";
   className?: string;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
@@ -47,9 +55,16 @@ export function ConfirmPopover({
     const w = box.offsetWidth || width;
     const pad = 8;
     // 优先贴在按钮下方、右对齐；下方放不下就翻到上方。
+    // placement=top 时直接贴在锚点上方：菜单向上翻到行上方时，确认跟着菜单走，
+    // 不再隔着一整行掉到行下面去。
     let top = a.bottom + 6;
-    if (top + h > window.innerHeight - pad) top = a.top - h - 6;
-    if (top < pad) top = Math.max(pad, window.innerHeight - h - pad);
+    if (placement === "top") top = a.top - h - 6;
+    else if (top + h > window.innerHeight - pad) top = a.top - h - 6;
+    if (top < pad) {
+      // 目标方向放不下就退回反方向贴锚点，仍放不下再收进视口。
+      const opposite = placement === "top" ? a.bottom + 6 : a.top - h - 6;
+      top = opposite >= pad && opposite + h <= window.innerHeight - pad ? opposite : Math.max(pad, window.innerHeight - h - pad);
+    }
     let left = a.right - w;
     if (left < pad) left = pad;
     if (left + w > window.innerWidth - pad) left = window.innerWidth - w - pad;
@@ -113,9 +128,12 @@ export function ConfirmPopover({
         </button>
         <button
           onClick={onConfirm}
-          className="rounded-md bg-err px-2 py-1 text-[11.5px] text-white hover:opacity-90"
+          className={cn(
+            "rounded-md px-2 py-1 text-[11.5px] hover:opacity-90",
+            confirmTone === "accent" ? "bg-accent text-accent-fg" : "bg-err text-white",
+          )}
         >
-          {deleteLabel}
+          {confirmLabel ?? deleteLabel}
         </button>
       </div>
     </div>,

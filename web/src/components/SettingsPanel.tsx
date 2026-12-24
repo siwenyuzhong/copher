@@ -18,7 +18,7 @@ import { useFetch } from "@/lib/useFetch";
 import { fmtTokens } from "@/lib/format";
 import { api as adminApi } from "./freetokens/api";
 import { AgentSettings } from "./AgentSettings";
-import { fontStack, useStore, type Theme } from "@/store/useStore";
+import { FONT_SIZE_DEFAULT, FONT_SIZE_OPTIONS, fontStack, useStore, type Theme } from "@/store/useStore";
 
 // 设置面板集中放「这个界面怎么显示」与「这个界面连的是谁」两类信息；
 // 桌面端额外提供 Agent 参数编辑（写回本机 copher.json）。
@@ -43,8 +43,12 @@ export function SettingsPanel() {
   const [wallpaperZone, setWallpaperZone] = useState<"a" | "b" | "c">("a");
   const fontUI = useStore((s) => s.fontUI);
   const setFontUI = useStore((s) => s.setFontUI);
+  const fontUISize = useStore((s) => s.fontUISize);
+  const setFontUISize = useStore((s) => s.setFontUISize);
   const fontCode = useStore((s) => s.fontCode);
   const setFontCode = useStore((s) => s.setFontCode);
+  const fontCodeSize = useStore((s) => s.fontCodeSize);
+  const setFontCodeSize = useStore((s) => s.setFontCodeSize);
   const version = useStore((s) => s.version);
   const workdir = useStore((s) => s.workdir);
   const project = useStore((s) => s.project);
@@ -393,6 +397,8 @@ export function SettingsPanel() {
         <FontField
           value={fontUI}
           onChange={setFontUI}
+          size={fontUISize}
+          onSizeChange={setFontUISize}
           placeholder={t("settings.fontDefault")}
           hint={t("settings.fontUIHint")}
           sample="Copher · 让任务自己走完"
@@ -405,6 +411,8 @@ export function SettingsPanel() {
         <FontField
           value={fontCode}
           onChange={setFontCode}
+          size={fontCodeSize}
+          onSizeChange={setFontCodeSize}
           placeholder={t("settings.fontDefault")}
           hint={t("settings.fontCodeHint")}
           sample={"const plan = await copher.plan(); // 你好"}
@@ -864,6 +872,8 @@ function UpdateSection() {
 function FontField({
   value,
   onChange,
+  size,
+  onSizeChange,
   placeholder,
   hint,
   sample,
@@ -873,6 +883,8 @@ function FontField({
 }: {
   value: string;
   onChange: (v: string) => void;
+  size: number;
+  onSizeChange: (v: number) => void;
   placeholder: string;
   hint: string;
   sample: string;
@@ -976,10 +988,35 @@ function FontField({
         </div>
       ) : null}
 
-      {/* 实时样本：写的是字体名，看到的就该是这笔字体落在这套界面上的样子 */}
+      {/* 字号调节：和字体名共用这一组设置，百分比档位选中即生效，样本同步跟着缩放 */}
+      <div className="flex items-center gap-2">
+        <span className="shrink-0 text-[11px] text-faint">{t("settings.fontSize")}</span>
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          {FONT_SIZE_OPTIONS.map((opt) => (
+            <button
+              key={opt}
+              onClick={() => onSizeChange(opt)}
+              title={opt === FONT_SIZE_DEFAULT ? t("settings.fontSizeReset") : `${opt}%`}
+              className={cn(
+                "flex-1 rounded-md border px-1 py-1 text-[11px] transition-colors",
+                size === opt
+                  ? "border-accent bg-accent-soft text-accent"
+                  : "border-line bg-sunken text-muted hover:border-line-strong hover:text-fg",
+              )}
+            >
+              {opt}%
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 实时样本：写的是字体名、调的是字号，看到的就该是这笔字落在这套界面上的样子 */}
       <div
         className={cn("truncate rounded-[10px] border border-line bg-sunken px-2.5 py-2 text-[12.5px] text-muted", mono && !custom && "font-mono")}
-        style={custom ? { fontFamily: fontStack(value, mono ? "code" : "ui") } : undefined}
+        style={{
+          ...(custom ? { fontFamily: fontStack(value, mono ? "code" : "ui") } : null),
+          fontSize: `calc(${size / 100} * 12.5px)`,
+        }}
       >
         {sample}
       </div>

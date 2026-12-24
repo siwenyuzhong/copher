@@ -54,6 +54,7 @@ export function TerminalPanel() {
   const t = useStore((s) => s.t);
   const theme = useStore((s) => s.theme);
   const fontCode = useStore((s) => s.fontCode);
+  const fontCodeSize = useStore((s) => s.fontCodeSize);
   const currentID = useStore((s) => s.currentID);
   const focus = useStore((s) => s.terminalFocus);
   const clearFocus = useStore((s) => s.clearTerminalFocus);
@@ -206,7 +207,7 @@ export function TerminalPanel() {
         cursorBlink: true,
         // 代码字体设置：存的是整段具体字体名（xterm 用 canvas 量字宽，不认 CSS 变量）
         fontFamily: monoFamily(useStore.getState().fontCode),
-        fontSize: 12,
+        fontSize: Math.round(12 * useStore.getState().fontCodeSize / 100),
         scrollback: 5000,
         theme: themeOf(),
       });
@@ -280,6 +281,13 @@ export function TerminalPanel() {
     term.options.fontFamily = monoFamily(fontCode);
     fitRef.current?.fit();
   }, [fontCode]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.fontSize = Math.round(12 * fontCodeSize / 100);
+    fitRef.current?.fit();
+  }, [fontCodeSize]);
 
   // 聊天卡片指过来的那一台，或者本页刚开的那一台，都可能已经不在列表里了：
   // 换会话、结束进程都要能重取一次，所以顶上留一颗手动重取的按钮。

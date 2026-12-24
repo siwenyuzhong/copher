@@ -30,6 +30,7 @@ import { ProcessRows } from "./ProcessRows";
 import { liveRows } from "@/lib/process";
 import { currentActivity } from "@/lib/activity";
 import { useStore } from "@/store/useStore";
+import { ConfirmPopover } from "./ConfirmPopover";
 import { BotBrandIcon, hasBotBrandIcon } from "./panels/BotBrandIcon";
 import { botForAgent } from "@/lib/workgroup";
 import { splitTurn, stepsOf, turnDuration, turnText, isCancelError, type Turn, type TurnNode } from "@/lib/turns";
@@ -232,6 +233,8 @@ export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter
   const currentID = useStore((s) => s.currentID);
   const setQuote = useStore((s) => s.setQuote);
   const [copied, setCopied] = useState(false);
+  const [confirmFork, setConfirmFork] = useState(false);
+  const forkBtnRef = useRef<HTMLButtonElement>(null);
 
   const assistants = stepsOf(block);
   const head = assistants[0];
@@ -300,12 +303,28 @@ export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter
           ) : null}
           {currentID ? (
             <button
-              onClick={() => forkSession(currentID, last.id)}
+              ref={forkBtnRef}
+              onClick={() => setConfirmFork(true)}
               className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg"
             >
               <GitBranch size={11} />
               {t("session.forkFrom")}
             </button>
+          ) : null}
+          {confirmFork && currentID ? (
+            <ConfirmPopover
+              anchorRef={forkBtnRef}
+              message={<p className="text-[11.5px] leading-snug text-fg">{t("session.confirmForkFrom")}</p>}
+              onCancel={() => setConfirmFork(false)}
+              onConfirm={() => {
+                setConfirmFork(false);
+                void forkSession(currentID, last.id);
+              }}
+              cancelLabel={t("common.cancel")}
+              deleteLabel={t("session.forkFrom")}
+              confirmTone="accent"
+              width={208}
+            />
           ) : null}
         </div>
       </div>

@@ -45,7 +45,6 @@ function toBase64(buf: ArrayBuffer): string {
 
 export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean) => void }) {
   const t = useStore((s) => s.t);
-  const lang = useStore((s) => s.lang);
   const current = useStore((s) => s.current);
   const drafting = useStore((s) => s.drafting);
   const draft = useStore((s) => s.draft);
@@ -566,54 +565,25 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
         </div>
       ) : null}
 
-      {running ? (
+      {running && inbox.length ? (
         <div className="mb-1.5 flex items-center gap-2 text-[11px] text-faint">
-          <span>{lang === "zh" ? "本轮进行中，新消息如何送达：" : "Turn running — deliver new input as:"}</span>
-          {/* 排队 / 插话：两格等宽的滑动开关。选中格的高亮底片是绝对定位的一块，
-              切换时靠 transition-transform 滑过去（不改底色），两格文字同时变色。
-              原先两格各自换底色，读起来像两个独立按钮，不像一个开关。 */}
-          <div className="relative flex overflow-hidden rounded-md border border-line bg-surface" role="tablist">
-            <span
-              aria-hidden
-              className={cn(
-                "pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-accent-soft transition-transform duration-200 ease-out motion-reduce:transition-none",
-                delivery === "steer" ? "translate-x-full" : "translate-x-0",
-              )}
-            />
-            {(["queue", "steer"] as const).map((d) => (
-              <button
-                key={d}
-                onClick={() => setDelivery(d)}
-                role="tab"
-                aria-selected={delivery === d}
-                className={cn(
-                  "relative z-10 w-12 py-0.5 transition-colors duration-200",
-                  delivery === d ? "text-accent" : "text-muted hover:text-fg",
-                )}
-              >
-                {t(d === "queue" ? "composer.queue" : "composer.steer")}
-              </button>
-            ))}
-          </div>
-          {inbox.length ? (
-            <button
-              onClick={() => setPendingOpen((v) => !v)}
-              title={t("composer.pendingToggle")}
-              className="flex items-center gap-2 font-mono transition-colors hover:text-fg"
-            >
-              {steerCount ? (
-                <span className="text-accent" title={t("composer.steerHint")}>
-                  {t("composer.steerPending", { n: steerCount })}
-                </span>
-              ) : null}
-              {queueCount ? (
-                <span className="text-muted" title={t("composer.queueHint")}>
-                  {t("composer.queuedCount", { n: queueCount })}
-                </span>
-              ) : null}
-              <ChevronDown size={11} className={cn("text-faint transition-transform", pendingOpen && "rotate-180")} />
-            </button>
-          ) : null}
+          <button
+            onClick={() => setPendingOpen((v) => !v)}
+            title={t("composer.pendingToggle")}
+            className="flex items-center gap-2 font-mono transition-colors hover:text-fg"
+          >
+            {steerCount ? (
+              <span className="text-accent" title={t("composer.steerHint")}>
+                {t("composer.steerPending", { n: steerCount })}
+              </span>
+            ) : null}
+            {queueCount ? (
+              <span className="text-muted" title={t("composer.queueHint")}>
+                {t("composer.queuedCount", { n: queueCount })}
+              </span>
+            ) : null}
+            <ChevronDown size={11} className={cn("text-faint transition-transform", pendingOpen && "rotate-180")} />
+          </button>
           {/* 插话已交给回合，但一个长流式回答或子智能体可能一直够不到步骤边界。
               「立即」就在插话计数旁：点一下掐断当前挡路的步骤、马上采纳，不等强制窗口。
               只有确有插话待读时才出现——没有可采纳的东西时按钮不该在那里。 */}
@@ -946,22 +916,51 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-raised hover:text-fg"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-raised hover:text-fg"
               title={t("composer.attach")}
               aria-label={t("composer.attach")}
             >
-              <Paperclip size={15} />
+              <Paperclip size={13} />
             </button>
             <button
               type="button"
               onClick={() => setCollapsed(true)}
-              className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-raised hover:text-fg md:flex"
+              className="hidden h-6 w-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-raised hover:text-fg md:flex"
               title={t("composer.hide")}
               aria-label={t("composer.hide")}
               aria-expanded={true}
             >
-              <Minimize2 size={14} />
+              <Minimize2 size={12} />
             </button>
+            {/* 排队 / 插话：两格等宽的滑动开关。选中格的高亮底片是绝对定位的一块，
+                切换时靠 transition-transform 滑过去（不改底色），两格文字同时变色。
+                原先两格各自换底色，读起来像两个独立按钮，不像一个开关。
+                高度与旁边的附件/收起按钮一致（h-6），贴着收起按钮之后。 */}
+            {running ? (
+              <div className="relative flex h-6 shrink-0 overflow-hidden rounded-md border border-line bg-surface text-[10.5px]" role="tablist">
+                <span
+                  aria-hidden
+                  className={cn(
+                    "pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-accent-soft transition-transform duration-200 ease-out motion-reduce:transition-none",
+                    delivery === "steer" ? "translate-x-full" : "translate-x-0",
+                  )}
+                />
+                {(["queue", "steer"] as const).map((d) => (
+                  <button
+                    key={d}
+                    onClick={() => setDelivery(d)}
+                    role="tab"
+                    aria-selected={delivery === d}
+                    className={cn(
+                      "relative z-10 flex h-full w-10 items-center justify-center transition-colors duration-200",
+                      delivery === d ? "text-accent" : "text-muted hover:text-fg",
+                    )}
+                  >
+                    {t(d === "queue" ? "composer.queue" : "composer.steer")}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
           {/* 等待/中断和发送归成一组贴右边：三个子元素摊在 justify-between 里会把
               等待/中断顶到整行中间，离发送按钮半个输入框远。工作区 chip 在手机端

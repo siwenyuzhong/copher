@@ -202,6 +202,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/sessions/{id}/inbox", s.inbox)
 	m.HandleFunc("DELETE /api/sessions/{id}/inbox/{promptID}", s.cancelInbox)
 	m.HandleFunc("GET /api/sessions/{id}/background", s.backgroundTasks)
+	m.HandleFunc("GET /api/sessions/{id}/compaction", s.compactionSnapshot)
 	m.HandleFunc("POST /api/sessions/{id}/interrupt", s.interrupt)
 	m.HandleFunc("POST /api/sessions/{id}/steer/force", s.forceSteer)
 	m.HandleFunc("POST /api/sessions/{id}/tools/{callID}/interrupt", s.interruptTool)

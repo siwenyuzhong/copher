@@ -32,3 +32,32 @@ func TestConfigReportsTheScratchWorkspaceANewTaskLandsIn(t *testing.T) {
 		t.Fatalf("location = %q, want %q", meta.Location, want)
 	}
 }
+
+// 「新对话」把 /api/config 报出的临时目录直接写进草稿的 location，于是第一条消息
+// 带的不是空 location，而是这个路径。它可能还没被创建过（全新安装、临时目录被清掉），
+// 创建会话时不能要求用户先手动建目录：这个目录本来就是后端自己的，应该由后端补建。
+func TestNewTaskPinnedToTheScratchWorkspaceCreatesIt(t *testing.T) {
+	fakeTmp := t.TempDir()
+	t.Setenv("TMPDIR", fakeTmp)
+	a := newJobAPI(t, nil)
+
+	var cfg struct {
+		ScratchWorkspace string `json:"scratchWorkspace"`
+	}
+	a.must(http.MethodGet, "/api/config", a.owner, nil, &cfg)
+	if err := os.RemoveAll(cfg.ScratchWorkspace); err != nil {
+		t.Fatal(err)
+	}
+
+	var meta core.Session
+	a.must(http.MethodPost, "/api/sessions", a.owner, map[string]any{
+		"title":    "new task",
+		"location": cfg.ScratchWorkspace,
+	}, &meta)
+	if meta.Location != cfg.ScratchWorkspace {
+		t.Fatalf("location = %q, want %q", meta.Location, cfg.ScratchWorkspace)
+	}
+	if st, err := os.Stat(cfg.ScratchWorkspace); err != nil || !st.IsDir() {
+		t.Fatalf("scratch workspace was not created: %v", err)
+	}
+}

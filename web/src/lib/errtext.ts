@@ -32,9 +32,14 @@ const RULES: Array<{ re: RegExp; zh: string; en: string }> = [
     en: "Rate limited — wait a moment and retry",
   },
   {
-    re: /sign-in lapsed|login expired|invalid api key|api[_ -]?key_expired|401|403|account_unavailable|登录|登录态|鉴权|unauthoriz/i,
+    re: /sign-in lapsed|login expired|invalid api key|api[_ -]?key_expired|401|403|account_unavailable|登录态已失效|鉴权|unauthoriz/i,
     zh: "登录态已失效，请重新登录该模型账号",
     en: "Sign-in expired — sign in to the model account again",
+  },
+  {
+    re: /account suspension|account_suspended|账号已停用|账号已暂停/i,
+    zh: "账号已被平台停用（欠费或违规），需先在平台充值或联系客服",
+    en: "The account is suspended by the platform — top up or contact support",
   },
   {
     re: /provider returned 5\d\d|upstream_error|all accounts failed|provider server error|上游|服务暂时不可用/i,

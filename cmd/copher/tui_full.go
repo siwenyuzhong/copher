@@ -5509,7 +5509,10 @@ func (m *fullModel) render() {
 
 	if len(m.messages) == 0 && len(m.liveTrail) == 0 && len(m.watchTail) == 0 {
 		box := m.welcomeBox(w)
-		pad := max(0, (m.viewport.Height-lipgloss.Height(box))/2)
+		// The welcome panel sits above centre: two fifths of the slack above
+		// it and the rest below, so the mark and the greeting read higher on
+		// the empty screen than a plain vertical centre would place them.
+		pad := max(0, (m.viewport.Height-lipgloss.Height(box))*2/5)
 		lines = strings.Split(strings.Repeat("\n", pad)+box, "\n")
 		ranges = nil
 		plain = make([]string, len(lines))
@@ -5554,10 +5557,10 @@ func (m *fullModel) render() {
 // identity, the greeting, and the two facts worth checking before the first
 // prompt. The model row can be changed in place, so its command is shown next
 // to the value.
-// copherLogo is the brand name in solid block capitals — five rows of 4-cell
-// glyphs, single space between letters. It replaces the rounded panel: a
-// bordered "welcome dialog" on an empty screen read like something the user
-// had to dismiss, while a big-font mark is simply the app's face.
+// copherLogo is the CLI welcome logo: the brand name spelled in solid block
+// capitals — five rows of 4-cell glyphs, single space between letters. The
+// user asked this style back in place of the pixel-grid mark: the blocks wear
+// a near-black ink so the wordmark reads as black blocks on any palette.
 var copherLogo = []string{
 	"████ ████ ████ █  █ ████ ████",
 	"█    █  █ █  █ █  █ █    █  █",
@@ -5566,7 +5569,22 @@ var copherLogo = []string{
 	"████ ████ █    █  █ ████ █  █",
 }
 
-// welcomeBox is the empty-screen panel: the big mark and the greeting. The
+// copherLogoInk is the black the blocks are painted with: the same dark tile
+// colour the pixel mark used for its tile, near enough to pure black to read
+// as black blocks yet distinct from a hard terminal default.
+var copherLogoInk = lipgloss.NewStyle().Foreground(lipgloss.Color("#0b0d11"))
+
+// copherLogoRows paints every row of copherLogo with the black block ink.
+// Spaces carry no foreground, so one wrap per row is enough.
+func copherLogoRows() []string {
+	rows := make([]string, 0, len(copherLogo))
+	for _, g := range copherLogo {
+		rows = append(rows, copherLogoInk.Render(g))
+	}
+	return rows
+}
+
+// welcomeBox is the empty-screen panel: the mark and the greeting. The
 // old panel's model-and-directory line went on request — the footer already
 // names the model, the hint row already names the directory, and the logo page
 // should be just the face of the app.
@@ -5574,11 +5592,11 @@ func (m *fullModel) welcomeBox(w int) string {
 	center := lipgloss.NewStyle().Width(w).Align(lipgloss.Center)
 	var rows []string
 	if w >= lipgloss.Width(copherLogo[0])+2 {
-		for _, g := range copherLogo {
-			rows = append(rows, center.Render(brandStyle.Render(g)))
+		for _, row := range copherLogoRows() {
+			rows = append(rows, center.Render(row))
 		}
 	} else {
-		// A terminal narrower than the mark would clip its last letters;
+		// A terminal narrower than the wordmark would clip its last letters;
 		// the plain name keeps the identity readable at any width.
 		rows = append(rows, center.Render(brandStyle.Render(brandName+" Code")))
 	}

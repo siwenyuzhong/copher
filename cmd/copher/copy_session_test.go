@@ -569,16 +569,20 @@ func TestPickerDragHighlightsRows(t *testing.T) {
 	}
 }
 
-// The empty screen shows the big block-letter mark and no dialog frame:
-// the greeting stays selectable and copyable, and the model-and-directory
-// line is gone — the footer already names the model.
+// The empty screen shows the block-capital wordmark in black and no dialog
+// frame: the greeting stays selectable and copyable, and the model-and-
+// directory line is gone — the footer already names the model.
 func TestWelcomeIsABigLogoNotABox(t *testing.T) {
 	m := overlayModel(t)
 	m.messages, m.liveTrail = nil, nil
 	m.render()
 	joined := strings.Join(m.plainLines, "\n")
-	if !strings.Contains(joined, "████ ████ ████") {
-		t.Fatalf("the big logo is missing:\n%s", joined)
+	logo := ansi.Strip(strings.Join(copherLogoRows(), "\n"))
+	if !strings.Contains(logo, "█") {
+		t.Fatalf("the block wordmark is empty:\n%s", logo)
+	}
+	if !strings.Contains(joined, strings.TrimRight(strings.Split(logo, "\n")[0], " ")) {
+		t.Fatalf("the block wordmark is missing from the welcome panel:\n%s", joined)
 	}
 	if strings.Contains(joined, "╭") || strings.Contains(joined, "╯") {
 		t.Fatalf("a border box survived the redesign:\n%s", joined)

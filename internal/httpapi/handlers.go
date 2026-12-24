@@ -61,6 +61,15 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			s.bad(w, "invalid location: "+err.Error())
 			return
 		}
+		// 草稿会先把系统临时目录写进 location（输入框在会话存在之前就报出这个路径），
+		// 而它要到第一条不带 location 的会话创建时才由 Manager.Create 建出来。所以这个
+		// 目录在这里必须由我们自己补建；其它路径仍然要求事先存在，那是用户选的工作区。
+		if session.IsScratchLocation(abs) {
+			if _, err := session.EnsureScratch(); err != nil {
+				s.fail(w, err)
+				return
+			}
+		}
 		st, err := os.Stat(abs)
 		if err != nil || !st.IsDir() {
 			s.bad(w, "location must be an existing directory")
@@ -327,6 +336,12 @@ func (s *Server) adoptSession(w http.ResponseWriter, r *http.Request) {
 		s.bad(w, "invalid location: "+err.Error())
 		return
 	}
+	if session.IsScratchLocation(abs) {
+		if _, err := session.EnsureScratch(); err != nil {
+			s.fail(w, err)
+			return
+		}
+	}
 	if st, err := os.Stat(abs); err != nil || !st.IsDir() {
 		s.bad(w, "location must be an existing directory")
 		return
@@ -391,6 +406,15 @@ func (s *Server) backgroundTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.d.Engine.BackgroundTasks(a.ID())})
+}
+
+func (s *Server) compactionSnapshot(w http.ResponseWriter, r *http.Request) {
+	a, err := s.actor(r)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a.CompactionSnapshot())
 }
 
 func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {

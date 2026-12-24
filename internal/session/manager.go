@@ -365,10 +365,11 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (core.Session, err
 	// 那个仓库里不知不觉建出一堆会话、改到里面的文件。专属子目录（copher-sessions）
 	// 既是所有者能写的地方，也让这些会话的文件不乱撒在 /tmp 根上。
 	if in.Location == "" {
-		loc = ScratchLocation()
-		if err := os.MkdirAll(loc, 0o700); err != nil {
-			return core.Session{}, fmt.Errorf("create scratch workspace %s: %w", loc, err)
+		scratch, err := EnsureScratch()
+		if err != nil {
+			return core.Session{}, err
 		}
+		loc = scratch
 	}
 	mode := in.Mode
 	if mode == "" {
@@ -509,6 +510,25 @@ func (m *Manager) Move(ctx context.Context, sid, location string) (core.Session,
 // use before the task exists, and only this call knows which temp directory that is.
 func ScratchLocation() string {
 	return filepath.Join(os.TempDir(), "copher-sessions")
+}
+
+// IsScratchLocation reports whether dir is the scratch workspace. The client is
+// told this path before the first session lands there, so a draft that pins it
+// as its location is asking for a directory that may not have been made yet.
+func IsScratchLocation(dir string) bool {
+	return filepath.Clean(dir) == ScratchLocation()
+}
+
+// EnsureScratch makes the scratch workspace exist and returns it. Creating it is
+// the session layer's job — a task that arrives without a location gets it lazily —
+// but the same directory is reported to the client up front, so a draft that names
+// it explicitly must be able to rely on this call rather than on os.Stat.
+func EnsureScratch() (string, error) {
+	loc := ScratchLocation()
+	if err := os.MkdirAll(loc, 0o700); err != nil {
+		return "", fmt.Errorf("create scratch workspace %s: %w", loc, err)
+	}
+	return loc, nil
 }
 
 // SetProjectFiles moves a session to another project on disk — the tenant it lists

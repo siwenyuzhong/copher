@@ -353,7 +353,7 @@ export function Sidebar() {
               "flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 transition-colors hover:bg-raised/60 hover:text-fg",
               isCurrent
                 ? "text-[11.5px] font-semibold tracking-wide text-muted"
-                : "bg-group-bg text-[10px] font-medium uppercase tracking-wider text-group",
+                : "bg-group-bg text-[10px] font-semibold uppercase tracking-wider text-group",
             )}
           >
             {folded ? <ChevronRight size={12} className="shrink-0" /> : <ChevronDown size={12} className="shrink-0" />}
@@ -842,7 +842,7 @@ export function Sidebar() {
               <div
                 onClick={() => toggleCollapse(`ambient:${group.key}`)}
                 title={group.label}
-                className="flex cursor-pointer items-center gap-1 rounded-md bg-group-bg px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-group transition-colors hover:bg-raised/60 hover:text-fg"
+                className="flex cursor-pointer items-center gap-1 rounded-md bg-group-bg px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-group transition-colors hover:bg-raised/60 hover:text-fg"
               >
                 {isFolded(`ambient:${group.key}`) ? <ChevronRight size={12} className="shrink-0" /> : <ChevronDown size={12} className="shrink-0" />}
                 <group.icon size={12} className={cn("shrink-0", group.done ? "text-ok" : "text-err")} />

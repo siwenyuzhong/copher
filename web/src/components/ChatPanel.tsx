@@ -24,6 +24,9 @@ import { currentActivity } from "@/lib/activity";
 import type { Message, TaskItem, ToolPartState } from "@/lib/types";
 
 const HISTORY_BATCH = 40;
+// 向上翻页的"力气"门槛：只有人已经停在顶部还继续用力上翻才累计，滚到顶本身不算。
+// 累积够大才接更早的一页，每次补页后清零，必须继续使劲才翻下一页。
+const HISTORY_PULL_THRESHOLD = 320;
 
 const TASK_ICON: Record<string, React.ReactNode> = {
   pending: <Circle size={12} className="text-faint" />,
@@ -138,6 +141,11 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
   // 因为一个回合里可能夹着几十条模型步骤，按消息截会把回答和它的过程切开。
   const historyRef = useRef({ sid: currentID, start: Math.max(0, blocks.length - HISTORY_BATCH), total: blocks.length, primed: blocks.length > 0 });
   const prependAnchorRef = useRef<{ height: number; top: number } | null>(null);
+  // 服务端补更早一页时的锚点：等 messages 真的在前面多出消息，再把视口按回原处，
+  // 不能像之前那样不设锚点——那样新消息一插到前面，scrollTop 还停在 0，看起来就是
+  // 一下闪到了整段历史的最开始。
+  const earlierAnchorRef = useRef<{ height: number; top: number; head: string; sid: string | null } | null>(null);
+  const historyPullRef = useRef(0);
   if (historyRef.current.sid !== currentID || blocks.length < historyRef.current.total || (!historyRef.current.primed && blocks.length > 0)) {
     prependAnchorRef.current = null;
     historyRef.current = { sid: currentID, start: Math.max(0, blocks.length - HISTORY_BATCH), total: blocks.length, primed: blocks.length > 0 };
@@ -180,10 +188,38 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
     const el = scrollerRef.current;
     if (!el) return;
     lastScrollTopRef.current = el.scrollTop;
+    historyPullRef.current = 0;
+    const triggerEarlier = () => {
+      if (prependAnchorRef.current || earlierAnchorRef.current) return;
+      if (historyRef.current.start > 0) {
+        const next = Math.max(0, historyRef.current.start - HISTORY_BATCH);
+        historyPullRef.current = 0;
+        prependAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
+        historyRef.current.start = next;
+        setHistoryVersion((v) => v + 1);
+      } else if (useStore.getState().historyAbove) {
+        // 本地窗口已经展开到头，更早的消息还在服务端 —— 首屏只拉了尾部一页。
+        // 先在原地记下锚点，等 messages 真的在前面多出更早的消息，再把视口按回
+        // 当前这条消息上；否则新消息插到前面、scrollTop 仍是 0，看起来就是闪回最开头。
+        historyPullRef.current = 0;
+        const first = useStore.getState().messages[0];
+        const anchor = { height: el.scrollHeight, top: el.scrollTop, head: first?.id || "", sid: currentID };
+        earlierAnchorRef.current = anchor;
+        void useStore.getState().loadEarlier().then(() => {
+          // 没有真的补回更早的消息（已到顶/请求失败）：把锚点放掉，否则再也触发不了翻页。
+          if (earlierAnchorRef.current !== anchor) return;
+          if (useStore.getState().messages[0]?.id === anchor.head) {
+            earlierAnchorRef.current = null;
+            historyPullRef.current = 0;
+          }
+        });
+      }
+    };
     const onScroll = () => {
       const top = el.scrollTop;
       const gap = el.scrollHeight - top - el.clientHeight;
-      const movedUp = top < lastScrollTopRef.current - 0.5;
+      const delta = top - lastScrollTopRef.current;
+      const movedUp = delta < -0.5;
       const atBottom = gap < 2;
       if (movedUp) {
         pinnedRef.current = false;
@@ -192,29 +228,37 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
       if (atBottom) {
         pinnedRef.current = true;
         setPinned(true);
+        historyPullRef.current = 0;
         // 回到外层底部时同时释放内层思考框的滚动暂停。
         useStore.getState().setScrollHold(false);
       }
       lastScrollTopRef.current = top;
-      if (top <= 48 && !prependAnchorRef.current) {
-        if (historyRef.current.start > 0) {
-          const next = Math.max(0, historyRef.current.start - HISTORY_BATCH);
-          prependAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
-          historyRef.current.start = next;
-          setHistoryVersion((v) => v + 1);
-        } else if (useStore.getState().historyAbove) {
-          // 本地窗口已经展开到头，更早的消息还在服务端 —— 首屏只拉了尾部一页。
-          // 拉回来的消息会拼到前面，等 messages 落地后由下面的 effect 把视口按住。
-          // 这里不能预先设 prependAnchorRef：这条路上没有任何一次 historyVersion
-          // 变化来清它，设了就再也进不了这个分支（拉不到更早的消息）。
-          void useStore.getState().loadEarlier();
-        }
+      // 只有已经顶到顶部还在继续往上滑时才累计"力气"；普通滚到顶部本身不算，
+      // 不会一碰到顶就立刻加载。累积够了才接更早的一页，补完清零。
+      if (top <= 48 && movedUp) {
+        // 单次滚动事件最多记一截，快速甩到顶不会一步跨过门槛；
+        // 要继续在顶部上翻（滚轮/触控板继续推）才累计够。
+        historyPullRef.current = Math.max(0, historyPullRef.current) + Math.min(-delta, 160);
+        if (historyPullRef.current >= HISTORY_PULL_THRESHOLD) triggerEarlier();
+      } else if (top > 48 || delta > 0) {
+        // 离开顶部或往回下滑，把刚才攒的上翻量清掉；真要翻历史就得持续往上使劲。
+        historyPullRef.current = 0;
       }
     };
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY < 0 && el.scrollHeight > el.clientHeight + 2) {
         pinnedRef.current = false;
         setPinned(false);
+        // 顶部顶住时浏览器不再发 scroll，但滚轮还在往上转：把这些"使劲"也记下来，
+        // 让持续上滚的力度能触发翻页，而轻轻一碰不会。
+        if (el.scrollTop <= 48) {
+          // 单次滚轮事件同样封顶，轻轻拨一下或突然甩一下都不算"使劲"；
+          // 持续往上转才累积到门槛。
+          historyPullRef.current += Math.min(-event.deltaY, 160);
+          if (historyPullRef.current >= HISTORY_PULL_THRESHOLD) triggerEarlier();
+        }
+      } else if (event.deltaY > 0) {
+        historyPullRef.current = 0;
       }
     };
     el.addEventListener("scroll", onScroll, { passive: true });
@@ -233,14 +277,32 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
   // 渲染会把它清掉，滚动监听里的 !prependAnchorRef.current 就永远为假 ——
   // 用户停在顶部再也拉不到更早的消息。
   useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const earlier = earlierAnchorRef.current;
+    if (earlier) {
+      if (earlier.sid !== currentID) {
+        earlierAnchorRef.current = null;
+        return;
+      }
+      // 服务端更早一页回来了：只有首条消息确实换了（前面真的多出更早的消息）才补回
+      // scrollTop 差值，让视口仍停在用户正在看的那条消息上；不是的话只清锚点。
+      const first = messages[0];
+      if (first && first.id !== earlier.head) {
+        earlierAnchorRef.current = null;
+        const inset = Math.max(0, el.scrollHeight - earlier.height);
+        el.scrollTop = Math.min(earlier.top + inset, Math.max(0, el.scrollHeight - el.clientHeight));
+        lastScrollTopRef.current = el.scrollTop;
+        historyPullRef.current = 0;
+      }
+      return;
+    }
     const anchor = prependAnchorRef.current;
     if (!anchor) return;
     prependAnchorRef.current = null;
-    const el = scrollerRef.current;
-    if (!el) return;
     el.scrollTop = anchor.top + (el.scrollHeight - anchor.height);
     lastScrollTopRef.current = el.scrollTop;
-  }, [historyVersion, messages]);
+  }, [historyVersion, messages, currentID]);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -548,7 +610,7 @@ function CompactionHint() {
           {elapsed > 0 ? `${pct !== null ? " · " : ""}${dur}` : ""}
         </span>
       </div>
-      <div className="relative mt-1.5 h-1 overflow-hidden rounded-full bg-sunken">
+      <div className="relative mt-1.5 h-[2px] overflow-hidden rounded-full bg-sunken">
         {pct !== null ? (
           <span className="absolute inset-y-0 left-0 rounded-full bg-accent transition-[width] duration-500" style={{ width: `${pct}%` }} />
         ) : (

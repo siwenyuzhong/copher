@@ -151,7 +151,7 @@ export function MobileSessionList() {
                   <div
                     onClick={() => toggleGroup(g.key)}
                     title={g.title || undefined}
-                    className="flex cursor-pointer items-center gap-1.5 px-1 py-1 text-[11px] font-medium uppercase tracking-wide text-faint"
+                    className="flex cursor-pointer items-center gap-1.5 px-1 py-1 text-[11px] font-semibold uppercase tracking-wide text-faint"
                   >
                     {folded ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
                     <span className="min-w-0 truncate">{g.label}</span>

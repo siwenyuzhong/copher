@@ -116,6 +116,12 @@ type Actor struct {
 
 	pubMu sync.Mutex
 	seq   uint64
+	// 压缩进度的内存快照：compaction.progress 是 ephemeral 事件，切走会话后 SSE
+	// 断开、重连只能从游标续读新事件；把最近一次读数留在 actor 上，切回来时
+	// 通过 /compaction 补上，进度条才不会归零。completed 时清掉。
+	compactionMu      sync.RWMutex
+	compactionStarted time.Time
+	compactionLast    map[string]any
 
 	// msgHashes remembers, per message id, the content hash of the snapshot that was
 	// last published. Engine code calls UpdateMessage at every structural boundary of
@@ -2234,7 +2240,54 @@ func (a *Actor) publish(typ string, data any, durable bool) {
 			return
 		}
 	}
+	a.trackCompaction(ev)
 	a.bus.Publish(ev)
+}
+
+// trackCompaction keeps the live compaction reading in memory: progress is
+// ephemeral and cannot be restored from the durable log when a client switches
+// away and back. Called before bus.Publish so a subscriber seeing completed
+// already observes the cleared snapshot.
+func (a *Actor) trackCompaction(ev core.Event) {
+	switch ev.Type {
+	case core.EvCompactionStarted:
+		a.compactionMu.Lock()
+		a.compactionStarted = ev.Time
+		a.compactionLast = map[string]any{"messages": 0, "summaryTokens": 0}
+		a.compactionMu.Unlock()
+	case core.EvCompactionProgress:
+		if m, ok := ev.Data.(map[string]any); ok {
+			a.compactionMu.Lock()
+			if !a.compactionStarted.IsZero() {
+				a.compactionLast = m
+			}
+			a.compactionMu.Unlock()
+		}
+	case core.EvCompactionCompleted:
+		a.compactionMu.Lock()
+		a.compactionStarted = time.Time{}
+		a.compactionLast = nil
+		a.compactionMu.Unlock()
+	}
+}
+
+// CompactionSnapshot returns the live compaction progress for a client that
+// just switched back to this session. Ephemeral progress events are not in the
+// durable log, so the SSE cursor alone cannot restore the bar.
+func (a *Actor) CompactionSnapshot() map[string]any {
+	a.compactionMu.RLock()
+	defer a.compactionMu.RUnlock()
+	if a.compactionStarted.IsZero() {
+		return map[string]any{"active": false}
+	}
+	out := map[string]any{
+		"active":    true,
+		"startedAt": a.compactionStarted.UnixMilli(),
+	}
+	for k, v := range a.compactionLast {
+		out[k] = v
+	}
+	return out
 }
 
 var _ core.Host = (*Actor)(nil)

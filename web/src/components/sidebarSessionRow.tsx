@@ -51,6 +51,11 @@ export function SessionRow({
   const [menuOpen, setMenuOpen] = useState(false);
   // 靠底的行把菜单往上翻：菜单是绝对定位的，往下开会被侧栏的滚动容器裁掉。
   const [menuUp, setMenuUp] = useState(false);
+  // 删除确认浮层锚在任务操作菜单上而不是整行：菜单就贴在行下方，锚行的话
+  // 浮层起点是行底，会被菜单（那排图标带）隔开一截，看着离删除按钮很远。
+  // 菜单向上翻到行上方时（下半屏的行）确认也贴到菜单上方，跟着菜单走，
+  // 否则锚行会把确认甩到行下面，和菜单之间隔着一整条任务行。
+  const menuRef = useRef<HTMLDivElement | null>(null);
   // 菜单一关就把确认也关掉：留着的话下次点开菜单会直接摆着「删除？」那一问，
   // 而人已经忘了刚才点过删除。取消/关闭就彻底放掉。
   useEffect(() => {
@@ -89,6 +94,10 @@ export function SessionRow({
   // 让它和跑成功的绿点区分开，也不像以前那样干脆什么都不画，看着像漏了一格。
   const outcome =
     s.lastTurnOutcome === "completed" ? "done" : s.lastTurnOutcome === "failed" ? "error" : s.status === "error" ? "error" : "unknown";
+  // Fork 出来的会话标题默认是「原标题 (fork)」，侧栏一截断就把 (fork) 吃掉了，
+  // 与原任务并排时看着像「同一条任务生成了两遍」。把分支标记挪到标题前面并固定不缩，
+  // 截断之后也仍然能一眼认出这是分支。
+  const forked = !!s.parentID && !s.title.startsWith("subagent:");
   const story = s.title || s.id;
 
   return (
@@ -176,6 +185,14 @@ export function SessionRow({
                   />
                 )}
               </span>
+              {forked ? (
+                <span
+                  className="shrink-0 rounded bg-accent-soft px-1 font-mono text-[10px] leading-tight text-accent"
+                  title={t("session.forkBadge")}
+                >
+                  ⑂ {t("session.forkBadge")}
+                </span>
+              ) : null}
               <span className={cn("min-w-0 flex-1 truncate", (running || waiting) && "text-fg")}>{story}</span>            </span>
             <span className="flex w-full min-w-0 items-center gap-1.5 pl-3">
               {draft === s.id ? (
@@ -214,6 +231,7 @@ export function SessionRow({
 
       {menuOpen ? (
         <div
+          ref={menuRef}
           className={cn(
             "anim-rise absolute right-1 z-30 flex items-center gap-0.5 rounded-lg border border-line bg-surface p-1 shadow-pop",
             menuUp ? "bottom-full mb-1" : "top-full mt-1",
@@ -265,7 +283,8 @@ export function SessionRow({
           现在它固定定位悬在整个应用之上，点确认时不会被任务行挡住。 */}
       {menuOpen && confirming ? (
         <ConfirmPopover
-          anchorRef={rowRef}
+          anchorRef={menuRef}
+          placement={menuUp ? "top" : "auto"}
           message={<p className="text-[11.5px] leading-snug text-fg">{t("session.confirmDeleteShort")}</p>}
           onCancel={() => onToggleConfirm(null)}
           onConfirm={() => onDelete(s.id)}
