@@ -42,6 +42,10 @@ type tabbedModel struct {
 	height int
 	ready  bool
 
+	// imeCursor redirects the renderer's frame-end cursor to the composer's
+	// caret so the terminal's IME candidate window opens beside the input.
+	imeCursor *imeCursorWriter
+
 	// hits are the strip's clickable cells as the last frame drew them. The strip
 	// is not part of any tab's frame, so nothing else knows where a tab is.
 	hits []tabHit
@@ -944,7 +948,51 @@ func (r *tabbedModel) View() string {
 	for i, row := range rows {
 		rows[i] = ansi.Truncate(row, w, "")
 	}
+	if r.imeCursor != nil {
+		pos := cur.m.caretScreenPos()
+		r.imeCursor.setCursor(pos.row, pos.col)
+	}
 	return strings.Join(rows, "\n")
+}
+
+// caretScreenPos returns the 1-based screen row and column of the composer's
+// insertion point. macOS Terminal.app anchors its IME candidate window to the
+// terminal cursor, so the renderer puts the cursor here instead of on the
+// blank last row (see imeCursorWriter).
+func (m *fullModel) caretScreenPos() imeCursorPos {
+	if !m.ready || !m.textarea.Focused() {
+		return imeCursorPos{}
+	}
+	info := m.textarea.LineInfo()
+	// LineInfo walks the wrapped grid of the current logical line: RowOffset is
+	// the row within that wrapped line, CharOffset the display width up to the
+	// caret (double-width aware). Add the wrapped rows of all preceding logical
+	// lines to get the caret's row inside the field.
+	lines := strings.Split(m.textarea.Value(), "\n")
+	w := max(1, m.textarea.Width())
+	taRow := info.RowOffset
+	for i := 0; i < m.textarea.Line() && i < len(lines); i++ {
+		taRow += max(1, len(wrapRows(lines[i], w)))
+	}
+	if taRow < 0 || taRow >= m.composerHeight() {
+		return imeCursorPos{}
+	}
+	// The textarea's own viewport scrolls once its content exceeds its height;
+	// the caret sits at the visible row, which is what the frame drew.
+	taRow -= max(0, m.textarea.Line()-m.textarea.Height())
+	if taRow < 0 || taRow >= m.composerHeight() {
+		return imeCursorPos{}
+	}
+	prefix := 3 // slab padding + "   " on continuation rows
+	if taRow == 0 {
+		prefix = 4 // slab padding + ">_" + one-cell gap
+	}
+	row := barRows + m.composerFieldTop + taRow
+	col := 1 + prefix + info.CharOffset
+	if row < 1 || col < 1 || row > m.height || col > m.width {
+		return imeCursorPos{}
+	}
+	return imeCursorPos{row: row, col: col}
 }
 
 // shutdown releases what every tab was watching. The runs themselves are the

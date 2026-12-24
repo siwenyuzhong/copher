@@ -203,7 +203,7 @@ func TestSteerEchoLandsAboveTheRunningTurn(t *testing.T) {
 	m.steerTurn("慢一点")
 	// The echo is a normal user message, not a transient line in chrome.
 	plain := ansi.Strip(transcriptText(m))
-	if !strings.Contains(plain, "You ›") || !strings.Contains(plain, "慢一点") {
+	if !strings.Contains(plain, ">_") || !strings.Contains(plain, "慢一点") {
 		t.Fatalf("the interjection did not land in the transcript as a user message: %q", plain)
 	}
 	view := ansi.Strip(m.View())

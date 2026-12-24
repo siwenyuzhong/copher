@@ -49,6 +49,16 @@ var (
 	dimStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
 	helpStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
 	userStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("39")).Bold(true)
+	// userPlate is the slab behind the user's own words: the same grey board as the
+	// composer's plate, with it. The words sit on light grey instead of the page's
+	// own ink, so a message the person sent reads as one labelled block against the
+	// answers around it — colour alone (the 39 green) is what it used to lean on, and
+	// on a light page that colour is gone. The ink is fixed dark with the board for
+	// the same reason the plate's is: the terminal's own foreground would put white
+	// on grey on the light shade.
+	userPlate    = lipgloss.NewStyle().Background(inputPlateBG).Foreground(inputPlateInk).Padding(0, 1).Bold(true)
+	userPlateBG  = lipgloss.Color("#D7D7D7")
+	userPlateInk = lipgloss.Color("#1C1C1C")
 	// Transcript accents are mid-tones rather than the palest shade of each hue:
 	// a light-on-dark colour simply disappears on a white terminal theme.
 	aiStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#0891B2")).Bold(true)
@@ -795,11 +805,13 @@ func newFullModel(a *app.App, sid, cfgDir, dbPath, logLevel string) *fullModel {
 	// also buries textarea's default orange highlight, which used to bleed
 	// across the field. The ink is fixed with the shade because the terminal's
 	// own foreground would put white on grey on the light one. The >_ marker
-	// (see View) identifies the prompt.
+	// (see View) identifies the prompt. The user's own words borrow the same
+	// board (userPlate) so a message the person sent reads as one labelled block.
 	for _, s := range []*textarea.Style{&ta.FocusedStyle, &ta.BlurredStyle} {
 		s.Text = inputPlate
 		s.CursorLine = inputPlate
 	}
+	applyUserPlate()
 	applyPlaceholder(&ta, a.Cfg.Theme.Muted)
 	bindNewline(&ta, a.Cfg.Keys)
 	applyTheme(a)
@@ -3880,7 +3892,7 @@ func (m *fullModel) steerTurn(text string) {
 	// transcript (View), so the work passes this line and keeps arriving below
 	// it instead of the line sitting under content that never moves past it.
 	// The wait itself is said by the waiting area, which survives the turn.
-	m.push(userStyle.Render("You ›") + " " + m.echoTurn(text))
+	m.push(renderUserTurn(m.echoTurn(text)))
 	m.refreshPending()
 }
 
@@ -3980,7 +3992,7 @@ func (m *fullModel) startTurn(text string) {
 		}
 		text = rest
 	}
-	m.push(m.echoTurn(text))
+	m.push(renderUserTurn(m.echoTurn(text)))
 	// The gate reads the session before it reads the mirror. A mirror stuck on
 	// busy would refuse to send to an idle conversation, and one stuck on idle
 	// would start a second turn nobody can see behind a run that is still
@@ -5220,7 +5232,11 @@ func (e *blockMemo) store(w int, b tb, disp string, wrapStyle lipgloss.Style, in
 	// frame; the block is folded once here instead, which is the same result
 	// without the per-frame pass over the whole history.
 	disp = strings.ReplaceAll(disp, "\r\n", "\n")
-	bl := strings.Split(reink(wrapStyle.Render(strings.TrimRight(disp, "\n")), inkSeq), "\n")
+	reinkSeq := inkSeq
+	if plateInk := userPlateInkSeq(); plateInk != "" && strings.Contains(disp, plateInk) {
+		reinkSeq = plateInk + inkSeq
+	}
+	bl := strings.Split(reink(wrapStyle.Render(strings.TrimRight(disp, "\n")), reinkSeq), "\n")
 	e.w, e.body, e.open, e.meta, e.live, e.reason, e.head =
 		w, b.body, b.open, b.meta, b.live, b.isReason, b.head
 	e.lines, e.plain = bl, plainLinesOf(bl)
@@ -5359,6 +5375,11 @@ func (m *fullModel) cutSelRow(row string, line, colOff int) string {
 	return ansi.Cut(row, from, to)
 }
 
+// transcriptWidth is the wrap width every transcript row is drawn at. It is
+// shared with renderUserTurn so a submitted message wraps inside its plate
+// at the same column as the rest of the conversation.
+var transcriptWidth = 80
+
 func (m *fullModel) render() {
 	// A parked tab is not on screen, so wrapping its transcript would be the most
 	// expensive thing a stream chunk could ask for and buy nothing. The frame is
@@ -5374,13 +5395,14 @@ func (m *fullModel) render() {
 		w = m.width
 	}
 	w = max(w, 20)
+	transcriptWidth = w
 	wrapStyle := lipgloss.NewStyle().Width(w)
 	inkSeq := ""
 	if bodyInk != "" {
 		// Every transcript row passes through this one style, so this is where
 		// the page's ink belongs: a run that already carries a colour keeps it,
-		// and only the unstyled ones — command output, shell tails, the user's
-		// own words — get the theme's foreground.
+		// and only the unstyled ones — command output, shell tails — get the
+		// theme's foreground. A user turn carries its own plate and ink.
 		wrapStyle = wrapStyle.Foreground(lipgloss.Color(bodyInk))
 		// The same foreground as the escape sequence reink re-emits after every
 		// inner reset. Render a sentinel and keep the prefix so the sequence
@@ -5425,7 +5447,11 @@ func (m *fullModel) render() {
 			m.liveMemo[liveIdx].ink == inkSeq && m.liveMemo[liveIdx].disp == disp {
 			bl, pl = m.liveMemo[liveIdx].lines, m.liveMemo[liveIdx].plain
 		} else {
-			bl = strings.Split(reink(wrapStyle.Render(disp), inkSeq), "\n")
+			reinkSeq := inkSeq
+			if plateInk := userPlateInkSeq(); plateInk != "" && strings.Contains(disp, plateInk) {
+				reinkSeq = plateInk + inkSeq
+			}
+			bl = strings.Split(reink(wrapStyle.Render(disp), reinkSeq), "\n")
 			pl = plainLinesOf(bl)
 			e := liveMemoEntry{w: w, ink: inkSeq, disp: disp, lines: bl, plain: pl}
 			if liveIdx < len(m.liveMemo) {
@@ -5878,6 +5904,11 @@ func tuiFull(args []string) error {
 	}
 
 	r := newTabbedModel(appInst, sid, wantMode, *dir, *db, *logLevel)
+	// The renderer parks the cursor on the last row of every frame; rewriting
+	// that CUP to the composer's caret is what keeps the terminal's IME
+	// candidate window at the input field instead of the bottom of the screen.
+	imeOut := newIMECursorWriter(os.Stdout)
+	r.imeCursor = imeOut
 	// The strip is the program now: every tab is one conversation on it, and a
 	// second /new does not take the first one's screen away from it.
 	// Cell motion, not all-motion: mode 1003 reports every cell the pointer
@@ -5886,7 +5917,7 @@ func tuiFull(args []string) error {
 	// in the composer as coordinate soup and the wheel jumped the transcript.
 	// Drags and the wheel still arrive; the strip's hover × degrades to the
 	// active tab's ×, and closing a tab never depended on hover (see clickStrip).
-	p := tea.NewProgram(r, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(r, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithOutput(imeOut))
 	r.attach(p)
 	// A full-screen session lives long enough to keep a schedule, so this is where the
 	// stored jobs start firing — and the notifier goes in first, so the very first

@@ -74,6 +74,19 @@ func applyInputPlate(dark bool) {
 		inputPlateBG, inputPlateInk = lipgloss.Color("#D7D7D7"), lipgloss.Color("#1C1C1C")
 	}
 	inputPlate = inputPlate.Background(inputPlateBG).Foreground(inputPlateInk)
+	applyUserPlate()
+}
+
+// applyUserPlate swaps the slab behind the user's own words between the same two
+// shades as the composer plate. It follows the plate because the board is the
+// same one either way: the user's words sit on the field that produced them.
+func applyUserPlate() {
+	if plateDark {
+		userPlateBG, userPlateInk = inputPlateBGDark, inputPlateInkDark
+	} else {
+		userPlateBG, userPlateInk = lipgloss.Color("#D7D7D7"), lipgloss.Color("#1C1C1C")
+	}
+	userPlate = userPlate.Background(userPlateBG).Foreground(userPlateInk).Padding(0, 1).Bold(true)
 }
 
 // The tool chip's two ink points. Light canvases keep pure white; a dark one

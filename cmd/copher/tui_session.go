@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/charmbracelet/lipgloss"
 )
 
 func (m *fullModel) switchToSession(sid, label string) {
@@ -304,6 +306,40 @@ type statusNotice struct {
 // conversation and pushes real content out of view.
 // echoTurn is what the transcript shows for a message about to be sent: the text
 // plus one line per attachment, because a picture has nothing else to say.
+// renderUserTurn paints one submitted user turn as a single grey slab:
+// ">_ " in the plate's own ink, then the user's own words in the same ink. The
+// marker and the words share one colour and one background so the slab reads
+// as one block against the thought and answer below it. The width is capped
+// like every other transcript row so a long message wraps inside the plate,
+// not past the terminal edge.
+func renderUserTurn(body string) string {
+	plate := userPlate.Width(max(20, transcriptWidth))
+	mark := lipgloss.NewStyle().Foreground(userPlateInk).Bold(true).Render(">_")
+	out := plate.Render(mark + " " + body)
+	// The marker's own reset wipes the plate's background for everything that
+	// follows it. Put the slab's ink back after every reset so the marker and
+	// the words sit on the same unbroken grey board.
+	seq := userPlateInkSeq()
+	if seq != "" {
+		out = strings.ReplaceAll(out, "\x1b[0m", "\x1b[0m"+seq)
+		out = strings.TrimSuffix(out, "\x1b[0m"+seq)
+	}
+	return out
+}
+
+// userPlateInkSeq is the bare SGR (no padding, no text) that paints the user
+// plate's background and ink. Read from the live style so a theme or plate
+// swap lands on the next frame.
+func userPlateInkSeq() string {
+	styled := lipgloss.NewStyle().Background(userPlateBG).Render("X")
+	if k := strings.Index(styled, "\x1b["); k >= 0 {
+		if j := strings.IndexByte(styled[k:], 'm'); j > 0 {
+			return styled[k : k+j+1]
+		}
+	}
+	return ""
+}
+
 func (m *fullModel) echoTurn(text string) string {
 	if len(m.attachments) == 0 {
 		return text

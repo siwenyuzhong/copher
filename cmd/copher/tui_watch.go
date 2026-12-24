@@ -64,7 +64,7 @@ func (m *fullModel) interceptInstantSkills(text string) (rest string, fired bool
 // stopped meaning anything seconds after it was drawn.
 func (m *fullModel) fireWatchTask(full string) {
 	sid, busy, start := m.sid, m.busy, m.turnStart
-	echo := userStyle.Render("You › 任务观察（即时统计）") + " " + full
+	echo := renderUserTurn("任务观察（即时统计） " + full)
 	m.watchTail = append(m.watchTail, ephemeralBlock{body: echo, at: time.Now()})
 	m.render()
 	go func() {

@@ -50,7 +50,7 @@ func overlayModel(t *testing.T) *fullModel {
 	m := newFullModel(a, meta.ID, dir, db, "")
 	m.width, m.height = 120, 44
 	m.ready = true
-	m.push("You › 上一次的问题")
+	m.push(">_ 上一次的问题")
 	m.push("Copher › 上一次的回答")
 	return m
 }

@@ -43,7 +43,7 @@ func blocksFromMessage(msg *core.Message, open bool, dur time.Duration, width in
 			body += strings.Join(files, "\n")
 		}
 		if body != "" {
-			out = append(out, tb{body: userStyle.Render("You ›") + " " + body})
+			out = append(out, tb{body: renderUserTurn(body)})
 		}
 	case core.RoleAssistant:
 		// A finished turn's answer is framed as one conclusion card, the same
