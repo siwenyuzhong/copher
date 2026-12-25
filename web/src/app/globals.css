@@ -179,6 +179,85 @@ html[data-wallpaper-b] [data-wallpaper-zone="b"].wallpapered.composer-strip {
   .composer-column--float {
     width: min(100%, calc((var(--chat-col-w, 200%) + var(--panel-col-w, 0px)) / 2));
   }
+  /* MyGo 桌面壳：新对话/新任务的初始输入框再放大些（约占 B+C 宽的 72%），
+     高度也加高；仅作用于 data-mygo，Tauri 与浏览器保持原尺寸。 */
+  html[data-mygo] .composer-column--float {
+    width: min(100%, calc((var(--chat-col-w, 200%) + var(--panel-col-w, 0px)) * 0.72));
+  }
+}
+
+/* 模型 logo 保留 OpenRouter 原始彩色，深浅主题下都清楚可辨 */
+
+/* MyGo 输入框：发送按钮改向上箭头、模型芯片贴到发送按钮左侧、工作目录挪到下方一行 */
+html[data-mygo] .composer-send-label {
+  display: none;
+}
+html[data-mygo] .composer-send-icon {
+  display: block;
+}
+html[data-mygo] .composer-send {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 9px;
+}
+html[data-mygo] .mygo-send-model {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 2px;
+}
+html[data-mygo] .mygo-send-model .mygo-model-row {
+  display: none;
+}
+/* 输入框内模型选择不要边线，只留图标、名称和下拉箭头；宽度随文字收缩，紧贴发送按钮 */
+html[data-mygo] .mygo-model-select {
+  border: none;
+  background: transparent;
+}
+html[data-mygo] .mygo-model-select:hover,
+html[data-mygo] .mygo-model-select:focus {
+  border: none;
+  background: transparent;
+}
+html[data-mygo] .mygo-directory-row {
+  display: inline-flex !important;
+}
+/* 输入框内的那份工作目录在 MyGo 下隐藏，只保留下方那一份 */
+html[data-mygo] .mygo-inline-directory {
+  display: none !important;
+}
+html[data-mygo] .mygo-model-row {
+  display: none;
+}
+html[data-mygo] .composer-strip--float textarea {
+  min-height: 112px;
+  max-height: 240px;
+}
+/* 浮动态下输入框下方只留工作目录和权限档位，靠左对齐，不再换行挤占卡片 */
+html[data-mygo] .composer-strip--float .mygo-composer-meta {
+  gap: 6px;
+}
+html[data-mygo] .composer-strip--float .mygo-directory-row {
+  min-width: 0;
+}
+/* 窗口缩到最窄时（< md）工作目录芯片仍要露出来，否则下方只剩权限下拉 */
+html[data-mygo] .mygo-directory-chip {
+  display: inline-flex !important;
+}
+/* 窄窗口：工作目录与权限下拉各占一半。MyGo 下模型行和用量条在窄屏都隐藏，
+   meta 行只剩这两项；flex-basis:0 让它们平分除间隙外的可用宽度。 */
+@media (max-width: 767px) {
+  html[data-mygo] .mygo-composer-meta > .mygo-directory-row,
+  html[data-mygo] .mygo-composer-meta > .mygo-mode-chip {
+    flex: 1 1 0;
+    width: 0;
+    min-width: 0;
+    max-width: none;
+  }
+  html[data-mygo] .mygo-composer-meta > .mygo-directory-row > .mygo-directory-chip {
+    width: 100%;
+    max-width: none;
+  }
 }
 
 /* A 区（左侧任务栏）走 DeepSeek 首页那条侧栏的路子：半透明浅底 + 毛玻璃。

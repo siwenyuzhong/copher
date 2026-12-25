@@ -24,6 +24,8 @@ import { isDesktopNative } from "@/lib/desktop";
 import { gatewayDefaults, type GatewayDefaults } from "@/components/freetokens/api";
 import { maskSecret } from "@/components/freetokens/ui";
 import { fmtCost, fmtTokens, prettyJSON, shortRef, truncate } from "@/lib/format";
+import { loadModelIcons, resolveModelIcon, saveModelIcons } from "@/lib/model-icons";
+import { ModelIconBadge, ModelIconPicker } from "../ModelIconPicker";
 import { useFetch } from "@/lib/useFetch";
 import { useStore } from "@/store/useStore";
 import type { Key } from "@/lib/i18n";
@@ -304,6 +306,17 @@ export function ModelsPanel() {
   const patchSession = useStore((s) => s.patchSession);
   const toast = useStore((s) => s.toast);
   const refreshModels = useStore((s) => s.refreshModels);
+  // 每条模型的图标配置存在本地浏览器，按 ref 索引；不污染服务端的 models.json。
+  const [iconMap, setIconMap] = useState<Record<string, string>>(() => loadModelIcons());
+  function setIcon(ref: string, value: string) {
+    setIconMap((prev) => {
+      const next = { ...prev };
+      if (value) next[ref] = value;
+      else delete next[ref];
+      saveModelIcons(next);
+      return next;
+    });
+  }
 
   // 会话没单独选模型时它跟随服务默认，所以"在用"的是解析出来的那一个，不是 current.model 字面值。
   // 草稿期认的是 draft 选中的那个：输入框那颗芯片显示的就是它，两处得说同一件事。
@@ -605,6 +618,13 @@ export function ModelsPanel() {
 
       {adding ? (
         <div className={cn(panelCls, "anim-rise space-y-2 px-2 py-2")}>
+          <Field label={t("models.icon")} hint={t("models.iconHint")}>
+            <ModelIconPicker
+              value={iconMap[`${form.provider.trim().toLowerCase()}/${form.model.trim()}`] || ""}
+              refKey={`${form.provider.trim().toLowerCase()}/${form.model.trim()}`}
+              onChange={(v) => setIcon(`${form.provider.trim().toLowerCase()}/${form.model.trim()}`, v)}
+            />
+          </Field>
           <div className="grid grid-cols-2 gap-2">
             <Field label={t("models.provider")}>
               <ComboInput
@@ -736,6 +756,7 @@ export function ModelsPanel() {
               >
                 <div className="flex items-center gap-1.5">
                   <Chev open={isOpen} />
+                  <ModelIconBadge src={resolveModelIcon(m.ref, iconMap)?.src} alt={resolveModelIcon(m.ref, iconMap)?.label} size={16} />
                   <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-fg" title={m.ref}>
                     {shortRef(m.ref)}
                   </span>
@@ -832,6 +853,13 @@ export function ModelsPanel() {
 
                 {editingRef === m.ref ? (
                   <div className="anim-rise space-y-2 border-t border-line pt-2" onClick={(e) => e.stopPropagation()}>
+                    <Field label={t("models.icon")} hint={t("models.iconHint")}>
+                      <ModelIconPicker
+                        value={iconMap[m.ref] || ""}
+                        refKey={m.ref}
+                        onChange={(v) => setIcon(m.ref, v)}
+                      />
+                    </Field>
                     <div className="grid grid-cols-2 gap-2">
                       <Field label={t("models.provider")}>
                         <ComboInput

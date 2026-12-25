@@ -372,7 +372,7 @@ func (s *Server) publicAsset(path string) bool {
 	case "/", "/index.html":
 		return true
 	}
-	if strings.HasPrefix(path, "/ui/") || strings.HasPrefix(path, "/_next/") || strings.HasPrefix(path, "/bot-icons/") {
+	if strings.HasPrefix(path, "/ui/") || strings.HasPrefix(path, "/_next/") || strings.HasPrefix(path, "/bot-icons/") || strings.HasPrefix(path, "/model-icons/") {
 		return true
 	}
 	return s.uiAssets[path]
@@ -742,6 +742,16 @@ func (s *Server) registerUI(m *http.ServeMux) {
 
 	// Next.js 静态导出把 public/ 下的文件放在站点根上；内置 Bot 图标走 /bot-icons/*。
 	// 这类文件没有内容哈希，不设 immutable 长缓存，免得换图标后浏览器还显示旧的。
+	// 内置的厂商模型 logo 走 /model-icons/*，同样来自 public/。
+	m.HandleFunc("GET /model-icons/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("path")
+		if name == "" || strings.Contains(name, "..") {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			return
+		}
+		serve(w, r, "model-icons/"+name, false)
+	})
+
 	m.HandleFunc("GET /bot-icons/{path...}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("path")
 		if name == "" || strings.Contains(name, "..") {

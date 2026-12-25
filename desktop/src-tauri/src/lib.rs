@@ -614,7 +614,7 @@ fn open(app: &AppHandle, url: WebviewUrl, title: &str, hide_title: bool) -> Resu
     }
     let builder = WebviewWindowBuilder::new(app, "main", url)
         .title(title)
-        .inner_size(1240.0, 820.0)
+        .inner_size(1323.0, 716.0)
         .min_inner_size(760.0, 480.0)
         // Tauri's own drag-drop handler swallows file drops before the page sees
         // them; the composer takes files through HTML5 drop, so the webview must

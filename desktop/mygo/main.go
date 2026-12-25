@@ -28,7 +28,7 @@ import (
 // appVersion is the version stamped into the window title and the `?v=` cache
 // buster. Keep it in sync with the root module's version; there is deliberately
 // no import from the root module so this stays an independent build.
-const appVersion = "1.10.0"
+const appVersion = "1.10.2"
 
 func main() {
 	// Resolve the app's own state directory before anything else: every file
@@ -110,8 +110,8 @@ func main() {
 
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Copher Pure",
-			Width:     1200,
-			Height:    800,
+			Width:     1323,
+			Height:    716,
 			MinWidth:  640,
 			MinHeight: 480,
 			// Hidden-inset puts the macOS traffic lights on top of the page,

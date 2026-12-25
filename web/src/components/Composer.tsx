@@ -1,13 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, CircleAlert, Cpu, Loader, Minimize2, Paperclip, Quote, Sparkles, Square, Timer, X, Zap } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronUp, CircleAlert, Cpu, Loader, Minimize2, Paperclip, Quote, Sparkles, Square, Timer, X, Zap } from "lucide-react";
+import { createPortal } from "react-dom";
 import { cn, inputCls, Pill, Spin } from "./ui";
 import { UsageBar } from "./UsageBar";
 import { api } from "@/lib/api";
-import { chooseWorkspace, isDesktopNative } from "@/lib/desktop";
+import { chooseWorkspace, isDesktopNative, isMyGoShell } from "@/lib/desktop";
 import { buildMentionBrief, groupDialogFor, mentionHandle, mentionedMembers, type MemberRole } from "@/lib/workgroup";
 import { gatewayModelSources } from "@/components/freetokens/api";
+import { loadModelIcons, resolveModelIcon } from "@/lib/model-icons";
+import { ModelIconBadge } from "./ModelIconPicker";
 import { useStore } from "@/store/useStore";
 import type { AttachmentDraft, SkillInfo } from "@/lib/types";
 
@@ -75,6 +78,29 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   // /api/config 带回的新的。浏览器里没这条路，所以不给入口。
   const [desktop, setDesktop] = useState(false);
   useEffect(() => setDesktop(isDesktopNative()), []);
+  // 模型页配置的图标存在本地，切页返回输入框时按 ref 实时取最新图标
+  const [iconMap, setIconMap] = useState<Record<string, string>>(() => loadModelIcons());
+  const [modelMenu, setModelMenu] = useState<{ x: number; y: number } | null>(null);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const sync = () => setIconMap(loadModelIcons());
+    window.addEventListener("focus", sync);
+    window.addEventListener("storage", sync);
+    const id = window.setInterval(sync, 800);
+    return () => {
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("storage", sync);
+      window.clearInterval(id);
+    };
+  }, []);
+  useEffect(() => {
+    if (!modelMenu) return;
+    const close = (e: MouseEvent) => {
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) setModelMenu(null);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [modelMenu]);
   // 草稿换的是这条任务的目录，不是整个 serve 的目录：换 sidecar 会把当前工作区、
   // 侧栏分组和所有在跑的会话一起搬走，而用户只是想让这一条任务写进别处。
   const changeWorkspace = () => {
@@ -289,7 +315,9 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   // 不带 location 开的草稿（包括侧栏那个「新任务」）还没有自己的目录：旧代码在这里报
   // serve -dir，用户看到的就是"默认目录已经选好了"，而它其实只是后端此刻的 cwd。
   // 草稿态只报目标目录，没有就说没有，提醒人去加一个工作区。
-  const noWorkspace = !current && !draft.location;
+  // MyGo 打包版首启可能还没建立草稿目录；这时若把输入框锁成只读，用户会看到
+  // “输入框完全打不了字”。让 MyGo 下先能输入，发送时再兜底选/建工作区。
+  const noWorkspace = !current && !draft.location && !isMyGoShell();
   // 草稿落在系统临时目录（后端没接到目录时自己也会落这里）：话写得进去，但那个目录
   // 不是用户挑的，所以状态点用警告色而不是绿色，鼠标悬停也把"用系统临时目录"说出来。
   const onScratch = !current && !!draft.location && !!scratchWorkspace && draft.location === scratchWorkspace;
@@ -367,6 +395,11 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   async function submit() {
     const body = text.trim();
     if (!body || busy || (!current && !drafting)) return;
+    if (noWorkspace) {
+      // MyGo 下允许先打字；真要发送时没有工作区就唤起选择，正文不丢。
+      changeWorkspace();
+      return;
+    }
     if (!modelReady) {
       // 引导一句就够，正文留着：清掉了才叫把用户的输入吞了
       toast(noModelTip, "error");
@@ -895,7 +928,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
                 // "选择工作区"的位置，桌面宽度仍保留状态点与点击换目录入口。
                 // 草稿还没选工作区时整行就是那个入口本身，窄屏也得露出来 —— 否则点不到它、
                 // 输入框又是只读的，手机上这条路就断了。
-                "min-w-0 max-w-[260px] items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px]",
+                "mygo-inline-directory min-w-0 max-w-[260px] items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px]",
                 noWorkspace ? "flex" : "hidden md:flex",
                 !serverUp ? "border-err/40 text-err" : noWorkspace ? "border-dashed border-err/40 text-err" : foreign || onScratch ? "border-warn/40 text-warn" : "border-line text-faint",
                 desktop && "cursor-pointer transition-colors hover:border-line-strong hover:text-fg",
@@ -966,6 +999,61 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
               等待/中断顶到整行中间，离发送按钮半个输入框远。工作区 chip 在手机端
               隐藏后这一组是行里唯一子元素，ml-auto 保证发送按钮仍贴最右。 */}
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {/* MyGo 下模型芯片贴着发送按钮左侧（原来在输入框下方），发送/等待/中断仍是最右一组 */}
+            <span className="mygo-send-model hidden" data-mygo-send-model="">
+              <button
+                type="button"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setModelMenu(modelMenu ? null : { x: rect.right, y: rect.top - 8 });
+                  if (desktop && hasCopher) void gatewayModelSources(true).then(setModelSources);
+                }}
+                title={shownModel ? modelLabel(shownModel) : t("composer.model")}
+                className="mygo-model-select flex h-7 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11.5px] text-fg transition-colors hover:bg-raised/60"
+              >
+                <ModelIconBadge
+                  src={shownModel ? resolveModelIcon(shownModel, iconMap)?.src : undefined}
+                  alt={shownModel ? modelLabel(shownModel) : undefined}
+                  size={14}
+                />
+                <span className="truncate">{shownModel ? modelLabel(shownModel) : "—"}</span>
+                <ChevronDown size={11} className="shrink-0 text-faint" />
+              </button>
+              {modelMenu && createPortal(
+                <div
+                  ref={modelMenuRef}
+                  className="mygo-model-menu fixed z-[80] min-w-[220px] max-w-[380px] overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface p-1 shadow-raise"
+                  style={{
+                    right: Math.max(8, window.innerWidth - modelMenu.x),
+                    // 菜单贴着模型按钮向上展开，避免在窗口底部被输入框/屏幕边缘遮住。
+                    bottom: Math.max(8, window.innerHeight - modelMenu.y),
+                    maxHeight: Math.max(120, Math.min(320, modelMenu.y - 8)),
+                  }}
+                >
+                  {pickable.map((m) => {
+                    const icon = resolveModelIcon(m.ref, iconMap);
+                    return (
+                      <button
+                        key={m.ref}
+                        type="button"
+                        onClick={() => {
+                          patch({ model: m.ref });
+                          setModelMenu(null);
+                        }}
+                        className={cn(
+                          "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors hover:bg-raised",
+                          m.ref === shownModel ? "bg-accent-soft text-fg" : "text-fg",
+                        )}
+                      >
+                        <ModelIconBadge src={icon?.src} alt={icon?.label} size={16} />
+                        <span className="min-w-0 flex-1 truncate">{modelLabel(m.ref)}</span>
+                      </button>
+                    );
+                  })}
+                </div>,
+                document.body,
+              )}
+            </span>
             {running ? (
               <>
                 <button
@@ -993,15 +1081,54 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
             <button
               onClick={() => void submit()}
               disabled={!text.trim() || busy || (!current && !drafting) || noWorkspace}
-              className="flex h-8 shrink-0 items-center justify-center rounded-lg bg-accent px-3 text-[12.5px] font-medium text-[#fff] transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-faint disabled:text-[#fff]"
+              className="composer-send flex h-8 shrink-0 items-center justify-center rounded-lg bg-accent px-3 text-[12.5px] font-medium text-[#fff] transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-faint disabled:text-[#fff]"
+              title={t("composer.send")}
+              aria-label={t("composer.send")}
             >
-              {t("composer.send")}
+              <span className="composer-send-label">{t("composer.send")}</span>
+              <ArrowUp size={16} strokeWidth={2.4} className="composer-send-icon hidden" />
             </button>
           </div>
         </div>
       </div>
 
-      <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11.5px] lg:gap-2">
+      <div className="mygo-composer-meta mt-1.5 flex flex-wrap items-center gap-1 text-[11.5px] lg:gap-2">
+        <span className="mygo-directory-row hidden" data-mygo-directory-row="">
+          <span
+            role={desktop ? "button" : undefined}
+            onClick={desktop ? changeWorkspace : undefined}
+            title={
+              noWorkspace
+                ? t("composer.pickWorkspace")
+                : foreign
+                  ? `${t("composer.foreignWorkspace")} · ${shownDir}`
+                  : desktop
+                    ? `${onScratch ? t("composer.scratchWorkspace") + " · " : ""}${t("nav.changeWorkspace")}`
+                    : onScratch
+                      ? t("composer.scratchWorkspace")
+                      : shownDir
+            }
+            className={cn(
+              "mygo-directory-chip min-w-0 max-w-[360px] items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px]",
+              noWorkspace ? "flex" : "hidden md:flex",
+              !serverUp ? "border-err/40 text-err" : noWorkspace ? "border-dashed border-err/40 text-err" : foreign || onScratch ? "border-warn/40 text-warn" : "border-line text-faint",
+              desktop && "cursor-pointer transition-colors hover:border-line-strong hover:text-fg",
+            )}
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                !serverUp ? "bg-err" : noWorkspace ? "bg-err" : foreign || onScratch ? "bg-warn" : running ? "bg-accent animate-pulse" : "bg-ok",
+              )}
+            />
+            <span className={cn("min-w-0 truncate", !noWorkspace && "font-mono")}>
+              {noWorkspace
+                ? t("composer.pickWorkspace")
+                : shownDir.split("/").filter(Boolean).slice(-2).join("/") || "/"}
+            </span>
+          </span>
+        </span>
+        <span className="mygo-model-row" data-mygo-model-row="">
         <SelectChip
           icon={<Cpu size={11} />}
           value={shownModel}
@@ -1019,6 +1146,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
             </option>
           ))}
         </SelectChip>
+        </span>
 
         {modelReady ? null : (
           <button
@@ -1040,7 +1168,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
           value={modeVal}
           onChange={(m) => patch({ mode: m })}
           title={t("composer.mode")}
-          className="min-w-0 flex-1 md:w-[104px] md:flex-none lg:w-[124px] xl:w-[136px]"
+          className="mygo-mode-chip min-w-0 flex-1 md:w-[104px] md:flex-none lg:w-[124px] xl:w-[136px]"
           valueClassName={modeVal === "fullAccess" ? "text-err" : undefined}
         >
           {MODES.map((m) => (
