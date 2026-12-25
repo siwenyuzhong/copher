@@ -34,6 +34,10 @@ export interface ShownGroup {
 // 以前它们落在各自的目录分类里，于是任务历史那一整段底下只有「当前任务」，
 // 一跑完就滑到上面去了——历史反倒不在「历史」里。
 export const HISTORY_TASKS = "history-tasks";
+// 「没选工作区」的新任务落在服务端临时目录（scratchWorkspace），其 projectID 会按
+// serve 所在项目推导，于是跟那个项目的其它会话混进同一个目录分类。给它们单独一个
+// 「临时会话」分类，按 location 识别后从目录分类里摘出来。
+export const TEMP_SESSIONS = "temp-sessions";
 
 export function byNewest(a: Session, b: Session): number {
   // 运行中的会话用 createdAt 固定排序：并发执行时 updatedAt 被事件流不断刷新，
@@ -64,8 +68,11 @@ export function buildSessionGroups(opts: {
   // 这类目录不参与组名推导：会话是按 projectID 摞在一起的，一条临时目录的会话会把
   // 同项目其余几十条的公共祖卡拉到根上，分类名于是变成孤零零一个「/」。
   scratchWorkspace?: string;
+  tempLabel?: string;
 }): ShownGroup[] {
   const { sessions, views, workdir, query, pinnedLabel, archivedLabel } = opts;
+  const tempLabel = opts.tempLabel || "临时会话";
+  const scratch = opts.scratchWorkspace || "";
   const ambientLabel = opts.ambientLabel || "唤醒模式";
   const scheduledLabel = opts.scheduledLabel || "定时任务";
   const currentLabel = opts.currentLabel || "当前任务";
@@ -98,6 +105,8 @@ export function buildSessionGroups(opts: {
   const archived: Session[] = [];
   const ambient: Session[] = [];
   const scheduled: Session[] = [];
+  const temp: Session[] = [];
+  let hasScratch = false;
   // 正在执行的会话（running/waiting）统一抽到最顶部的「当前任务」：执行完回到
   // idle/error 自然落回各自的置顶/目录分类，不需要额外记录归属。
   // 运行中优先于置顶和归档——否则一条正在跑的置顶任务会同时出现在两处，反而分散。
@@ -131,6 +140,14 @@ export function buildSessionGroups(opts: {
       scheduled.push(s);
       continue;
     }
+    // 点「新对话」没自己选工作区时，草稿把 scratchWorkspace 写进 location；
+    // 后端没有把这段路径反推成独立 project，而是留在 serve 项目的租户下。
+    // 按路径认出它们，归到「临时会话」而不是那个项目的目录分类。
+    if (scratch && s.location && s.location === scratch) {
+      hasScratch = true;
+      temp.push(s);
+      continue;
+    }
     const key = s.groupID || s.projectID || s.location || "default";
     const list = byProject.get(key);
     if (list) list.push(s);
@@ -139,7 +156,6 @@ export function buildSessionGroups(opts: {
 
   // 组名与组目录都只看「真工作区」：系统临时目录不参与，否则一条落在
   // /var/folders 的会话会把同项目其它几十条的公共祖卡拉到根上。
-  const scratch = opts.scratchWorkspace || "";
   // 整组都落在临时目录里时留空，让调用方退回 workdir/短 id：临时目录的末段
   // 是一串随机字符，当项目名比不显示更糟。
   const groupDirs = (list: Session[]): string[] =>
@@ -153,6 +169,10 @@ export function buildSessionGroups(opts: {
     if (workdir) return { label: baseName(workdir), title: workdir };
     return { label: shortRef(key) || key, title: key };
   }
+
+  // 临时目录的会话已在第一遍直接摘进 temp，不会进入 byProject；
+  // 这样组名和目录也只看真工作区，serve 项目的目录分类不会再被临时路径污染。
+  if (hasScratch) temp.sort(byNewest);
 
   const projects: ShownGroup[] = [];
   for (const [key, list] of byProject) {
@@ -179,6 +199,15 @@ export function buildSessionGroups(opts: {
     out.push({ key: "pinned", label: pinnedLabel, title: "", dir: workdir, list: pinned });
   }
   out.push(...projects);
+  if (hasScratch) {
+    out.push({
+      key: TEMP_SESSIONS,
+      label: tempLabel,
+      title: scratch || tempLabel,
+      dir: scratch || workdir,
+      list: temp,
+    });
+  }
   if (ambient.length) {
     ambient.sort(byNewest);
     const dir = commonAncestor(ambient.map((s) => s.location)) || workdir;
@@ -222,7 +251,8 @@ export function isWorkspaceGroup(g: ShownGroup): boolean {
     g.key !== JOB_SCHEDULED_GROUP &&
     g.key !== ARCHIVED &&
     g.key !== HISTORY_START &&
-    g.key !== HISTORY_TASKS
+    g.key !== HISTORY_TASKS &&
+    g.key !== TEMP_SESSIONS
   );
 }
 
@@ -280,6 +310,8 @@ export function buildSidebarGroups(opts: Parameters<typeof buildSessionGroups>[0
   // 一条跑完的任务挂在「任务历史」下，不再同时出现在目录分类里。
   const ws = workspaceGroups(refs, groups);
   const history = groups.filter((g) => !isWorkspaceGroup(g));
+  // 「临时会话」是独立分类，和目录分类同级地排在「历史任务」下，不参与工作区合并。
+  const temp = history.find((g) => g.key === TEMP_SESSIONS);
   // 「历史任务」底下再按工作区分一层：以前二十几条跑完的任务混在一摞里，看不出哪条
   // 属于哪个目录。子分组的 key 用目录本身，label 复用目录末段，与工作区那边同一套名字。
   // 目录下没有跑完的会话就不出这一层，免得空壳把列表撑长。
@@ -319,8 +351,9 @@ export function buildSidebarGroups(opts: Parameters<typeof buildSessionGroups>[0
     { key: HISTORY_START, label: opts.historyLabel, title: "", dir: opts.workdir, list: [] },
     // 历史任务按工作区拆开，组头自带「+」，目录能点进去新建，与原来的目录分类同款。
     ...historyTasks,
+    ...(temp ? [temp] : []),
     // 「置顶」是用户的显式选择，排在当前任务与历史任务之下。
     ...history.filter((g) => g.key === "pinned"),
-    ...history.filter((g) => g.key !== CURRENT_TASKS && g.key !== "pinned"),
+    ...history.filter((g) => g.key !== CURRENT_TASKS && g.key !== "pinned" && g.key !== TEMP_SESSIONS),
   ];
 }

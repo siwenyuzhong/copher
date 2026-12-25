@@ -32,7 +32,7 @@ import { useGatewayUp } from "./freetokens";
 import { api } from "@/lib/api";
 import { ambientOpenTasks, canPickWorkspaceDir, isDesktopNative, onTasksRefresh, onWakeWatchdog, signalTaskDeleted, signalTasksRefresh } from "@/lib/desktop";
 import { fmtWhen } from "@/lib/format";
-import { AMBIENT_WAKE_GROUP, JOB_SCHEDULED_GROUP, ARCHIVED, CURRENT_TASKS, HISTORY_START, WORKSPACES_START, buildSidebarGroups } from "@/lib/sessionGroups";
+import { AMBIENT_WAKE_GROUP, JOB_SCHEDULED_GROUP, ARCHIVED, CURRENT_TASKS, HISTORY_START, WORKSPACES_START, TEMP_SESSIONS, buildSidebarGroups } from "@/lib/sessionGroups";
 import type { ShownGroup } from "@/lib/sessionGroups";
 import { COLLAPSED_KEY, readJSON, useStore } from "@/store/useStore";
 import type { Session } from "@/lib/types";
@@ -222,6 +222,7 @@ export function Sidebar() {
         workspacesLabel: t("session.workspaces"),
         historyLabel: t("session.history"),
         historyTasksLabel: t("session.historyTasks"),
+        tempLabel: t("session.tempSessions"),
         scratchWorkspace,
         // 群任务会话不在 A 区的任何分组里出现：它们属于中部的工作群区。
         excludeIDs: groupSessionIDs(),
@@ -368,7 +369,7 @@ export function Sidebar() {
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
               {/* 分类头部的 + 按钮：在这组自己的工作目录下新建任务，而不是当前
                   serve 的那个。stopPropagation 防止触发分类的折叠点击。 */}
-              {g.key !== AMBIENT_WAKE_GROUP && g.key !== JOB_SCHEDULED_GROUP ? (
+              {g.key !== AMBIENT_WAKE_GROUP && g.key !== JOB_SCHEDULED_GROUP && g.key !== TEMP_SESSIONS ? (
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
