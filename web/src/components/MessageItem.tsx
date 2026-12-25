@@ -277,8 +277,8 @@ export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter
           <span className="font-medium text-muted">{head.agent || "assistant"}</span>
           {head.model ? (
             <span className="flex items-center gap-1 font-mono" title={resolveModelIcon(head.model, iconMap)?.label}>
-              {shortRef(head.model)}
               <ModelIconBadge src={resolveModelIcon(head.model, iconMap)?.src} alt={resolveModelIcon(head.model, iconMap)?.label} size={12} />
+              {shortRef(head.model)}
             </span>
           ) : null}
           <span className="opacity-0 transition-opacity group-hover/msg:opacity-100">{fmtWhen(head.createdAt)}</span>
@@ -381,8 +381,8 @@ export function ProcessTimeline({ nodes, live }: { nodes: TurnNode[]; live: bool
           <span className="font-medium text-muted">{n.msg.agent || "assistant"}</span>
           {n.msg.model ? (
             <span className="flex items-center gap-1 font-mono" title={resolveModelIcon(n.msg.model, iconMap)?.label}>
-              {shortRef(n.msg.model)}
               <ModelIconBadge src={resolveModelIcon(n.msg.model, iconMap)?.src} alt={resolveModelIcon(n.msg.model, iconMap)?.label} size={12} />
+              {shortRef(n.msg.model)}
             </span>
           ) : null}
         </div>,

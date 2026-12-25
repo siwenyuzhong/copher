@@ -878,7 +878,44 @@ func (s *Server) vcsLog(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"commits": commits})
+	hidden, err := s.d.Store.ListHiddenVcsCommits(r.Context(), s.tenant(r), repo.Root)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	shown := make([]vcs.Commit, 0, len(commits))
+	for _, c := range commits {
+		if hidden[c.Hash] {
+			continue
+		}
+		shown = append(shown, c)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"commits": shown, "hidden": len(commits) - len(shown)})
+}
+
+// deleteVcsCommit hides one commit from the Git page's history. It deliberately
+// does not touch the repository: the hash is only remembered per tenant and repo
+// so the log stays clean while git history stays intact.
+func (s *Server) deleteVcsCommit(w http.ResponseWriter, r *http.Request) {
+	repo := s.vcsRepo(w, r)
+	if repo == nil {
+		return
+	}
+	var body struct {
+		Hash string `json:"hash"`
+	}
+	if !s.decode(w, r, &body) {
+		return
+	}
+	if body.Hash == "" {
+		s.bad(w, "commit hash is required")
+		return
+	}
+	if err := s.d.Store.HideVcsCommit(r.Context(), s.tenant(r), repo.Root, body.Hash); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hidden": body.Hash})
 }
 
 func (s *Server) vcsSnapshot(w http.ResponseWriter, r *http.Request) {

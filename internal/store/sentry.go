@@ -95,3 +95,18 @@ func (s *SQLite) SentrySessionRound(ctx context.Context, sessionID string) (int,
 	}
 	return round, unixSec(last), nil
 }
+
+// DeleteSentryEvent removes one trail row within the tenant's scope. Deleting a
+// row also frees the session from the nudge count it contributed, which is what
+// a person expects when they clear a stale record.
+func (s *SQLite) DeleteSentryEvent(ctx context.Context, projectID, id string) error {
+	if id == "" {
+		return fmt.Errorf("store: sentry event needs an id")
+	}
+	if projectID == "" {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM sentry_events WHERE id=?`, id)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sentry_events WHERE project_id=? AND id=?`, projectID, id)
+	return err
+}

@@ -254,6 +254,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/sentry", s.sentryState)
 	m.HandleFunc("PATCH /api/sentry", s.patchSentry)
 	m.HandleFunc("POST /api/sentry/run", s.sentryRun)
+	m.HandleFunc("DELETE /api/sentry/events/{id}", s.deleteSentryEvent)
 
 	// 唤醒模式的常驻开关：状态、文本判定、任务创建与进度查询。
 	m.HandleFunc("GET /api/ambient", s.ambientState)
@@ -267,6 +268,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/vcs/status", s.vcsStatus)
 	m.HandleFunc("GET /api/vcs/diff", s.vcsDiff)
 	m.HandleFunc("GET /api/vcs/log", s.vcsLog)
+	m.HandleFunc("DELETE /api/vcs/log", s.deleteVcsCommit)
 	m.HandleFunc("POST /api/vcs/snapshot", s.vcsSnapshot)
 	m.HandleFunc("POST /api/vcs/push", s.vcsPush)
 	m.HandleFunc("POST /api/vcs/push-only", s.vcsPushOnly)

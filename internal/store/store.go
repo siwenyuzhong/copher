@@ -163,7 +163,14 @@ type Store interface {
 	// is how a bot that keeps finding the same list stays bounded across restarts.
 	SaveSentryEvent(ctx context.Context, e core.SentryEvent) error
 	ListSentryEvents(ctx context.Context, projectID string, limit int) ([]core.SentryEvent, error)
+	DeleteSentryEvent(ctx context.Context, projectID, id string) error
 	SentrySessionRound(ctx context.Context, sessionID string) (int, time.Time, error)
+
+	// Hidden Git commits: a log entry the person dismissed from the Git page.
+	// The repository stays untouched; this only remembers which hashes not to show.
+	HideVcsCommit(ctx context.Context, projectID, repoRoot, hash string) error
+	ListHiddenVcsCommits(ctx context.Context, projectID, repoRoot string) (map[string]bool, error)
+	UnhideVcsCommit(ctx context.Context, projectID, repoRoot, hash string) error
 
 	// The undo journal. A group is one mutating batch's net effect on the files it
 	// touched; head is the newest group still applied.

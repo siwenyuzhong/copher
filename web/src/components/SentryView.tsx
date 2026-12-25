@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Radar, ShieldCheck, ShieldOff } from "lucide-react";
+import { Radar, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
 import { cn, EmptyState, Pill, Spinner } from "./ui";
+import { ConfirmPopover } from "./ConfirmPopover";
 import { api } from "@/lib/api";
 import { isDesktopNative } from "@/lib/desktop";
 import { fmtWhen } from "@/lib/format";
@@ -91,6 +92,9 @@ export function SentryPanel() {
   // 桌面原生壳里标题与开关都上顶栏那颗槽位（与 C 区面板标题同一水平），
   // 这一页就不自带宽 40px 的那条。浏览器与手机壳没有槽位，仍用自带的那条。
   const [desktop, setDesktop] = useState(false);
+  const [confirmID, setConfirmID] = useState<string | null>(null);
+  const [confirmEl, setConfirmEl] = useState<HTMLElement | null>(null);
+  const [deleting, setDeleting] = useState(false);
   useEffect(() => setDesktop(isDesktopNative()), []);
 
   const reload = useCallback(async () => {
@@ -136,6 +140,20 @@ export function SentryPanel() {
   // 留痕里的会话可能已经删了：那时不跳转，但仍要把当时的标题留着当凭证。
   const known = new Set(sessions.map((s) => s.id));
   const events = state?.events ?? [];
+
+  const removeEvent = useCallback(async (id: string) => {
+    setDeleting(true);
+    setConfirmID(null);
+    try {
+      await api(`/api/sentry/events/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await reload();
+      useStore.getState().toast(t("sentry.deleted"));
+    } catch (e) {
+      useStore.getState().toast(String((e as Error)?.message || e), "error");
+    } finally {
+      setDeleting(false);
+    }
+  }, [reload, t]);
 
   return (
     <section data-wallpaper-zone="c" className="wallpapered flex h-full min-h-0 flex-col bg-zone-b" aria-label={t("nav.sentry")}>
@@ -195,7 +213,14 @@ export function SentryPanel() {
               ) : (
                 <ul className="mt-2 space-y-1">
                   {events.map((e: SentryEvent) => (
-                    <li key={e.id}>
+                    <li
+                      key={e.id}
+                      className={cn(
+                        "group relative rounded-lg border border-line px-2.5 py-2 transition-colors",
+                        known.has(e.sessionID) ? "hover:bg-raised/60" : "opacity-70",
+                      )}
+                    >
+                      <div className="flex items-end gap-1.5">
                       <button
                         onClick={() => {
                           if (!known.has(e.sessionID)) return;
@@ -205,10 +230,8 @@ export function SentryPanel() {
                         }}
                         title={known.has(e.sessionID) ? t("sentry.openSession") : t("sentry.sessionGone")}
                         className={cn(
-                          "w-full rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors",
-                          known.has(e.sessionID)
-                            ? "hover:border-line hover:bg-raised/60"
-                            : "cursor-default opacity-70",
+                          "min-w-0 flex-1 text-left",
+                          known.has(e.sessionID) ? "" : "cursor-default",
                         )}
                       >
                         <div className="flex items-center gap-1.5">
@@ -243,6 +266,31 @@ export function SentryPanel() {
                           </div>
                         ) : null}
                       </button>
+                      <button
+                        type="button"
+                        disabled={deleting}
+                        onClick={(ev) => {
+                          setConfirmID(e.id);
+                          setConfirmEl(ev.currentTarget);
+                        }}
+                        title={t("sentry.delete")}
+                        aria-label={t("sentry.delete")}
+                        className="mb-0.5 shrink-0 rounded p-1 text-faint opacity-0 transition-opacity hover:bg-raised hover:text-err group-hover:opacity-100 focus:opacity-100"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                      </div>
+                      {confirmID === e.id ? (
+                        <ConfirmPopover
+                          anchorEl={confirmEl}
+                          message={<p className="mb-2 text-[11.5px] leading-snug text-muted">{t("sentry.confirmDelete")}</p>}
+                          onCancel={() => setConfirmID(null)}
+                          onConfirm={() => void removeEvent(e.id)}
+                          cancelLabel={t("common.cancel")}
+                          deleteLabel={t("common.delete")}
+                          width={224}
+                        />
+                      ) : null}
                     </li>
                   ))}
                 </ul>

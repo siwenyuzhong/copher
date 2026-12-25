@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowUpToLine, Camera, CircleAlert, GitBranch, GitCommitHorizontal, Redo2, RefreshCw, Undo2, X } from "lucide-react";
+import { ArrowLeft, ArrowUpToLine, Camera, CircleAlert, GitBranch, GitCommitHorizontal, Redo2, RefreshCw, Trash2, Undo2, X } from "lucide-react";
 import { btn, btnGhost, btnPrimary, cn, EmptyState, inputCls, Pill, Spinner } from "../ui";
+import { ConfirmPopover } from "../ConfirmPopover";
 import { ApiError, api } from "@/lib/api";
 import { useStore } from "@/store/useStore";
 
@@ -104,6 +105,8 @@ export function VcsPanel() {
   const [pushMessage, setPushMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [forceAsk, setForceAsk] = useState<{ kind: "undo" | "redo"; message: string } | null>(null);
+  const [confirmHash, setConfirmHash] = useState<string | null>(null);
+  const [confirmEl, setConfirmEl] = useState<HTMLElement | null>(null);
 
   const status = useVcsFetch<VcsStatusInfo>(sess("/api/vcs/status"));
   const diff = useVcsFetch<VcsDiff>(
@@ -120,6 +123,20 @@ export function VcsPanel() {
   };
 
   const load = tab === "status" ? status : tab === "diff" ? diff : log;
+
+  async function removeCommit(hash: string) {
+    setBusy(true);
+    setConfirmHash(null);
+    try {
+      await api(sess("/api/vcs/log"), { method: "DELETE", body: { hash } });
+      log.reload();
+      toast(t("vcs.deletedLog"));
+    } catch (e) {
+      toast(String((e as Error)?.message || e), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function snapshot() {
     setBusy(true);
@@ -268,6 +285,14 @@ export function VcsPanel() {
               loading={log.loading}
               onRetry={log.reload}
               onPush={() => void pushOnly()}
+              onDelete={(hash, el) => {
+                setConfirmHash(hash);
+                setConfirmEl(el);
+              }}
+              onCancelDelete={() => setConfirmHash(null)}
+              onConfirmDelete={(hash) => void removeCommit(hash)}
+              confirmHash={confirmHash}
+              confirmEl={confirmEl}
               busy={busy}
             />
           )}
@@ -626,6 +651,11 @@ function LogTab({
   loading,
   onRetry,
   onPush,
+  onDelete,
+  onCancelDelete,
+  onConfirmDelete,
+  confirmHash,
+  confirmEl,
   busy,
 }: {
   data: { commits: VcsCommit[] } | null;
@@ -633,6 +663,11 @@ function LogTab({
   loading: boolean;
   onRetry: () => void;
   onPush: () => void;
+  onDelete: (hash: string, el: HTMLElement) => void;
+  onCancelDelete: () => void;
+  onConfirmDelete: (hash: string) => void;
+  confirmHash: string | null;
+  confirmEl: HTMLElement | null;
   busy: boolean;
 }) {
   const t = useStore((s) => s.t);
@@ -643,7 +678,7 @@ function LogTab({
   return (
     <ul className="h-full space-y-1 overflow-y-auto">
       {commits.map((c) => (
-        <li key={c.hash || c.short} className="rounded-[8px] border border-line bg-sunken px-2 py-1.5">
+        <li key={c.hash || c.short} className="group relative rounded-[8px] border border-line bg-sunken px-2 py-1.5">
           <div className="flex items-start gap-2">
             <GitCommitHorizontal size={11} className="mt-[3px] shrink-0 text-faint" />
             <div className="min-w-0 flex-1">
@@ -672,7 +707,28 @@ function LogTab({
                 {t("vcs.push")}
               </button>
             )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={(ev) => onDelete(c.hash, ev.currentTarget)}
+              title={t("vcs.deleteLog")}
+              aria-label={t("vcs.deleteLog")}
+              className={cn(btnGhost, "shrink-0 px-1 py-0.5 text-faint opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 hover:text-err")}
+            >
+              <Trash2 size={11} />
+            </button>
           </div>
+          {confirmHash === c.hash ? (
+            <ConfirmPopover
+              anchorEl={confirmEl}
+              message={<p className="mb-2 text-[11.5px] leading-snug text-muted">{t("vcs.confirmDeleteLog")}</p>}
+              onCancel={onCancelDelete}
+              onConfirm={() => onConfirmDelete(c.hash)}
+              cancelLabel={t("common.cancel")}
+              deleteLabel={t("common.delete")}
+              width={224}
+            />
+          ) : null}
         </li>
       ))}
     </ul>

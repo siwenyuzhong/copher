@@ -96,3 +96,15 @@ func (s *Server) sentryForSession(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": out})
 }
+
+// deleteSentryEvent removes one row from the trail. The id lives in the path and
+// the tenant comes from the key or query, so a scoped key cannot reach another
+// project's record by guessing its id.
+func (s *Server) deleteSentryEvent(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.d.Store.DeleteSentryEvent(r.Context(), s.tenant(r), id); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}

@@ -417,6 +417,9 @@ export const zh = {
   "sentry.openSession": "打开会话",
   "sentry.sessionGone": "会话已删除",
   "sentry.loadFailed": "读取处理记录失败",
+  "sentry.delete": "删除这条处理记录",
+  "sentry.confirmDelete": "删除这条哨兵Bot处理记录？此操作不可撤销。",
+  "sentry.deleted": "处理记录已删除",
   "sentry.copied": "已复制记录",
   "sentry.copy": "复制记录",
 
@@ -666,6 +669,9 @@ export const zh = {
   "vcs.forceHint": "文件在别处被改过；确认要强制{action}？",
   "vcs.noChanges": "没有变更",
   "vcs.staged": "已暂存",
+  "vcs.deleteLog": "从提交历史中移除",
+  "vcs.confirmDeleteLog": "从提交历史中移除这条记录？只隐藏显示，不会改动 Git 仓库或提交。",
+  "vcs.deletedLog": "已从提交历史中移除",
   "vcs.back": "返回上级",
 
   "settings.title": "设置",
@@ -1259,6 +1265,9 @@ export const en: Record<Key, string> = {
   "sentry.openSession": "Open task",
   "sentry.sessionGone": "Session deleted",
   "sentry.loadFailed": "Could not read the trail",
+  "sentry.delete": "Delete this record",
+  "sentry.confirmDelete": "Delete this Sentry Bot record? This cannot be undone.",
+  "sentry.deleted": "Record deleted",
   "sentry.copied": "Trail copied",
   "sentry.copy": "Copy trail",
 
@@ -1508,6 +1517,9 @@ export const en: Record<Key, string> = {
   "vcs.forceHint": "Files changed outside the journal. Force {action} anyway?",
   "vcs.noChanges": "No changes",
   "vcs.staged": "staged",
+  "vcs.deleteLog": "Remove from history",
+  "vcs.confirmDeleteLog": "Remove this entry from the commit history? Only hides it from this page; the Git repository is untouched.",
+  "vcs.deletedLog": "Removed from history",
   "vcs.back": "Back to changes",
 
   "settings.title": "Settings",

@@ -267,6 +267,12 @@ func (s *SQLite) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_sentry_events_created ON sentry_events(created_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_sentry_events_session ON sentry_events(session_id, created_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS hidden_vcs_commits (
+			project_id TEXT NOT NULL DEFAULT '',
+			repo_root  TEXT NOT NULL DEFAULT '',
+			hash       TEXT NOT NULL,
+			PRIMARY KEY(project_id, repo_root, hash)
+		)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
