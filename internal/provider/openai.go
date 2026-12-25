@@ -127,6 +127,9 @@ func (o *OpenAI) Stream(ctx context.Context, req Request) (Stream, error) {
 	if req.Temperature != nil {
 		body["temperature"] = *req.Temperature
 	}
+	if req.ToolChoice != "" {
+		body["tool_choice"] = req.ToolChoice
+	}
 	if req.Reasoning || req.ReasoningEffort != "" {
 		switch req.ReasoningEffort {
 		case "off":

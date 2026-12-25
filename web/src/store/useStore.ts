@@ -647,11 +647,13 @@ const FONT_CODE_KEY = "copher_font_code";
 // 不该塞进服务端会话数据。栈另存一份给首屏 boot 脚本用（见下）。
 const FONT_UI_SIZE_KEY = "copher_font_ui_size";
 const FONT_CODE_SIZE_KEY = "copher_font_code_size";
-export const FONT_SIZE_OPTIONS = [85, 100, 115, 130, 150] as const;
 export const FONT_SIZE_DEFAULT = 100;
+// 字号进度条范围：1%–150%，100% 即默认字号（缩放 1.0），所以默认值下既有布局不变。
+export const FONT_SIZE_MIN = 1;
+export const FONT_SIZE_MAX = 150;
 export function normalizeFontSize(v: unknown): number {
   return typeof v === "number" && Number.isFinite(v)
-    ? Math.max(75, Math.min(175, Math.round(v)))
+    ? Math.max(FONT_SIZE_MIN, Math.min(FONT_SIZE_MAX, Math.round(v)))
     : FONT_SIZE_DEFAULT;
 }
 // 解析好的整段栈另存一份：首屏绘制前的 boot 脚本没有本文件的函数可用，

@@ -114,9 +114,31 @@ export function saveModelIcons(map: Record<string, string>) {
   }
 }
 
+// 模型的 ref 在不同地方写法可能不一致：模型页存的是 `provider/model`，
+// 会话消息里记录的可能是网关路由后的上游 `other/model`，大小写也可能不同。
+// 先精确匹配，再忽略大小写，最后按模型 id（最后一段）匹配，保证对话里显示的
+// 图标与【模型】页面配置的一致，而不是退回默认/占位图标。
+function pickConfiguredIcon(ref: string, map: Record<string, string>): string {
+  if (map[ref]) return map[ref];
+  const lower = ref.toLowerCase();
+  for (const [k, v] of Object.entries(map)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  const modelID = (s: string) => {
+    const parts = s.split("/").filter(Boolean);
+    return (parts[parts.length - 1] || s).toLowerCase();
+  };
+  const want = modelID(ref);
+  if (!want) return "";
+  for (const [k, v] of Object.entries(map)) {
+    if (modelID(k) === want) return v;
+  }
+  return "";
+}
+
 // 取一条模型最终要显示的图标：显式配置 > 按 ref 自动识别 > 无
 export function resolveModelIcon(ref: string, map: Record<string, string>): ModelIconOption | null {
-  const chosen = map[ref];
+  const chosen = pickConfiguredIcon(ref, map);
   if (chosen) {
     if (chosen.startsWith("data:") || chosen.startsWith("http")) return { id: chosen, label: "自定义图标", src: chosen };
     const built = MODEL_ICON_BY_ID[chosen];

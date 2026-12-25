@@ -49,6 +49,11 @@ type Request struct {
 	MaxTokens   int
 	Temperature *float64
 	Reasoning   bool
+	// ToolChoice, when set, pins the next message to a tool call: "required" is the
+	// OpenAI-style "any tool", "auto" lets the model choose. The harness sets it on
+	// the re-ask after a repetition loop, because a model that has just talked in
+	// circles is not going to break the circle by being asked politely.
+	ToolChoice string
 	// ReasoningEffort tunes the thinking stage when the model supports it:
 	// "" keeps the provider default, "off" disables thinking outright (the
 	// single biggest lever on time-to-first-word), and low/medium/high ask

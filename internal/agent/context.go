@@ -117,8 +117,9 @@ func toolTokens(specs []provider.ToolSpec) int {
 // history if it exceeds the budget. outCap, when above the model's configured
 // ceiling, widens this request's output window: a turn whose reply was cut
 // off by the cap buys the continuation a wider answer instead of resuming at
-// the same width until its budget dies.
-func (e *Engine) buildRequest(ag config.Agent, system, model string, msgs []*core.Message, specs []provider.ToolSpec, limit, outCap int) provider.Request {
+// the same width until its budget dies. toolChoice pins the next message to a
+// tool call when the caller asks for one.
+func (e *Engine) buildRequest(ag config.Agent, system, model string, msgs []*core.Message, specs []provider.ToolSpec, limit, outCap int, toolChoice string) provider.Request {
 	maxTok, reasoning, effort := e.requestTuning(model)
 	// A per-agent effort override wins over the model registry. "off" also clears
 	// the reasoning flag so a model the agent silenced is not advertised as a
@@ -177,6 +178,7 @@ func (e *Engine) buildRequest(ag config.Agent, system, model string, msgs []*cor
 		Temperature:     ag.Temperature,
 		Reasoning:       reasoning,
 		ReasoningEffort: effort,
+		ToolChoice:      toolChoice,
 	}
 }
 

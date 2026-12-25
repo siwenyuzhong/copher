@@ -23,7 +23,7 @@ func TestLoopWatchCatchesDegenerateReasoning(t *testing.T) {
 			fired := false
 			for _, chunk := range splitChunks(text, 200) {
 				acc.WriteString(chunk)
-				if w.looping(acc.String()) {
+				if looping, _, _ := w.looping(acc.String()); looping {
 					fired = true
 					break
 				}
@@ -50,7 +50,7 @@ func TestLoopWatchLeavesProseAlone(t *testing.T) {
 	var acc strings.Builder
 	for _, chunk := range splitChunks(text, 200) {
 		acc.WriteString(chunk)
-		if w.looping(acc.String()) {
+		if looping, _, _ := w.looping(acc.String()); looping {
 			t.Fatalf("watch fired on legitimate text at %d bytes", acc.Len())
 		}
 	}
@@ -71,7 +71,7 @@ func TestLoopWatchLeavesShortDiverseProseAlone(t *testing.T) {
 	var acc strings.Builder
 	for _, chunk := range splitChunks(b.String(), 200) {
 		acc.WriteString(chunk)
-		if w.looping(acc.String()) {
+		if looping, _, _ := w.looping(acc.String()); looping {
 			t.Fatalf("watch fired on diverse short sentences at %d bytes", acc.Len())
 		}
 	}

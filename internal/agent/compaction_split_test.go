@@ -102,7 +102,7 @@ func TestBuildRequestStartsWithUserAfterMidTurnFold(t *testing.T) {
 		textMsg(core.RoleAssistant, 'a', 400),
 		textMsg(core.RoleAssistant, 'b', 400),
 	}
-	req := e.buildRequest(config.Agent{}, "", "unknown/model", msgs, nil, 100000, 0)
+	req := e.buildRequest(config.Agent{}, "", "unknown/model", msgs, nil, 100000, 0, "")
 	if len(req.Messages) == 0 || req.Messages[0].Role != "user" {
 		roles := make([]string, 0, len(req.Messages))
 		for _, m := range req.Messages {

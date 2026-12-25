@@ -459,6 +459,15 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	if loopBreakLimit <= 0 {
 		loopBreakLimit = 2
 	}
+	// A repetition cut leaves a trace in the request that follows it: the
+	// fragment the model was repeating, held by the watch that found it. A model
+	// that loops once is not a model that loops forever, and the next re-ask has
+	// to see the fragment named instead of reading a warning about "repetition"
+	// and guessing what it means. The pin is what makes the re-ask force a tool
+	// call rather than another essay: the model that talks in circles is not
+	// going to break the circle by being asked politely. Both reset when the
+	// model answers with a tool call — the pin only ever rides one re-ask.
+	loopPin := ""
 	// A tool call that fails is information; the same call failing the same way
 	// again is a habit. Failures are counted by signature — the tool plus its
 	// first error line — and the two thresholds below say what a habit costs:
@@ -661,7 +670,12 @@ turn:
 		askCtx, stopForce := e.steerForceWatch(ctx, h)
 		defer stopForce()
 		msgs := h.Messages()
-		req := e.buildRequest(agentCfg, system, model, msgs, sendTools(), limit, outCap)
+		// pin is this step's tool_choice: it rides the request built here and every
+		// retry of the same request below, then is cleared so a later step is not
+		// pinned. loopPin itself is consumed on entry.
+		pin := loopPin
+		loopPin = ""
+		req := e.buildRequest(agentCfg, system, model, msgs, sendTools(), limit, outCap, pin)
 		var st provider.Stream
 		var err error
 		for {
@@ -706,7 +720,7 @@ turn:
 			if outCap > 0 && refusedOutputCap(err) {
 				outCap = 0
 				outCapRefused = true
-				req = e.buildRequest(agentCfg, system, model, msgs, sendTools(), limit, outCap)
+				req = e.buildRequest(agentCfg, system, model, msgs, sendTools(), limit, outCap, pin)
 				continue
 			}
 			remedied, advisory := e.recoverStream(ctx, h, model, err, &sizeFolds, &rateWaits)
@@ -727,7 +741,7 @@ turn:
 			// keeps one code path.
 			refreshSystem()
 			msgs = h.Messages()
-			req = e.buildRequest(agentCfg, system, model, msgs, sendTools(), limit, outCap)
+			req = e.buildRequest(agentCfg, system, model, msgs, sendTools(), limit, outCap, pin)
 		}
 
 		asst := &core.Message{
@@ -757,8 +771,12 @@ turn:
 		}
 		// 思考或正文退化成同一句话的几十遍复读：流已被 consume 掐断，这里留着已经
 		// 流出的部分，注入一句纠偏再问一次。不纠偏的话，这一回合会把输出上限烧完、
-		// 续写、再复读，步数和续写预算全耗在原地。
-		if errors.Is(cerr, errRepetition) && ctx.Err() == nil {
+		// 续写、再复读，步数和续写预算全耗在原地。这一次纠偏同时把复读的那段话
+		// 原样报给模型，并在请求上钉死"必须调用工具"——被礼貌地请求一次是问不
+		// 动一个陷在循环里的模型的，要让它动起来只能给它一个动作。
+		if errors.Is(cerr, &repetitionError{}) && ctx.Err() == nil {
+			var rep *repetitionError
+			_ = errors.As(cerr, &rep)
 			if usage == nil {
 				usage = &provider.Usage{Input: e.estimateRequest(system, req), Output: outLen/4 + 1}
 			}
@@ -787,7 +805,13 @@ turn:
 				loopBreaks++
 				// 只有真的到了最后一次才说这是最后机会。原先第一、二次纠偏也写
 				// "已达上限"，与 1/2、2/2 的提示自相矛盾，反而诱导模型放弃推进。
+				// 这次纠偏同时把复读的那段话原样报给模型，并在请求上钉死"必须调
+				// 用工具"——被礼貌地请求一次是问不动一个陷在循环里的模型的，要
+				// 让它动起来只能给它一个动作。
 				nudge := "[系统] 检测到上一条输出陷入重复循环（同一句话被反复输出），已中断生成。"
+				if rep != nil && rep.unit != "" {
+					nudge += "你反复输出的是「" + rep.unit + "」——请立刻停止输出这段话。"
+				}
 				if loopBreaks >= loopBreakLimit {
 					nudge += "这是最后一次纠偏：请立刻调用工具推进任务，或直接给出基于已确认事实的结论，不要再复读，也不要只做检索和读取。"
 				} else {
@@ -804,6 +828,15 @@ turn:
 					"level":   "warn",
 					"message": fmt.Sprintf("输出陷入重复循环，已中断并纠偏 %d/%d", loopBreaks, loopBreakLimit),
 				})
+				// The pin rides the re-ask only: it is a request-level instruction,
+				// not a transcript one, so it never reaches a later step where the
+				// model may legitimately answer in prose. The re-ask is the next
+				// iteration of this loop, which reads loopPin when it builds req;
+				// only advertise it when there is at least one tool to call, or a
+				// provider rejects the request for pinning an empty catalog.
+				if len(specs) > 0 {
+					loopPin = "required"
+				}
 				continue
 			}
 			if wrap == 0 {
@@ -954,6 +987,10 @@ turn:
 		// is deliberately not refilled here — see where loopBreaks is declared.
 		truncs = 0
 		empties = 0
+		// The pin rode one re-ask. A step that actually acted has earned a plain
+		// request again; keeping it would pin every later step to a tool call,
+		// including the one that is meant to answer.
+		loopPin = ""
 		callsRun += len(calls)
 		callsAsked += len(calls)
 		// Evidence accumulates across the whole turn: a test run in step three is

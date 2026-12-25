@@ -229,6 +229,10 @@ html[data-mygo] .mygo-inline-directory {
 html[data-mygo] .mygo-model-row {
   display: none;
 }
+/* MyGo 下「先选一个模型」提示已经挪进输入框内模型位置，下方那一份隐藏 */
+html[data-mygo] .mygo-model-tip-below {
+  display: none;
+}
 html[data-mygo] .composer-strip--float textarea {
   min-height: 112px;
   max-height: 240px;
@@ -717,12 +721,24 @@ html[data-mygo] .brand-aide {
 }
 html[data-mygo] .brand-pure {
   display: inline;
+  /* MyGo 纯净版品牌名再大一号：17px 是 Aide/Freetokens 的尺寸，MyGo 的
+     「Copher Pure」作为桌面主标识要更醒目。只影响 MyGo，Tauri 与浏览器不变。 */
+  font-size: 20px;
+  line-height: 1.2;
 }
 /* 「Pure」二字用金色：只在 MyGo 纯净版出现，与旁边的金标徽章同一色系。
    用较深的一档金（#c98f12 系）而不是最亮的 #ffd86b——浅色主题下亮金在白底上
    对比度不足，深金两主题都可读。 */
 .brand-pure .pure-gold {
   color: #d99a12;
+}
+/* MyGo 模型页的「切换 / 使用中」操作按钮：原类里写了 text-[10px]，但 btn 自带的
+   text-[12.5px] 在生成顺序里更靠后，一直把它盖掉、实际是 12.5px。这里只对 MyGo
+   压回 10px（全站最小字号），不让它抢走模型名与参数的注意力。 */
+html[data-mygo] .mygo-model-action {
+  font-size: 10px;
+  padding-left: 6px;
+  padding-right: 6px;
 }
 
 /* src-tauri 打包版叫「Copher Freetokens」：data-ft 属性由 desktop-shell 的

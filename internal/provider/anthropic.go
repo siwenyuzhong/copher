@@ -133,6 +133,18 @@ func (a *Anthropic) Stream(ctx context.Context, req Request) (Stream, error) {
 	if req.Temperature != nil {
 		body["temperature"] = *req.Temperature
 	}
+	if req.ToolChoice != "" {
+		// Anthropic spells tool_choice as an object, not the OpenAI string:
+		// "required" is {"type":"any"}, "auto" is {"type":"auto"}.
+		switch req.ToolChoice {
+		case "required":
+			body["tool_choice"] = map[string]any{"type": "any"}
+		case "auto":
+			body["tool_choice"] = map[string]any{"type": "auto"}
+		default:
+			body["tool_choice"] = req.ToolChoice
+		}
+	}
 	if req.Reasoning && req.ReasoningEffort != "off" {
 		// The budget is the time-to-first-word knob: every thinking token
 		// is generated before anything visible arrives. The graded efforts

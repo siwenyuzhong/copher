@@ -30,16 +30,16 @@ func tuningEngine(t *testing.T) *Engine {
 // model registry, including "off" clearing the reasoning flag.
 func TestAgentReasoningEffortOverride(t *testing.T) {
 	e := tuningEngine(t)
-	req := e.buildRequest(config.Agent{ReasoningEffort: "high"}, "", "fake/thinker", nil, nil, 128000, 0)
+	req := e.buildRequest(config.Agent{ReasoningEffort: "high"}, "", "fake/thinker", nil, nil, 128000, 0, "")
 	if req.ReasoningEffort != "high" || !req.Reasoning {
 		t.Fatalf("high override: effort=%q reasoning=%v", req.ReasoningEffort, req.Reasoning)
 	}
-	req = e.buildRequest(config.Agent{ReasoningEffort: "off"}, "", "fake/thinker", nil, nil, 128000, 0)
+	req = e.buildRequest(config.Agent{ReasoningEffort: "off"}, "", "fake/thinker", nil, nil, 128000, 0, "")
 	if req.ReasoningEffort != "off" || req.Reasoning {
 		t.Fatalf("off override: effort=%q reasoning=%v", req.ReasoningEffort, req.Reasoning)
 	}
 	// No override keeps the model registry's setting.
-	req = e.buildRequest(config.Agent{}, "", "fake/thinker", nil, nil, 128000, 0)
+	req = e.buildRequest(config.Agent{}, "", "fake/thinker", nil, nil, 128000, 0, "")
 	if req.ReasoningEffort != "low" || !req.Reasoning {
 		t.Fatalf("no override: effort=%q reasoning=%v", req.ReasoningEffort, req.Reasoning)
 	}
@@ -183,7 +183,7 @@ func TestSmallWindowKeepsTheWholeRequestInsideTheBudget(t *testing.T) {
 		Parts: []*core.Part{{ID: "plast", Type: core.PartText, Text: "the newest question"}},
 	})
 	const limit = 2200
-	req := e.buildRequest(config.Agent{}, system, "fake/tiny4k", msgs, nil, limit, 0)
+	req := e.buildRequest(config.Agent{}, system, "fake/tiny4k", msgs, nil, limit, 0, "")
 
 	sent := provider.EstimateTokens(req.System) + toolTokens(req.Tools) + req.MaxTokens
 	for _, m := range req.Messages {

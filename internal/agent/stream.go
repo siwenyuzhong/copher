@@ -17,6 +17,10 @@ import (
 // cap, so the caller can continue the turn instead of reading the cut-off answer
 // as complete.
 func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, st provider.Stream) (calls []*core.Part, usage *provider.Usage, outLen int, truncated bool, err error) {
+	// cause is the repetition verdict with its evidence: which fragment the
+	// model kept saying. The turn loop reads it to write a correction that names
+	// the words instead of warning vaguely.
+	var cause *repetitionError
 	defer func() {
 		if f, ok := st.(provider.Finisher); ok {
 			truncated = provider.Truncated(f.Finish())
@@ -28,7 +32,6 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 	lastSave := time.Now()
 	started := time.Now()
 	var textWatch, reasonWatch loopWatch
-	looping := false
 
 	ensureText := func() *core.Part {
 		if textPart == nil {
@@ -86,6 +89,17 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 		if reasonPart != nil {
 			reasonPart.State = core.StateDone
 		}
+		// The watches measure the whole part, not the delta: their check is
+		// throttled by growth, and a delta can be shorter than the 1024-byte
+		// step it would take to notice anything. Measuring the accumulated
+		// text means the first check after a burst of small deltas sees the
+		// whole reply at once.
+		if textPart != nil {
+			textWatch.checked = len(textPart.Text)
+		}
+		if reasonPart != nil {
+			reasonWatch.checked = len(reasonPart.Text)
+		}
 		for _, p := range tools {
 			if complete && p.Tool.State == core.StateStreaming {
 				p.Tool.State = core.StateQueued
@@ -127,6 +141,7 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 	idle := e.streamIdleTimeout()
 	recvTimer := time.NewTimer(idle)
 	defer recvTimer.Stop()
+loop:
 	for {
 		if err := ctx.Err(); err != nil {
 			settle(false)
@@ -178,8 +193,11 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 			p.Text += d.Text
 			outLen += len(d.Text)
 			h.Delta(asst.ID, p.ID, "text", d.Text)
-			if len(tools) == 0 && textWatch.looping(p.Text) {
-				looping = true
+			if len(tools) == 0 {
+				if looping, kind, unit := textWatch.looping(p.Text); looping {
+					cause = &repetitionError{kind: kind, unit: unit}
+					break loop
+				}
 			}
 		case provider.DeltaReasoning:
 			if d.Text == "" {
@@ -188,8 +206,11 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 			p := ensureReasoning()
 			p.Text += d.Text
 			h.Delta(asst.ID, p.ID, "reasoning", d.Text)
-			if len(tools) == 0 && reasonWatch.looping(p.Text) {
-				looping = true
+			if len(tools) == 0 {
+				if looping, kind, unit := reasonWatch.looping(p.Text); looping {
+					cause = &repetitionError{kind: kind, unit: unit}
+					break loop
+				}
 			}
 		case provider.DeltaToolStart:
 			p := ensureTool(d.ToolIndex, d.ToolID, d.ToolName)
@@ -225,11 +246,10 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 				usage = d.Usage
 			}
 		case provider.DeltaDone:
+			if cause != nil {
+				break loop
+			}
 			goto finished
-		}
-
-		if looping {
-			break
 		}
 		if time.Since(lastSave) >= time.Second && (textPart != nil || reasonPart != nil) {
 			h.UpdateMessage(asst)
@@ -239,8 +259,8 @@ func (e *Engine) consume(ctx context.Context, h core.Host, asst *core.Message, s
 
 finished:
 	settle(true)
-	if looping {
-		return collectTools(tools, order), usage, outLen, false, errRepetition
+	if cause != nil {
+		return collectTools(tools, order), usage, outLen, false, cause
 	}
 	return collectTools(tools, order), usage, outLen, false, nil
 }

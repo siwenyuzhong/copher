@@ -94,4 +94,16 @@ func TestLoopedTextIsNotFedBackIntoTheNextRequest(t *testing.T) {
 	if strings.Contains(joined, "已达上限") {
 		t.Errorf("the first correction falsely claims the budget is exhausted: %q", joined)
 	}
+	// The re-ask has to pin a tool call: a model that talked in circles is not
+	// going to break the circle by being asked politely. The pin rides one
+	// request only, so the request before it and the request after it are plain.
+	if p.requests[0].ToolChoice != "" {
+		t.Errorf("the first request should not be pinned, got %q", p.requests[0].ToolChoice)
+	}
+	if p.requests[1].ToolChoice != "required" {
+		t.Errorf("the re-ask after a loop should pin a tool call, got %q", p.requests[1].ToolChoice)
+	}
+	if len(p.requests) > 2 && p.requests[2].ToolChoice != "" {
+		t.Errorf("the pin must not outlive the re-ask, got %q", p.requests[2].ToolChoice)
+	}
 }

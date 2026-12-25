@@ -789,7 +789,7 @@ export function ModelsPanel() {
                       inUse ? (
                         <span
                           title={t("models.inUseHint")}
-                          className={cn(btn, "h-5 border-ok/45 bg-surface px-1.5 text-[10px] text-ok")}
+                          className={cn(btn, "mygo-model-action h-5 border-ok/45 bg-surface px-1.5 text-[10px] text-ok")}
                         >
                           <Check size={10} />
                           {t("models.inUse")}
@@ -802,7 +802,7 @@ export function ModelsPanel() {
                           }}
                           className={cn(
                             btn,
-                            "h-5 border-line bg-surface px-1.5 text-[10px] text-accent transition-colors hover:border-line-strong hover:bg-raised",
+                            "mygo-model-action h-5 border-line bg-surface px-1.5 text-[10px] text-accent transition-colors hover:border-line-strong hover:bg-raised",
                           )}
                         >
                           {t("models.setDefault")}

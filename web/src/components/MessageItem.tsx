@@ -35,7 +35,26 @@ import { BotBrandIcon, hasBotBrandIcon } from "./panels/BotBrandIcon";
 import { botForAgent } from "@/lib/workgroup";
 import { splitTurn, stepsOf, turnDuration, turnText, isCancelError, type Turn, type TurnNode } from "@/lib/turns";
 import { shortError } from "@/lib/errtext";
+import { loadModelIcons, resolveModelIcon } from "@/lib/model-icons";
+import { ModelIconBadge } from "./ModelIconPicker";
 import type { Message, Part } from "@/lib/types";
+
+// 模型图标配置存在 localStorage，模型页改完切回对话也要立刻生效。
+function useModelIcons(): Record<string, string> {
+  const [iconMap, setIconMap] = useState<Record<string, string>>(() => loadModelIcons());
+  useEffect(() => {
+    const sync = () => setIconMap(loadModelIcons());
+    window.addEventListener("focus", sync);
+    window.addEventListener("storage", sync);
+    const id = window.setInterval(sync, 800);
+    return () => {
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("storage", sync);
+      window.clearInterval(id);
+    };
+  }, []);
+  return iconMap;
+}
 
 export function UserRow({ msg, enter = false }: { msg: Message; enter?: boolean }) {
   const lang = useStore((s) => s.lang);
@@ -235,6 +254,7 @@ export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter
   const [copied, setCopied] = useState(false);
   const [confirmFork, setConfirmFork] = useState(false);
   const forkBtnRef = useRef<HTMLButtonElement>(null);
+  const iconMap = useModelIcons();
 
   const assistants = stepsOf(block);
   const head = assistants[0];
@@ -255,7 +275,12 @@ export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter
       <div className="min-w-0 flex-1">
         <div className="mb-1 flex items-center gap-2 text-[10.5px] text-faint">
           <span className="font-medium text-muted">{head.agent || "assistant"}</span>
-          {head.model ? <span className="font-mono">{shortRef(head.model)}</span> : null}
+          {head.model ? (
+            <span className="flex items-center gap-1 font-mono" title={resolveModelIcon(head.model, iconMap)?.label}>
+              {shortRef(head.model)}
+              <ModelIconBadge src={resolveModelIcon(head.model, iconMap)?.src} alt={resolveModelIcon(head.model, iconMap)?.label} size={12} />
+            </span>
+          ) : null}
           <span className="opacity-0 transition-opacity group-hover/msg:opacity-100">{fmtWhen(head.createdAt)}</span>
         </div>
 
@@ -344,6 +369,7 @@ export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter
 // 走完一步自己收起，所以 live 的跑动中天然只有最新那步是开的，不 live 的链路面板里全是
 // "点了才看"的一行。
 export function ProcessTimeline({ nodes, live }: { nodes: TurnNode[]; live: boolean }) {
+  const iconMap = useModelIcons();
   const out: ReactNode[] = [];
   let prev: Message | null = null;
   for (const n of nodes) {
@@ -353,7 +379,12 @@ export function ProcessTimeline({ nodes, live }: { nodes: TurnNode[]; live: bool
         <div key={`rebind-${n.msg.id}`} className="flex items-center gap-1.5 text-[10.5px] text-faint">
           <span>↳</span>
           <span className="font-medium text-muted">{n.msg.agent || "assistant"}</span>
-          {n.msg.model ? <span className="font-mono">{shortRef(n.msg.model)}</span> : null}
+          {n.msg.model ? (
+            <span className="flex items-center gap-1 font-mono" title={resolveModelIcon(n.msg.model, iconMap)?.label}>
+              {shortRef(n.msg.model)}
+              <ModelIconBadge src={resolveModelIcon(n.msg.model, iconMap)?.src} alt={resolveModelIcon(n.msg.model, iconMap)?.label} size={12} />
+            </span>
+          ) : null}
         </div>,
       );
     }

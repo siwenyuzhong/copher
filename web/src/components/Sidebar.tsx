@@ -468,8 +468,7 @@ export function Sidebar() {
     <aside className="flex h-full w-full shrink-0 flex-col bg-surface/40">
       {/* 品牌行：图标 + 名字 + 金标徽章（自定义内容来自设置页；空时给一句引导，点了去设置）。 */}
       <div className="flex items-center gap-2 px-3 pb-2 pt-3">
-        <img src="/icon.svg" alt="Copher" className="h-5 w-5 shrink-0 rounded-[6px]" />
-        <span className="min-w-0 truncate text-[13px] font-semibold tracking-tight text-fg"><span className="brand-aide">Copher Aide</span><span className="brand-pure">Copher <span className="pure-gold">Pure</span></span><span className="brand-ft">Copher <span className="ft-gold">Freetokens</span></span></span>
+        <span className="min-w-0 truncate text-[17px] font-semibold tracking-tight text-fg"><span className="brand-aide">Copher Aide</span><span className="brand-pure">Copher <span className="pure-gold">Pure</span></span><span className="brand-ft">Copher <span className="ft-gold">Freetokens</span></span></span>
         {goldBadge ? (
           // 徽章高度由上下内距给出来，不再只靠 leading-none 贴着字：那样盒子只有
           // 10px 高、金底在字的上下两沿就没了，看上去是一条扁黄条而不是一枚徽章。
@@ -506,7 +505,7 @@ export function Sidebar() {
           onClick={() => beginDraft()}
           aria-label={t("session.newChat")}
           title={t("session.newChat")}
-          className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-raised text-[12.5px] font-medium text-fg transition-all hover:border-line-strong hover:bg-sunken active:scale-[0.99]"
+          className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-raised text-[12.5px] font-semibold text-fg transition-all hover:border-line-strong hover:bg-sunken active:scale-[0.99]"
         >
           <MessageSquarePlus size={14} className="shrink-0 text-fg" />
           {t("session.newChat")}
@@ -579,7 +578,7 @@ export function Sidebar() {
               title={t("nav.more")}
               aria-label={t("nav.more")}
               className={cn(
-                "flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors",
+                "flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13.5px] font-semibold transition-colors",
                 moreOpen ? "bg-raised/60 text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
               )}
             >

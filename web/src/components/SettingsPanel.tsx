@@ -18,7 +18,7 @@ import { useFetch } from "@/lib/useFetch";
 import { fmtTokens } from "@/lib/format";
 import { api as adminApi } from "./freetokens/api";
 import { AgentSettings } from "./AgentSettings";
-import { FONT_SIZE_DEFAULT, FONT_SIZE_OPTIONS, fontStack, useStore, type Theme } from "@/store/useStore";
+import { FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, fontStack, useStore, type Theme } from "@/store/useStore";
 
 // 设置面板集中放「这个界面怎么显示」与「这个界面连的是谁」两类信息；
 // 桌面端额外提供 Agent 参数编辑（写回本机 copher.json）。
@@ -988,25 +988,36 @@ function FontField({
         </div>
       ) : null}
 
-      {/* 字号调节：和字体名共用这一组设置，百分比档位选中即生效，样本同步跟着缩放 */}
-      <div className="flex items-center gap-2">
-        <span className="shrink-0 text-[11px] text-faint">{t("settings.fontSize")}</span>
-        <div className="flex min-w-0 flex-1 items-center gap-1">
-          {FONT_SIZE_OPTIONS.map((opt) => (
-            <button
-              key={opt}
-              onClick={() => onSizeChange(opt)}
-              title={opt === FONT_SIZE_DEFAULT ? t("settings.fontSizeReset") : `${opt}%`}
-              className={cn(
-                "flex-1 rounded-md border px-1 py-1 text-[11px] transition-colors",
-                size === opt
-                  ? "border-accent bg-accent-soft text-accent"
-                  : "border-line bg-sunken text-muted hover:border-line-strong hover:text-fg",
-              )}
-            >
-              {opt}%
-            </button>
-          ))}
+      {/* 字号调节：一条连续百分比滑条，1%–150%，100% 是默认字号，样本实时跟着缩放 */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between text-[11px] text-muted">
+          <span>{t("settings.fontSize")}</span>
+          <span className="flex items-center gap-1.5">
+            <span className="font-mono text-fg">{size}%</span>
+            {size !== FONT_SIZE_DEFAULT ? (
+              <button
+                onClick={() => onSizeChange(FONT_SIZE_DEFAULT)}
+                title={t("settings.fontSizeReset")}
+                className="rounded p-0.5 text-faint transition-colors hover:text-fg"
+              >
+                <RotateCcw size={11} />
+              </button>
+            ) : null}
+          </span>
+        </div>
+        <input
+          type="range"
+          min={FONT_SIZE_MIN}
+          max={FONT_SIZE_MAX}
+          step={1}
+          value={size}
+          onChange={(e) => onSizeChange(Number(e.target.value))}
+          className="h-1.5 w-full cursor-pointer accent-accent"
+          aria-label={t("settings.fontSize")}
+        />
+        <div className="flex items-center justify-between font-mono text-[10px] text-faint">
+          <span>{FONT_SIZE_MIN}%</span>
+          <span>{FONT_SIZE_MAX}%</span>
         </div>
       </div>
 

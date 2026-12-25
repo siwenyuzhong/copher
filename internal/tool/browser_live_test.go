@@ -76,6 +76,29 @@ func TestLiveBrowserReadsAndClicksAPage(t *testing.T) {
 	}
 }
 
+// A repeated look at an unchanged page answers from the cache, and a click that
+// changes the page invalidates it: the second read below must see "clicked", not
+// the stale first state.
+func TestLiveBrowserCachesAnUnchangedPage(t *testing.T) {
+	env := liveEnv(t)
+	callLive(t, env, map[string]any{"action": "navigate", "url": interactPage})
+
+	first := callLive(t, env, map[string]any{"action": "read"})
+	if !strings.Contains(first.Output, "form") {
+		t.Fatalf("the first read did not see the page:\n%s", first.Output)
+	}
+	second := callLive(t, env, map[string]any{"action": "read"})
+	if second.Output != first.Output {
+		t.Fatalf("an unchanged page answered differently on a repeat read:\nfirst:\n%s\nsecond:\n%s", first.Output, second.Output)
+	}
+
+	callLive(t, env, map[string]any{"action": "click", "selector": "#b"})
+	after := callLive(t, env, map[string]any{"action": "read"})
+	if !strings.Contains(after.Output, "clicked") {
+		t.Fatalf("the read after the click still saw the pre-click page:\n%s", after.Output)
+	}
+}
+
 // The page the snapshot/ref tests drive: a button, a text input wired to an input
 // listener the way a framework would, and a link that navigates. No network.
 const interactPage = `data:text/html,` +

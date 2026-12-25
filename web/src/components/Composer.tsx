@@ -329,11 +329,19 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   // 没生效，而那是错的。
   const steerCount = inbox.reduce((n, i) => (i.delivery === "steer" ? n + 1 : n), 0);
   const queueCount = inbox.length - steerCount;
+  // 浮动态：新建任务、还没落成会话。输入框浮在对话区正中「我可以为你做点什么？」
+  // 下方，直到用户按下发送 —— 那一刻草稿变成真会话（sendPrompt 里 openSession），
+  // 输入框回到底部、恢复满宽。打字过程中它一直留在中间：这是一次提问的草稿，
+  // 在按下发送之前都还算"还没开始"。
+  const floating = drafting && !current;
 
   // 输入框随内容长高，长到 8 行封顶。以前这里是把 height 清空、只给 36px 一行，
   // 换行打出来的第二行就滚出框外看不见了；而框一长高并不会"压"掉对话区 ——
   // 输入卡浮在底部，上面那块内容区自己吸收变化（贴着底部时被遮住的内容本来就要滚上来）。
   // 封顶是为了让用户写超长提示词时，对话记录还剩得下一块看得见的地方。
+  // 注意要把 floating 列进依赖：这个 effect 量的是输入框的 scrollHeight，而浮动/非浮动两态
+  // 的 textarea 最小高度不同（MyGo 下初始浮动态 112px、普通会话 36px）。少了它，从历史
+  // 任务切回来时 inline height 会停在初始态那一份高值，直到敲下第一个字才重新量、突然缩回。
   useEffect(() => {
     const el = areaRef.current;
     if (!el) return;
@@ -351,7 +359,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
     } else {
       document.documentElement.style.removeProperty("--composer-float-h");
     }
-  }, [text, attachments.length, quote, running, delivery]);
+  }, [text, attachments.length, quote, running, delivery, floating]);
 
   function insertFollowup() {
     if (!runningBackground || text.trim()) return;
@@ -477,11 +485,6 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
   const [dragging, setDragging] = useState(false);
   const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
 
-  // 浮动态：新建任务、还没落成会话。输入框浮在对话区正中「我可以为你做点什么？」
-  // 下方，直到用户按下发送 —— 那一刻草稿变成真会话（sendPrompt 里 openSession），
-  // 输入框回到底部、恢复满宽。打字过程中它一直留在中间：这是一次提问的草稿，
-  // 在按下发送之前都还算"还没开始"。
-  const floating = drafting && !current;
   // 位置要由 ChatPanel 决定：输入条从底部文档流里挪走，最后一屏的高度才归对话区。
   // effect 里报上去，避免在渲染期间改别人的 state。
   const onFloat = onFloatingChange;
@@ -946,29 +949,10 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
                   : shownDir.split("/").filter(Boolean).slice(-2).join("/") || "/"}
               </span>
             </span>
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-raised hover:text-fg"
-              title={t("composer.attach")}
-              aria-label={t("composer.attach")}
-            >
-              <Paperclip size={13} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setCollapsed(true)}
-              className="hidden h-6 w-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-raised hover:text-fg md:flex"
-              title={t("composer.hide")}
-              aria-label={t("composer.hide")}
-              aria-expanded={true}
-            >
-              <Minimize2 size={12} />
-            </button>
             {/* 排队 / 插话：两格等宽的滑动开关。选中格的高亮底片是绝对定位的一块，
                 切换时靠 transition-transform 滑过去（不改底色），两格文字同时变色。
                 原先两格各自换底色，读起来像两个独立按钮，不像一个开关。
-                高度与旁边的附件/收起按钮一致（h-6），贴着收起按钮之后。 */}
+                高度与旁边的附件/收起按钮一致（h-6），排在添加附件之前。 */}
             {running ? (
               <div className="relative flex h-6 shrink-0 overflow-hidden rounded-md border border-line bg-surface text-[10.5px]" role="tablist">
                 <span
@@ -994,6 +978,25 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
                 ))}
               </div>
             ) : null}
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-raised hover:text-fg"
+              title={t("composer.attach")}
+              aria-label={t("composer.attach")}
+            >
+              <Paperclip size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              className="hidden h-6 w-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-raised hover:text-fg md:flex"
+              title={t("composer.hide")}
+              aria-label={t("composer.hide")}
+              aria-expanded={true}
+            >
+              <Minimize2 size={12} />
+            </button>
           </div>
           {/* 等待/中断和发送归成一组贴右边：三个子元素摊在 justify-between 里会把
               等待/中断顶到整行中间，离发送按钮半个输入框远。工作区 chip 在手机端
@@ -1001,24 +1004,45 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {/* MyGo 下模型芯片贴着发送按钮左侧（原来在输入框下方），发送/等待/中断仍是最右一组 */}
             <span className="mygo-send-model hidden" data-mygo-send-model="">
-              <button
-                type="button"
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setModelMenu(modelMenu ? null : { x: rect.right, y: rect.top - 8 });
-                  if (desktop && hasCopher) void gatewayModelSources(true).then(setModelSources);
-                }}
-                title={shownModel ? modelLabel(shownModel) : t("composer.model")}
-                className="mygo-model-select flex h-7 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11.5px] text-fg transition-colors hover:bg-raised/60"
-              >
-                <ModelIconBadge
-                  src={shownModel ? resolveModelIcon(shownModel, iconMap)?.src : undefined}
-                  alt={shownModel ? modelLabel(shownModel) : undefined}
-                  size={14}
-                />
-                <span className="truncate">{shownModel ? modelLabel(shownModel) : "—"}</span>
-                <ChevronDown size={11} className="shrink-0 text-faint" />
-              </button>
+              {modelReady ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setModelMenu(modelMenu ? null : { x: rect.right, y: rect.top - 8 });
+                    if (desktop && hasCopher) void gatewayModelSources(true).then(setModelSources);
+                  }}
+                  title={shownModel ? modelLabel(shownModel) : t("composer.model")}
+                  className="mygo-model-select flex h-7 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11.5px] text-fg transition-colors hover:bg-raised/60"
+                >
+                  <ModelIconBadge
+                    src={shownModel ? resolveModelIcon(shownModel, iconMap)?.src : undefined}
+                    alt={shownModel ? modelLabel(shownModel) : undefined}
+                    size={14}
+                  />
+                  <span className="truncate">{shownModel ? modelLabel(shownModel) : "—"}</span>
+                  <ChevronDown size={11} className="shrink-0 text-faint" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    if (!pickable.length) {
+                      setPanel("models");
+                      return;
+                    }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setModelMenu(modelMenu ? null : { x: rect.right, y: rect.top - 8 });
+                    if (desktop && hasCopher) void gatewayModelSources(true).then(setModelSources);
+                  }}
+                  title={noModelTip}
+                  className="mygo-model-select flex h-7 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11.5px] text-warn transition-colors hover:bg-raised/60"
+                >
+                  <CircleAlert size={12} className="shrink-0" />
+                  <span className="truncate">{noModelTip}</span>
+                  <ChevronDown size={11} className="shrink-0 text-faint" />
+                </button>
+              )}
               {modelMenu && createPortal(
                 <div
                   ref={modelMenuRef}
@@ -1152,7 +1176,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
           <button
             onClick={() => setPanel("models")}
             title={noModelTip}
-            className="flex shrink-0 items-center gap-1 rounded-md border border-warn/40 px-1.5 py-0.5 text-[11px] text-warn transition-colors hover:border-warn"
+            className="mygo-model-tip-below flex shrink-0 items-center gap-1 rounded-md border border-warn/40 px-1.5 py-0.5 text-[11px] text-warn transition-colors hover:border-warn"
           >
             <CircleAlert size={11} />
             <span className="max-w-[260px] truncate">{noModelTip}</span>

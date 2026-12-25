@@ -93,6 +93,7 @@ type gemRequest struct {
 	Contents          []gemContent         `json:"contents"`
 	SystemInstruction *gemContent          `json:"systemInstruction,omitempty"`
 	Tools             []map[string]any     `json:"tools,omitempty"`
+	ToolConfig        map[string]any       `json:"toolConfig,omitempty"`
 	GenerationConfig  *gemGenerationConfig `json:"generationConfig,omitempty"`
 }
 
@@ -256,6 +257,16 @@ func (g *Gemini) Stream(ctx context.Context, req Request) (Stream, error) {
 			})
 		}
 		body.Tools = []map[string]any{{"functionDeclarations": decls}}
+	}
+	// ToolChoice pins the reply to a tool call. Gemini spells that as a mode on
+	// toolConfig rather than an OpenAI string; it is only meaningful when the
+	// request actually advertises a tool to call.
+	if req.ToolChoice != "" && len(req.Tools) > 0 {
+		mode := "AUTO"
+		if req.ToolChoice == "required" {
+			mode = "ANY"
+		}
+		body.ToolConfig = map[string]any{"functionCallingConfig": map[string]any{"mode": mode}}
 	}
 	var cfg gemGenerationConfig
 	if req.MaxTokens > 0 {

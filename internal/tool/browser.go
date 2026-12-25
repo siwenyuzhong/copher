@@ -428,6 +428,61 @@ type browserInstance struct {
 	mu        sync.Mutex
 	targetID  string
 	sessionID string
+
+	// docCache is the last read/snapshot answer, kept so a repeated look at an
+	// unchanged page answers from memory instead of another round trip. A page that
+	// changed is caught by the actions that change it (navigate, click, type clear
+	// it), and the TTL bounds what a silent change (a timer rewriting the DOM under
+	// the same title) can hide: openSkydive's window cache uses the same 15s.
+	docMu        sync.Mutex
+	docKey       string    // url + "\x00" + title the cached answers were taken from
+	readText     string    // the cached read output
+	snapshotText string    // the cached snapshot output
+	docAt        time.Time // when they were taken
+}
+
+// docCacheTTL bounds how stale a cached read may answer. A page that rewrites
+// itself silently inside this window is answered with what it said when it was
+// read; past it, the next read re-takes the page.
+const docCacheTTL = 15 * time.Second
+
+// cacheDoc stores an answer taken from the page at key. Called after every real
+// read/snapshot so the next one of either can answer from memory.
+func (i *browserInstance) cacheDoc(key, text string, snapshot bool) {
+	i.docMu.Lock()
+	defer i.docMu.Unlock()
+	i.docKey, i.docAt = key, time.Now()
+	if snapshot {
+		i.snapshotText = text
+	} else {
+		i.readText = text
+	}
+}
+
+// cachedDoc returns the stored answer when it was taken from the same page and is
+// still inside the TTL, and whether it answered from memory. A miss re-takes the
+// page: the key is comparing what the page says now, which needs one light read.
+func (i *browserInstance) cachedDoc(key string, snapshot bool) (string, bool) {
+	i.docMu.Lock()
+	defer i.docMu.Unlock()
+	if key == i.docKey && time.Since(i.docAt) < docCacheTTL {
+		if snapshot {
+			return i.snapshotText, true
+		}
+		return i.readText, true
+	}
+	return "", false
+}
+
+// invalidateDoc drops the cached answer: the page the model just acted on is not
+// the page the cache describes.
+func (i *browserInstance) invalidateDoc() {
+	i.docMu.Lock()
+	defer i.docMu.Unlock()
+	i.docKey = ""
+	i.readText = ""
+	i.snapshotText = ""
+	i.docAt = time.Time{}
 }
 
 func browserFor(ctx context.Context, sessionID, bin string, br config.Browser) (*browserInstance, error) {
@@ -754,6 +809,7 @@ func (i *browserInstance) navigate(ctx context.Context, url string) (Result, err
 	if err != nil {
 		return Result{}, err
 	}
+	i.invalidateDoc()
 	out := fmt.Sprintf("Navigated to %s\nTitle: %s", where, title)
 	if strings.TrimSpace(text) != "" {
 		out += "\n\n" + text
@@ -766,6 +822,13 @@ func (i *browserInstance) read(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	key, err := i.pageKey(ctx, sess)
+	if err != nil {
+		return Result{}, err
+	}
+	if cached, ok := i.cachedDoc(key, false); ok {
+		return Result{Output: cached}, nil
+	}
 	title, where, text, err := i.document(ctx, sess, 20000)
 	if err != nil {
 		return Result{}, err
@@ -773,7 +836,29 @@ func (i *browserInstance) read(ctx context.Context) (Result, error) {
 	if strings.TrimSpace(text) == "" {
 		text = "(the document has no visible text)"
 	}
-	return Result{Output: fmt.Sprintf("URL: %s\nTitle: %s\n\n%s", where, title, text)}, nil
+	out := fmt.Sprintf("URL: %s\nTitle: %s\n\n%s", where, title, text)
+	i.cacheDoc(key, out, false)
+	return Result{Output: out}, nil
+}
+
+// pageKey reads the two things that say which page this is — its address and its
+// title — in one light round trip. It is the cache's key: a page that changed its
+// text but kept its url and title is answered from memory until the TTL runs out,
+// and anything heavier (the full text, the element table) is what the cache saves.
+func (i *browserInstance) pageKey(ctx context.Context, sess string) (string, error) {
+	v, err := i.evalAt(ctx, sess, "({title:document.title,url:location.href})")
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		Title string `json:"title"`
+		URL   string `json:"url"`
+	}
+	raw, _ := json.Marshal(v)
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return "", fmt.Errorf("reading the page key: %w", err)
+	}
+	return doc.URL + "\x00" + doc.Title, nil
 }
 
 // document pulls the three things a reader asks of a page in one round trip. innerText
@@ -864,7 +949,38 @@ func (i *browserInstance) click(ctx context.Context, selector, ref string) (Resu
 	if err := i.settle(ctx, sess); err != nil {
 		return Result{}, err
 	}
-	return Result{Output: "clicked " + loc.Desc}, nil
+	// The page the click changed is what the model needs next: carrying its new
+	// state in this answer saves the read/snapshot round trip it would otherwise
+	// make to see what the click did.
+	after, err := i.pageAfter(ctx, sess)
+	if err != nil {
+		return Result{Output: "clicked " + loc.Desc}, nil
+	}
+	return Result{Output: "clicked " + loc.Desc + after}, nil
+}
+
+// pageAfter reads the page's new state after an action, when it changed: the
+// url first (a click that navigates is the commonest case), then the title and a
+// short text slice. It is empty when nothing about the page moved, so an answer
+// that carries no state costs nothing.
+func (i *browserInstance) pageAfter(ctx context.Context, sess string) (string, error) {
+	key, err := i.pageKey(ctx, sess)
+	if err != nil {
+		return "", err
+	}
+	if key == i.docKey {
+		return "", nil
+	}
+	title, where, text, err := i.document(ctx, sess, 600)
+	if err != nil {
+		return "", err
+	}
+	i.invalidateDoc()
+	snippet := ""
+	if strings.TrimSpace(text) != "" {
+		snippet = "\n" + text
+	}
+	return fmt.Sprintf("\nPage now: %s (%s)%s", where, title, snippet), nil
 }
 
 // mouseClick dispatches the three DevTools input events a left click is. The 16ms
@@ -936,7 +1052,14 @@ func (i *browserInstance) typeText(ctx context.Context, selector, ref, text stri
 	if err := i.settle(ctx, sess); err != nil {
 		return Result{}, err
 	}
-	return Result{Output: "typed into " + loc.Desc}, nil
+	// Typing changed the page (the field's value is now in its text), so the
+	// cached read is stale and the answer carries the page's new state the way
+	// click's does.
+	after, err := i.pageAfter(ctx, sess)
+	if err != nil {
+		return Result{Output: "typed into " + loc.Desc}, nil
+	}
+	return Result{Output: "typed into " + loc.Desc + after}, nil
 }
 
 func (i *browserInstance) pressKey(ctx context.Context, sess, key, code string, keyCode int) error {
@@ -1217,6 +1340,13 @@ func (i *browserInstance) snapshot(ctx context.Context) (Result, error) {
 	sess, err := i.page(ctx)
 	if err != nil {
 		return Result{}, err
+	}
+	key, err := i.pageKey(ctx, sess)
+	if err != nil {
+		return Result{}, err
+	}
+	if cached, ok := i.cachedDoc(key, true); ok {
+		return Result{Output: cached}, nil
 	}
 	v, err := i.evalAt(ctx, sess, jsSnapshot())
 	if err != nil {
