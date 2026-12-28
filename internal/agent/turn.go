@@ -49,6 +49,9 @@ type answerState struct {
 	agentCfg   config.Agent
 	toolMap    map[string]tool.Tool
 	pg         *progressGuard
+	// loopDelivery marks the narrow one-shot delivery step after a repetition-
+	// exhausted turn: no progress guard may send it back for more "work".
+	loopDelivery bool
 
 	sawMutation   bool
 	acceptanceRan bool
@@ -156,7 +159,7 @@ func (a *answerState) handle() (answerAction, error) {
 	// concludes with whatever it has instead of stopping on a plan it never
 	// acted on. Every guard still leaves the turn one step to answer, so the
 	// force-answer path below keeps the last word.
-	if pg != nil && room(2) && *a.wrap == 0 {
+	if pg != nil && room(2) && *a.wrap == 0 && !a.loopDelivery {
 		taskListExists, taskListOpen := taskListStatus(ctx, e.tasks, h)
 		if nudge, notice := pg.nudge(asst, h.Meta().Mode == core.ModePlan, toolMap["todo"] != nil, taskListExists, taskListOpen); nudge != "" {
 			h.AppendMessage(&core.Message{
@@ -172,7 +175,7 @@ func (a *answerState) handle() (answerAction, error) {
 	// In plan mode the answer is a proposal, not work. The client decides
 	// whether it becomes work; approving retargets the session and this same
 	// turn carries on into execution.
-	if room(1) && e.approvePlan(ctx, h) {
+	if room(1) && !a.loopDelivery && e.approvePlan(ctx, h) {
 		rebind()
 		if pg != nil {
 			// An approved plan is acting. The continuation that follows is the
@@ -192,7 +195,7 @@ func (a *answerState) handle() (answerAction, error) {
 	// physically cannot meet, and the turn would burn its remaining steps.
 	if agentCfg.VerificationWanted(e.cfg.Verification.Enabled) &&
 		a.sawMutation && !a.acceptanceRan && *a.verifyRounds < a.verifyLimit &&
-		*a.wrap == 0 && room(1) {
+		*a.wrap == 0 && !a.loopDelivery && room(1) {
 		*a.verifyRounds++
 		h.AppendMessage(&core.Message{
 			ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
@@ -223,7 +226,7 @@ func (a *answerState) handle() (answerAction, error) {
 	if e.spawn != nil &&
 		agentCfg.ReviewWanted(e.cfg.Review.Enabled) &&
 		len(a.touched) > 0 && *a.reviewRounds < a.reviewLimit &&
-		*a.wrap == 0 && room(1) {
+		*a.wrap == 0 && !a.loopDelivery && room(1) {
 		*a.reviewRounds++
 		brief := reviewBrief(promptText, a.touched, a.acceptanceRan, asst.Text(), reviewChanges(ctx, h.Workdir(), a.touched))
 		pass, findings, reviewed := e.reviewTurn(ctx, h, brief)

@@ -157,6 +157,7 @@ func (e *Engine) buildRequest(ag config.Agent, system, model string, msgs []*cor
 		budget = 0
 	}
 	converted := convertMessages(msgs)
+	converted = foldLoopCuts(converted)
 	converted = trimOldToolOutputs(converted)
 	converted = fitProviderMessages(converted, budget)
 	if len(converted) > 0 && converted[0].Role != "user" {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -361,7 +362,133 @@ func (r *Registry) clientFor(pc config.Provider) (*http.Client, error) {
 		tr = tr.Clone()
 	}
 	tr.Proxy = http.ProxyURL(u)
-	return &http.Client{Transport: tr, CheckRedirect: r.client.CheckRedirect}, nil
+	// A direct clone is the fallback when the proxy itself cannot be dialled: a
+	// local proxy (Clash and the like) that is not running must not make every
+	// model behind it fail when the upstream is reachable without it.
+	direct := base
+	if direct == nil {
+		direct = &http.Transport{}
+	} else {
+		direct = direct.Clone()
+	}
+	direct.Proxy = nil
+	return &http.Client{
+		Transport:     newProxyFallback(tr, direct, u),
+		CheckRedirect: r.client.CheckRedirect,
+	}, nil
+}
+
+// proxyRetryCooldown is how long a proxy that failed to dial is skipped before
+// it is tried again, so a proxy started after copher comes back into use on its own.
+const proxyRetryCooldown = 30 * time.Second
+
+// proxyFallback routes a provider's traffic through its configured proxy and
+// falls back to a direct connection when the proxy itself cannot be dialled.
+// Only a failure to reach the proxy triggers the fallback: an upstream error,
+// a bad reply or a timeout after the connection succeeded is returned untouched.
+type proxyFallback struct {
+	proxied  http.RoundTripper
+	direct   http.RoundTripper
+	proxy    *url.URL
+	cooldown time.Duration
+	now      func() time.Time
+
+	mu      sync.Mutex
+	downTil time.Time
+}
+
+func newProxyFallback(proxied, direct http.RoundTripper, proxy *url.URL) *proxyFallback {
+	return &proxyFallback{proxied: proxied, direct: direct, proxy: proxy}
+}
+
+func (t *proxyFallback) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.down() {
+		return t.direct.RoundTrip(req)
+	}
+	resp, err := t.proxied.RoundTrip(req)
+	if err == nil || !isProxyDialError(err, t.proxy) {
+		return resp, err
+	}
+	// The failed dial left the request body consumed; every provider builds its
+	// body from a bytes.Reader, so GetBody can hand the retry a fresh one.
+	if req.Body != nil && req.GetBody == nil {
+		return nil, err
+	}
+	directReq := req.Clone(req.Context())
+	if req.GetBody != nil {
+		body, berr := req.GetBody()
+		if berr != nil {
+			return nil, err
+		}
+		directReq.Body = body
+	}
+	resp, derr := t.direct.RoundTrip(directReq)
+	if derr != nil {
+		return nil, fmt.Errorf("proxy %s unreachable (%v) and direct request failed: %w", t.proxy.Redacted(), err, derr)
+	}
+	t.markDown()
+	return resp, nil
+}
+
+func (t *proxyFallback) clock() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
+func (t *proxyFallback) cooldownDuration() time.Duration {
+	if t.cooldown > 0 {
+		return t.cooldown
+	}
+	return proxyRetryCooldown
+}
+
+func (t *proxyFallback) down() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.downTil.IsZero() && t.clock().Before(t.downTil)
+}
+
+func (t *proxyFallback) markDown() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.downTil = t.clock().Add(t.cooldownDuration())
+}
+
+// isProxyDialError reports whether err is the failure to reach the proxy
+// itself. An http/https proxy wraps it in net.OpError{Op: "proxyconnect"}; a
+// socks5 dial fails as a plain dial error naming the proxy's address.
+func isProxyDialError(err error, proxy *url.URL) bool {
+	var oe *net.OpError
+	if !errors.As(err, &oe) {
+		return false
+	}
+	if oe.Op == "proxyconnect" {
+		return true
+	}
+	if oe.Op == "dial" && proxy != nil {
+		return sameEndpoint(oe.Addr, proxy)
+	}
+	return false
+}
+
+func sameEndpoint(addr net.Addr, proxy *url.URL) bool {
+	if addr == nil || proxy == nil {
+		return false
+	}
+	port := proxy.Port()
+	if port == "" {
+		switch proxy.Scheme {
+		case "https":
+			port = "443"
+		case "socks5":
+			port = "1080"
+		default:
+			port = "80"
+		}
+	}
+	return addr.String() == net.JoinHostPort(proxy.Hostname(), port)
 }
 
 func (r *Registry) rebuildModels() {

@@ -1827,6 +1827,18 @@ func (a *Actor) Save(typ string, data any) {
 	a.publish(typ, data, true)
 }
 
+// Events returns the session's durable event log in sequence order. Engine turns
+// read it to carry repetition-correction state across the turns of one task.
+func (a *Actor) Events() []core.Event {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	evs, err := a.mgr.store.Events(ctx, a.id, 0, 5000)
+	if err != nil {
+		return nil
+	}
+	return evs
+}
+
 func (a *Actor) Delta(messageID, partID, field, delta string) {
 	a.Emit(core.EvPartDelta, map[string]any{
 		"sessionID": a.id,

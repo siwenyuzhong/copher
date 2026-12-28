@@ -873,6 +873,8 @@ type Host interface {
 	Emit(typ string, data any)
 	// Save publishes a durable custom event.
 	Save(typ string, data any)
+	// Events returns the durable event log for this session, in sequence order.
+	Events() []Event
 
 	// Delta publishes a token delta (ephemeral).
 	Delta(messageID, partID, field, delta string)

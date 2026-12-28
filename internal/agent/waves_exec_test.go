@@ -94,6 +94,7 @@ func (h *fakeHost) Emit(evType string, data any) {
 	h.mu.Unlock()
 }
 func (h *fakeHost) Save(string, any)                     {}
+func (h *fakeHost) Events() []core.Event                 { return nil }
 func (h *fakeHost) Delta(string, string, string, string) {}
 func (h *fakeHost) Ask(_ context.Context, check core.PermissionCheck) (core.Decision, error) {
 	if h.denyActions[check.Action] {

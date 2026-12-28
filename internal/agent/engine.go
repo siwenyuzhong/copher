@@ -305,6 +305,12 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	if strings.TrimSpace(promptText) == "" && len(attachments) == 0 {
 		return errors.New("prompt is empty")
 	}
+	// A prompt that arrives while the last turn was still running is a steer
+	// folded into that turn, not a new one; its own turn.started belongs to the
+	// same promptID and would otherwise double-count the same repetition cuts.
+	if p.ID != "" && p.ID == lastTurnPromptID(h) {
+		return nil
+	}
 	// A UserPromptSubmit hook can refuse the turn or add context to it. It runs
 	// before anything is persisted, so a blocked prompt leaves no trace.
 	if v := e.hooks.Run(ctx, hooks.UserPromptSubmit, hooks.Payload{
@@ -375,8 +381,10 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 			system = e.systemPrompt(h, agentCfg, summary)
 		}
 	}
+	prevBreaks, prevCuts, prevExhausted := repetitionTurnState(h, p.ID)
 	h.Save(core.EvTurnStarted, map[string]any{
 		"sessionID": h.ID(), "agent": agentName, "model": model, "promptID": p.ID,
+		"loopBreaks": prevBreaks, "loopCuts": prevCuts, "loopExhausted": prevExhausted,
 	})
 
 	allowed := e.toolsFor(agentCfg, h)
@@ -448,17 +456,23 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	empties := 0
 	const maxEmptyRetry = 2
 	// A stream that degenerates into repeating one sentence is cut mid-flight by
-	// consume (see loopwatch.go). The correction gets the same small budget as an
-	// empty reply: two re-asks, then the turn is withdrawn to its deliverables
-	// instead of burning the whole output cap on the same loop again. The budget
-	// is the turn's, not the step's: an executed tool does not refill it, or a
-	// model that alternates one tool call with one degenerate stream pays the
-	// ceiling out a step at a time and loops until the step limit.
-	loopBreaks := 0
+	// consume (see loopwatch.go). The correction gets a small budget, then the
+	// turn is withdrawn to its deliverables instead of burning the whole output
+	// cap on the same loop again. The budget is the turn's, not the step's: an
+	// executed tool does not refill it, or a model that alternates one tool call
+	// with one degenerate stream pays the ceiling out a step at a time and loops
+	// until the step limit. It is also carried across turns: "继续" starts a new
+	// Run, and resetting these counters there turned the continuation into an
+	// endless chain of fresh two-shot budgets on the same stuck task.
 	loopBreakLimit := e.cfg.Limits.LoopBreaks
 	if loopBreakLimit <= 0 {
 		loopBreakLimit = 2
 	}
+	loopBreaks := prevBreaks
+	// A continuation of a task that already exhausted its correction budget gets
+	// one direct delivery step with the search/read tools removed, instead of
+	// replaying the long exploration that got the previous turn stuck.
+	loopDelivery := prevExhausted && promptIsContinuation(promptText)
 	// A repetition cut leaves a trace in the request that follows it: the
 	// fragment the model was repeating, held by the watch that found it. A model
 	// that loops once is not a model that loops forever, and the next re-ask has
@@ -551,18 +565,28 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 		// The first reason is the one: a turn forced into its ending by the call ceiling
 		// and then also by the step ceiling ran out of room once.
 		turnReason = core.TurnReasonConcluded + ": " + reason
+		// The next request advertises only the tools in deliverTool/conclusionTool
+		// (plus todo when enabled). Telling the model to run a command, read the
+		// task list, or fetch anything it cannot call here turns a forced ending
+		// into another round of thinking about unavailable tools — the exact loop
+		// this conclusion is supposed to break.
+		strategy := "[系统] " + reason + "从现在起不再提供检索与读取类工具，只保留写入类工具。"
+		if prevExhausted {
+			// A bare "继续" after a loop-exhausted turn must not replay the same long
+			// exploration: state the narrower delivery rule once, here, for whichever
+			// path concludes this turn.
+			strategy = "[系统] 本任务上一回合已反复陷入重复循环并用完纠偏次数，这一轮不再重做检索、阅读或长篇思考，" +
+				"也不要复述上一条的复读内容。" + strategy
+		}
+		strategy += "请立即用已经获得的信息完成任务：需要文件就现在写出，能直接回答的问题就给出最终答复，" +
+			"信息不足也要先交付当前最完整的成果并简短说明缺口，不要再试图获取新信息，也不要只做检索和读取。"
 		h.AppendMessage(&core.Message{
 			ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
 			Agent: agentName, Model: model,
-			Parts: []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone,
-				Text: "[系统] " + reason + "从现在起不再提供检索与读取类工具，只保留写入类工具。" +
-					"请立即用已经获得的信息完成任务：需要文件就现在写出，同时给出最终答复。" +
-					"信息不足也要先交付当前最完整的成果，并简短说明缺口，不要再试图获取新信息。" +
-					"最后必须核对任务清单：用 todo list 读回全部步骤，把已经做完但仍标着 pending/in_progress 的逐条 update 成 done 或 skipped，" +
-					"确实没做完的保留原状态并在结论里说清；不要把没做的事标成完成，也不要把已完成的事留在执行中。"}},
+			Parts: []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone, Text: strategy}},
 			CreatedAt: time.Now().UTC(),
 		})
-		h.Emit(core.EvNotice, map[string]any{"level": "warn", "message": reason + "已进入收尾：撤掉检索类工具，要求核对并同步任务清单后直接产出结果"})
+		h.Emit(core.EvNotice, map[string]any{"level": "warn", "message": reason + "已进入收尾：撤掉检索类工具，直接产出结果"})
 	}
 	// moderate ends a turn the provider's content filter cut short.
 	moderate := func(asst *core.Message, calls []*core.Part, reason string) {
@@ -675,7 +699,16 @@ turn:
 		// pinned. loopPin itself is consumed on entry.
 		pin := loopPin
 		loopPin = ""
-		req := e.buildRequest(agentCfg, system, model, msgs, sendTools(), limit, outCap, pin)
+		tools := sendTools()
+		// One narrow re-ask on a continuation whose previous turn died in a loop:
+		// strip search/read tools so the model can only deliver on confirmed facts
+		// instead of walking back into the same exploration that looped.
+		if loopDelivery && wrap == 0 {
+			loopDelivery = false
+			tools = deliveryTools(tools)
+			conclude("输出反复陷入重复循环，已改为只做收尾交付。")
+		}
+		req := e.buildRequest(agentCfg, system, model, msgs, tools, limit, outCap, pin)
 		var st provider.Stream
 		var err error
 		for {
@@ -797,7 +830,7 @@ turn:
 				}
 				if p.Type == core.PartText || p.Type == core.PartReasoning {
 					dropped := len([]rune(p.Text))
-					p.Text = fmt.Sprintf("（上一条输出陷入重复循环，已中断，省略约 %d 字的复读。）", dropped)
+					p.Text = fmt.Sprintf("（%s，省略约 %d 字的复读。）", loopCutMarker, dropped)
 				}
 			}
 			h.UpdateMessage(asst)
@@ -828,6 +861,11 @@ turn:
 					"level":   "warn",
 					"message": fmt.Sprintf("输出陷入重复循环，已中断并纠偏 %d/%d", loopBreaks, loopBreakLimit),
 				})
+				prevCuts++
+				h.Save(evLoopBreak, map[string]any{
+					"sessionID": h.ID(), "promptID": p.ID,
+					"breaks": loopBreaks, "cuts": prevCuts,
+				})
 				// The pin rides the re-ask only: it is a request-level instruction,
 				// not a transcript one, so it never reaches a later step where the
 				// model may legitimately answer in prose. The re-ask is the next
@@ -841,6 +879,11 @@ turn:
 			}
 			if wrap == 0 {
 				conclude("输出反复陷入重复循环。")
+				prevCuts++
+				h.Save(evLoopExhausted, map[string]any{
+					"sessionID": h.ID(), "promptID": p.ID,
+					"cuts": prevCuts, "exhausted": true,
+				})
 				continue
 			}
 			asst.Parts = append(asst.Parts, &core.Part{ID: newPartID(), Type: core.PartText, State: core.StateDone,
@@ -956,6 +999,7 @@ turn:
 				asst: asst, truncated: truncated,
 				agentName: agentName, model: model, promptText: promptText,
 				agentCfg: agentCfg, toolMap: toolMap, pg: pg,
+				loopDelivery: loopDelivery,
 				sawMutation: sawMutation, acceptanceRan: acceptanceRan, touched: touched,
 				verifyLimit: verifyLimit, reviewLimit: reviewLimit,
 				maxTruncResume: maxTruncResume, maxEmptyRetry: maxEmptyRetry,
@@ -1066,6 +1110,8 @@ turn:
 		"steps":      steps + 1,
 		"reason":     turnReason,
 		"durationMs": time.Since(started).Milliseconds(),
+		"loopBreaks": loopBreaks,
+		"loopCuts":   prevCuts,
 	})
 	// Auto memory: ask the model to distill one durable note from this turn, then
 	// let the normal prompt builder inject it next session. Best-effort and off

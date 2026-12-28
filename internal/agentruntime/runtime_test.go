@@ -41,6 +41,7 @@ func (f *fakeHost) SetTitle(s string)             {}
 func (f *fakeHost) AddUsage(u core.Usage)         {}
 func (f *fakeHost) Emit(typ string, data any)     { f.events = append(f.events, typ) }
 func (f *fakeHost) Save(typ string, data any)     {}
+func (f *fakeHost) Events() []core.Event          { return nil }
 func (f *fakeHost) TakeSteers() []core.Prompt     { return nil }
 func (f *fakeHost) AppendMessage(m *core.Message) { f.msgs = append(f.msgs, m.Clone()) }
 func (f *fakeHost) Form(ctx context.Context, fm *core.Form) (map[string]any, error) {
