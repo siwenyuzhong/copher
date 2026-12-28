@@ -13,7 +13,23 @@
 </p>
 
 <p align="center">
-  <img src=".github/assets/desktop.png" alt="Copher 桌面应用" width="900" />
+  <img src=".github/assets/light.png" alt="Copher 桌面应用 · 浅色" width="900" />
+</p>
+
+<p align="center">
+  <img src=".github/assets/dark.png" alt="Copher 桌面应用 · 深色" width="900" />
+</p>
+
+<p align="center">
+  <img src=".github/assets/beige.png" alt="Copher 桌面应用 · 米色" width="900" />
+</p>
+
+<p align="center">
+  <img src=".github/assets/monokai.png" alt="Copher 桌面应用 · Monokai" width="900" />
+</p>
+
+<p align="center">
+  <img src=".github/assets/pink.png" alt="Copher 桌面应用 · 粉色" width="900" />
 </p>
 
 Copher 是一个单二进制的编码智能体：终端 TUI、内置 Web UI 和桌面应用共用同一份会话库。会话、流式输出、工具调用、权限审批、MCP、Skills、子智能体、定时任务和 Git 快照都在里面。接哪家模型由你决定，代码和会话记录留在本机。
