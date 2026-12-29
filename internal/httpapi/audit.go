@@ -9,11 +9,23 @@ import (
 	"copher/internal/core"
 )
 
-// The audit trail, read from outside and trimmed by whoever runs the server. Both
-// halves are scoped to the tenant the presented key names: a trail that shows
-// another project's denials is a leak dressed as observability, and a retention
-// decision is the operator's — what one deployment must keep for a year another
-// must not keep at all.
+// The audit trail, read from outside and trimmed by whoever runs the server. A
+// scoped key is still confined to its own tenant: showing another project's
+// denials is a leak dressed as observability. The master token, which owns the
+// whole local database, sees every project by default — the desktop operator
+// switches workspaces and expects one trail for the machine, not one per folder.
+// An explicit projectID narrows the trail back to one tenant.
+
+func (s *Server) auditTenant(r *http.Request) string {
+	if sc := scopeOf(r); sc.project != "" {
+		return sc.project
+	}
+	project := r.URL.Query().Get("projectID")
+	if project == "" || project == "*" {
+		return ""
+	}
+	return project
+}
 
 func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 	limit := queryInt(r, "limit", 200)
@@ -24,12 +36,13 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 	// machine's and no local rows. The parameter has to be read from the query
 	// rather than inferred from the value, because "the servers" and "everything"
 	// are two different questions and only one of them is the default.
+	tenant := s.auditTenant(r)
 	var list []core.Audit
 	var err error
 	if _, wanted := r.URL.Query()["host"]; wanted {
-		list, err = s.d.Store.ListAuditHost(r.Context(), s.tenant(r), strings.TrimSpace(r.URL.Query().Get("host")), limit)
+		list, err = s.d.Store.ListAuditHost(r.Context(), tenant, strings.TrimSpace(r.URL.Query().Get("host")), limit)
 	} else {
-		list, err = s.d.Store.ListAudit(r.Context(), s.tenant(r), limit)
+		list, err = s.d.Store.ListAudit(r.Context(), tenant, limit)
 	}
 	if err != nil {
 		s.fail(w, err)
@@ -58,7 +71,7 @@ func (s *Server) trimAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
-	n, err := s.d.Store.DeleteAuditBefore(r.Context(), s.tenant(r), cutoff)
+	n, err := s.d.Store.DeleteAuditBefore(r.Context(), s.auditTenant(r), cutoff)
 	if err != nil {
 		s.fail(w, err)
 		return

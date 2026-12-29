@@ -59,6 +59,23 @@ func TestAuditListsOnlyThePresentedKeysTenant(t *testing.T) {
 	}
 }
 
+func TestAuditDefaultsToEveryProjectForTheMasterToken(t *testing.T) {
+	a := newJobAPI(t, nil)
+	a.seed("aud_a", "prj_a", "edit", time.Now())
+	a.seed("aud_b", "prj_b", "shell", time.Now())
+
+	var all auditList
+	a.must(http.MethodGet, "/api/audit", a.owner, nil, &all)
+	if len(all.Audit) != 2 {
+		t.Fatalf("the master token should see every project by default: %+v", all.Audit)
+	}
+	var one auditList
+	a.must(http.MethodGet, "/api/audit?projectID=prj_a", a.owner, nil, &one)
+	if len(one.Audit) != 1 || one.Audit[0].ID != "aud_a" {
+		t.Fatalf("an explicit projectID should narrow the trail: %+v", one.Audit)
+	}
+}
+
 func TestAuditIsNeverAnEmptyJSONNull(t *testing.T) {
 	a := newJobAPI(t, nil)
 	var out auditList
@@ -98,8 +115,12 @@ func TestAuditTrimmingNeedsADayCountAndAWritingKey(t *testing.T) {
 		t.Fatalf("the trim took %d rows, want the one week-old denial of prj_a", out.Deleted)
 	}
 	var left auditList
-	a.must(http.MethodGet, "/api/audit?projectID=*", a.owner, nil, &left)
+	a.must(http.MethodGet, "/api/audit", a.owner, nil, &left)
 	if len(left.Audit) != 2 {
 		t.Fatalf("another tenant's trail was trimmed too: %+v", left.Audit)
+	}
+	// A scoped key cannot widen its trim to every tenant.
+	if code, _ := a.call(http.MethodDelete, "/api/audit?days=30&projectID=*", "writer", nil); code != http.StatusForbidden {
+		t.Fatalf("a scoped key trimming every tenant -> %d, want 403", code)
 	}
 }
