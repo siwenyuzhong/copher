@@ -228,7 +228,7 @@ export function BrowserPanel() {
         )}
         {png && status?.open ? (
           <span className="absolute bottom-2 right-2 flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[10px] text-white/80">
-            <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+            <span className="h-1.5 w-1.5 rounded-full bg-ok" />
             {t("browser.live")}
           </span>
         ) : null}

@@ -1548,6 +1548,64 @@ html[data-desktop-native] .sidebar-top {
   animation: caret 1s infinite;
 }
 
+/* ------------------------------------------------------------ 细滑条
+   设置页的壁纸清晰度、界面/代码字号共用：原生 range 按 accent-color 画出来
+   是 6px 粗轨加一颗默认大 thumb，比周围 1px 边框的控件重一档。这里自绘细轨
+   （3px）和小圆点（10px）。已选段用内联变量 --range-pct 在轨道渐变里切分，
+   值一变 CSS 跟着重画，不需要额外的 JS。 */
+.range-thin {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 16px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.range-thin::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--color-accent) 0%,
+    var(--color-accent) var(--range-pct, 50%),
+    var(--color-line-strong) var(--range-pct, 50%),
+    var(--color-line-strong) 100%
+  );
+}
+.range-thin::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+.range-thin:hover::-webkit-slider-thumb,
+.range-thin:active::-webkit-slider-thumb {
+  background: var(--color-accent-hover);
+  transform: scale(1.15);
+}
+.range-thin::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--color-line-strong);
+}
+.range-thin::-moz-range-progress {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--color-accent);
+}
+.range-thin::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: none;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
+
 /* 运行中的不定态进度：一条扫过去的高光。background-position 上不了合成层，
    改用 transform 平移，滚动时才不会被冻住。 */
 .active-track {

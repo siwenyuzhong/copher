@@ -314,7 +314,8 @@ export function SettingsPanel() {
                       step={1}
                       value={cfg.clarity}
                       onChange={(e) => setWallpaper(wallpaperZone, { clarity: Number(e.target.value) })}
-                      className="h-1.5 w-full cursor-pointer accent-accent"
+                      className="range-thin"
+                      style={{ ["--range-pct" as string]: `${cfg.clarity}%` } as React.CSSProperties}
                       aria-label={t("settings.wallpaperClarity")}
                     />
                   </div>
@@ -1030,7 +1031,12 @@ function FontField({
           step={1}
           value={size}
           onChange={(e) => onSizeChange(Number(e.target.value))}
-          className="h-1.5 w-full cursor-pointer accent-accent"
+          className="range-thin"
+          style={
+            {
+              ["--range-pct" as string]: `${((size - FONT_SIZE_MIN) / (FONT_SIZE_MAX - FONT_SIZE_MIN)) * 100}%`,
+            } as React.CSSProperties
+          }
           aria-label={t("settings.fontSize")}
         />
         <div className="flex items-center justify-between font-mono text-[10px] text-faint">
