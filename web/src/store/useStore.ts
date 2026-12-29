@@ -184,6 +184,8 @@ interface AppState {
   wallpaper: Record<"a" | "b" | "c", { image: string | null; clarity: number; position: [number, number] }>;
   // 关闭 C 区功能页后显示欢迎页，而不是让 B 区占满整个中间和右侧。
   welcomePersistent: boolean;
+  // MyGo 桌面版：Bot群工作 入口是否开启。关闭后侧栏不再显示入口，面板也收起。
+  workgroupEnabled: boolean;
   // A 列（左侧任务栏）的宽度，桌面端可拖右边缘调整；持久化到 localStorage。
   sidebarWidth: number;
   // C 列（含欢迎页）的宽度，桌面端可拖左边缘调整；持久化到 localStorage。
@@ -354,6 +356,7 @@ interface AppState {
   setFlowAuto: (v: boolean) => void;
   setWallpaper: (zone: "a" | "b" | "c", patch: Partial<{ image: string | null; clarity: number; position: [number, number] }>) => void;
   setWelcomePersistent: (v: boolean) => void;
+  setWorkgroupEnabled: (v: boolean) => void;
   setSidebarWidth: (w: number) => void;
   setPanelWidth: (w: number) => void;
   setWorkgroupColWidth: (w: number) => void;
@@ -572,6 +575,7 @@ const SIDEBAR_KEY = "copher_sidebar";
 const FLOW_AUTO_KEY = "copher_flow_auto";
 const WALLPAPER_KEY = "copher_wallpaper_v2";
 const WELCOME_PERSISTENT_KEY = "copher_welcome_persistent";
+const WORKGROUP_ENABLED_KEY = "copher_workgroup_enabled";
 const SIDEBAR_WIDTH_KEY = "copher_sidebar_width";
 const WORKGROUP_COL_WIDTH_KEY = "copher_workgroup_col_width";
 const PANEL_WIDTH_KEY = "copher_panel_width";
@@ -1508,6 +1512,7 @@ export const useStore = create<AppState>((set, get) => {
     flowAuto: true,
     wallpaper: DEFAULT_WALLPAPER,
     welcomePersistent: false,
+    workgroupEnabled: true,
     sidebarWidth: SIDEBAR_WIDTH_DEFAULT,
     panelWidth: PANEL_WIDTH_DEFAULT,
     workgroupColWidth: WORKGROUP_COL_WIDTH_DEFAULT,
@@ -2489,6 +2494,7 @@ export const useStore = create<AppState>((set, get) => {
         })(),
         wallpaper: readWallpaper(),
         welcomePersistent: readJSON<boolean>(WELCOME_PERSISTENT_KEY, false),
+        workgroupEnabled: readJSON<boolean>(WORKGROUP_ENABLED_KEY, true),
         sidebarWidth: (() => {
           const w = readJSON<number>(SIDEBAR_WIDTH_KEY, SIDEBAR_WIDTH_DEFAULT);
           return typeof w === "number" && Number.isFinite(w)
@@ -2583,6 +2589,17 @@ export const useStore = create<AppState>((set, get) => {
       } catch {
         // localStorage 不可用时仅本次会话生效
       }
+    },
+
+    setWorkgroupEnabled(v) {
+      set({ workgroupEnabled: v });
+      try {
+        localStorage.setItem(WORKGROUP_ENABLED_KEY, JSON.stringify(v));
+      } catch {
+        // localStorage 不可用时仅本次会话生效
+      }
+      // 关闭时正停在 Bot群工作 面板上，就收起它，免得留下一列点不到入口的面板。
+      if (!v && get().panel === "workgroup") set({ panel: get().welcomePersistent ? "welcome" : null });
     },
 
     setSidebarWidth(w) {

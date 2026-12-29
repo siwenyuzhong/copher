@@ -12,6 +12,7 @@ import {
   ambientSetMode,
   chooseWallpaper,
   isDesktopNative,
+  isMyGoShell,
   relaunch,
 } from "@/lib/desktop";
 import { useFetch } from "@/lib/useFetch";
@@ -40,6 +41,8 @@ export function SettingsPanel() {
   const setWallpaper = useStore((s) => s.setWallpaper);
   const welcomePersistent = useStore((s) => s.welcomePersistent);
   const setWelcomePersistent = useStore((s) => s.setWelcomePersistent);
+  const workgroupEnabled = useStore((s) => s.workgroupEnabled);
+  const setWorkgroupEnabled = useStore((s) => s.setWorkgroupEnabled);
   const [wallpaperZone, setWallpaperZone] = useState<"a" | "b" | "c">("a");
   const fontUI = useStore((s) => s.fontUI);
   const setFontUI = useStore((s) => s.setFontUI);
@@ -232,6 +235,20 @@ export function SettingsPanel() {
               />
             </div>
           </Group>
+
+          {/* Bot群工作 入口开关：仅 MyGo 桌面版可切换，关闭后侧栏不再显示入口并收起该面板。 */}
+          {isMyGoShell() ? (
+            <Group label={t("settings.workgroup")}>
+              <div className="flex items-center justify-between rounded-[10px] border border-line bg-sunken px-2.5 py-2">
+                <span className="text-[12px] text-muted">{t("settings.workgroupHint")}</span>
+                <Switch
+                  checked={workgroupEnabled}
+                  onChange={setWorkgroupEnabled}
+                  title={t("settings.workgroup")}
+                />
+              </div>
+            </Group>
+          ) : null}
         </>
       ) : null}
 
@@ -390,8 +407,9 @@ export function SettingsPanel() {
 
       {isDesktopNative() ? <AmbientSection toast={toast} /> : null}
 
-      {/* Agent 参数编辑是桌面端设置页的能力：写入本机 copher.json，留空即回落内置默认。 */}
-      {isDesktopNative() ? <AgentSettings toast={toast} /> : null}
+      {/* Agent 参数编辑是桌面端设置页的能力：写入本机 copher.json，留空即回落内置默认。
+          MyGo 桌面版不允许改 Agent 参数，统一使用内置默认，只保留 Tauri 桌面端的入口。 */}
+      {isDesktopNative() && !isMyGoShell() ? <AgentSettings toast={toast} /> : null}
 
       <Group label={t("settings.fontUI")}>
         <FontField

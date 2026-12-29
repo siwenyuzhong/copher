@@ -66,6 +66,7 @@ export function Sidebar() {
   // 弹窗宽度跟侧栏内宽（px-3 两侧各 12）走：它 portal 到 body 后拿不到父级宽度了。
   const sidebarWidth = useStore((s) => s.sidebarWidth);
   const welcomePersistent = useStore((s) => s.welcomePersistent);
+  const workgroupEnabled = useStore((s) => s.workgroupEnabled);
   const sound = useStore((s) => s.sound);
   const setSound = useStore((s) => s.setSound);
   const lang = useStore((s) => s.lang);
@@ -557,18 +558,20 @@ export function Sidebar() {
           </button>
           {/* 工作群：C 区的一列（panel === "workgroup"），在哨兵Bot 下方。多 Bot 协作编排：
               把不同 Agent 编进一个群，为群任务分配思考 / 执行 / 测试验收角色。 */}
-          <button
-            onClick={() => setPanel(panel === "workgroup" ? (welcomePersistent ? "welcome" : null) : "workgroup")}
-            title={t("nav.workgroup")}
-            aria-label={t("nav.workgroup")}
-            className={cn(
-              "flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors",
-              panel === "workgroup" ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
-            )}
-          >
-            <Bot size={14} className="shrink-0" />
-            <span className="truncate">{t("nav.workgroup")}</span>
-          </button>
+          {workgroupEnabled ? (
+            <button
+              onClick={() => setPanel(panel === "workgroup" ? (welcomePersistent ? "welcome" : null) : "workgroup")}
+              title={t("nav.workgroup")}
+              aria-label={t("nav.workgroup")}
+              className={cn(
+                "flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors",
+                panel === "workgroup" ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+              )}
+            >
+              <Bot size={14} className="shrink-0" />
+              <span className="truncate">{t("nav.workgroup")}</span>
+            </button>
+          ) : null}
           <div ref={moreRef} className={cn("relative", moreOpen && "z-50")}>
             <button
               onClick={(e) => {
