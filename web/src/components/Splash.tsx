@@ -16,6 +16,7 @@ const SHEEN_HOLD = 400;
 export function Splash() {
   const t = useStore((s) => s.t);
   const lang = useStore((s) => s.lang);
+  const tagline = useStore((s) => s.tagline);
   const endSplash = useStore((s) => s.endSplash);
   const [exit, setExit] = useState(false);
   const [typedDone, setTypedDone] = useState(false);
@@ -97,7 +98,7 @@ export function Splash() {
             <span className={cn("sheen-text", typedDone && "sheen-run")}>Copher</span>
           </div>
           <Typewriter
-            text={t("splash.tagline")}
+            text={tagline.trim() || t("splash.tagline")}
             startDelay={3000}
             speed={75}
             sheen

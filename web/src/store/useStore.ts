@@ -173,6 +173,8 @@ interface AppState {
   lang: string;
   sound: boolean;
   splashEnabled: boolean;
+  // 品牌标语：欢迎页与开屏动画共用，空串=使用内置 i18n 默认文案。
+  tagline: string;
   // 金标徽章：A 区「新任务」按钮上方的自定义徽章内容，空串=不显示徽章（也不显示版本号）。
   goldBadge: string;
   // 3D 流水线是否随任务清单的出现自动弹出。关掉只是不弹这一列，动画本身还在：
@@ -352,6 +354,7 @@ interface AppState {
   setLang: (v: string) => void;
   setSound: (v: boolean) => void;
   setSplashEnabled: (v: boolean) => void;
+  setTagline: (v: string) => void;
   setGoldBadge: (v: string) => void;
   setFlowAuto: (v: boolean) => void;
   setWallpaper: (zone: "a" | "b" | "c", patch: Partial<{ image: string | null; clarity: number; position: [number, number] }>) => void;
@@ -571,6 +574,7 @@ let themeFrame = 0;
 const SOUND_KEY = "copher_sound";
 const BADGE_KEY = "copher_gold_badge";
 const SPLASH_KEY = "copher_splash";
+const TAGLINE_KEY = "copher_tagline";
 const SIDEBAR_KEY = "copher_sidebar";
 const FLOW_AUTO_KEY = "copher_flow_auto";
 const WALLPAPER_KEY = "copher_wallpaper_v2";
@@ -1508,6 +1512,7 @@ export const useStore = create<AppState>((set, get) => {
     lang: "zh",
     sound: true,
     splashEnabled: true,
+    tagline: "",
     goldBadge: "",
     flowAuto: true,
     wallpaper: DEFAULT_WALLPAPER,
@@ -2480,6 +2485,10 @@ export const useStore = create<AppState>((set, get) => {
         })(),
         lang: detectLang(),
         sound: readJSON<boolean>(SOUND_KEY, true),
+        tagline: (() => {
+          const v = readJSON<unknown>(TAGLINE_KEY, "");
+          return typeof v === "string" ? v : "";
+        })(),
         goldBadge: readJSON<string>(BADGE_KEY, ""),
         sidebarOpen: readJSON<boolean>(SIDEBAR_KEY, true),
         splashEnabled: splashOn,
@@ -2548,6 +2557,15 @@ export const useStore = create<AppState>((set, get) => {
     setSound(v) {
       set({ sound: v });
       localStorage.setItem(SOUND_KEY, JSON.stringify(v));
+    },
+
+    setTagline(v) {
+      set({ tagline: v });
+      try {
+        localStorage.setItem(TAGLINE_KEY, JSON.stringify(v));
+      } catch {
+        // localStorage 不可用时仅本次会话生效
+      }
     },
 
     setGoldBadge(v) {

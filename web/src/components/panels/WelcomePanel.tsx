@@ -10,6 +10,7 @@ import { useStore } from "@/store/useStore";
 export function WelcomePanel() {
   const t = useStore((s) => s.t);
   const version = useStore((s) => s.version);
+  const tagline = useStore((s) => s.tagline);
 
   return (
     <div className="anim-fade flex min-h-[46vh] flex-col items-center justify-center gap-3 text-center">
@@ -18,7 +19,7 @@ export function WelcomePanel() {
         <img src="/icon.svg" alt="Copher" className="relative h-20 w-20 rounded-2xl border border-line shadow-raise" />
       </div>
       <div className="text-[15px] font-medium text-fg">{t("welcome.greeting")}</div>
-      <div className="text-[12px] text-muted">{t("welcome.tagline")}</div>
+      <div className="text-[12px] text-muted">{tagline.trim() || t("welcome.tagline")}</div>
       {version ? <div className="font-mono text-[11px] text-faint">{`${t("common.version")} ${version}`}</div> : null}
     </div>
   );

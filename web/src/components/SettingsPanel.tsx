@@ -35,6 +35,8 @@ export function SettingsPanel() {
   const setGoldBadge = useStore((s) => s.setGoldBadge);
   const splashEnabled = useStore((s) => s.splashEnabled);
   const setSplashEnabled = useStore((s) => s.setSplashEnabled);
+  const tagline = useStore((s) => s.tagline);
+  const setTagline = useStore((s) => s.setTagline);
   const flowAuto = useStore((s) => s.flowAuto);
   const setFlowAuto = useStore((s) => s.setFlowAuto);
   const wallpaper = useStore((s) => s.wallpaper);
@@ -208,6 +210,18 @@ export function SettingsPanel() {
           value={splashEnabled ? "on" : "off"}
           onChange={(v) => setSplashEnabled(v === "on")}
         />
+      </Group>
+
+      <Group label={t("settings.tagline")}>
+        <input
+          value={tagline}
+          onChange={(e) => setTagline(e.target.value)}
+          placeholder={t("welcome.tagline")}
+          spellCheck={false}
+          maxLength={80}
+          className={inputCls}
+        />
+        <p className="text-[11px] leading-relaxed text-faint">{t("settings.taglineHint")}</p>
       </Group>
 
       {isDesktopNative() ? (
