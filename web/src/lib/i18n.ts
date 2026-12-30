@@ -316,6 +316,8 @@ export const zh = {
 
   "models.ref": "标识",
   "models.context": "上下文",
+  "models.contextHint": "留空自动识别；填数字覆盖上下文窗口（0 清空回自动）",
+  "models.contextAuto": "自动识别",
   "models.maxOutput": "最大输出",
   "models.reasoning": "推理",
   "models.effort": "思考强度",
@@ -1174,6 +1176,8 @@ export const en: Record<Key, string> = {
 
   "models.ref": "Reference",
   "models.context": "Context",
+  "models.contextHint": "Empty auto-detects; a number overrides the window (0 clears back to auto)",
+  "models.contextAuto": "Auto-detect",
   "models.maxOutput": "Max output",
   "models.reasoning": "reasoning",
   "models.effort": "Thinking effort",

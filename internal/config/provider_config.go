@@ -104,6 +104,22 @@ func applyProxy(entry map[string]any, proxy *string) {
 	delete(entry, "proxy")
 }
 
+// applyContext writes a model's context window. nil leaves the file alone — a
+// client that never learned the field must not silently strip a window somebody
+// wrote into the config by hand — while a non-nil one is written as given, and an
+// explicit 0 removes the key so the catalog answers with its published table
+// and default again.
+func applyContext(mm map[string]any, context *int) {
+	if context == nil {
+		return
+	}
+	if *context <= 0 {
+		delete(mm, "context")
+		return
+	}
+	mm["context"] = *context
+}
+
 func proxyOf(entry map[string]any) *string {
 	v, _ := entry["proxy"].(string)
 	return &v
@@ -120,6 +136,9 @@ type StoredModel struct {
 	Reasoning       bool
 	ReasoningEffort string
 	Vision          bool
+	// Context is the window the file itself wrote; nil means the file never
+	// answered, which the form reads as "auto-detect" rather than zero.
+	Context *int
 }
 
 // GlobalModelEntry reads one model's stored settings out of the global JSON
@@ -167,6 +186,10 @@ func GlobalModelEntry(pid, modelID string) (m StoredModel, found bool, path stri
 	// that blindness in the file.
 	written, hasWritten := mm["vision"].(bool)
 	m.Vision = VisionFor(modelID, written, hasWritten)
+	if v, ok := mm["context"].(float64); ok {
+		n := int(v)
+		m.Context = &n
+	}
 	return m, true, path, nil
 }
 
@@ -176,13 +199,15 @@ func GlobalModelEntry(pid, modelID string) (m StoredModel, found bool, path stri
 // moves the model to that provider, carrying the connection settings over when the
 // caller did not supply new ones. effort nil leaves the thinking settings untouched;
 // *effort == "" clears the pinned level while keeping the reasoning flag. vision nil
-// leaves the flag alone and a non-nil one is written as given. proxy nil leaves the
-// provider's proxy alone, an empty *proxy removes it (back to the environment), and a
-// non-empty one is written as given.
+// leaves the flag alone and a non-nil one is written as given. context nil leaves
+// the file's window alone, a non-nil one writes it as given, and *context == 0
+// removes the key so the catalog falls back to its published table and default again.
+// proxy nil leaves the provider's proxy alone, an empty *proxy removes it (back to
+// the environment), and a non-empty one is written as given.
 // The model must already exist in the file this writer owns — a model from a .jsonc
 // or a project config cannot be edited here because rewriting those would destroy
 // comments the user wrote on purpose.
-func UpdateModel(stateDir, pid, oldModelID, newPid, baseURL, apiKey, newModelID string, effort *string, vision *bool, proxy *string) (path string, updated bool, err error) {
+func UpdateModel(stateDir, pid, oldModelID, newPid, baseURL, apiKey, newModelID string, effort *string, vision *bool, context *int, proxy *string) (path string, updated bool, err error) {
 	path, err = GlobalProviderConfigPath()
 	if err != nil {
 		return path, false, err
@@ -235,6 +260,7 @@ func UpdateModel(stateDir, pid, oldModelID, newPid, baseURL, apiKey, newModelID 
 				}
 			}
 			applyVision(mm, vision)
+			applyContext(mm, context)
 			if newPid != "" && newPid != pid {
 				moved = mm
 				continue
@@ -390,9 +416,11 @@ func GlobalProviderKind(pid string) (kind string, configured bool, err error) {
 // ("" leaves it at the provider default); re-adding an existing model applies the
 // new level to it. vision nil leaves the visual flag alone; a non-nil one is written
 // as given. proxy nil leaves the provider's proxy alone and an empty one removes it.
+// context nil leaves any existing window alone while a non-nil one is written as
+// given.
 // stateDir is passed in rather than resolved here because the secret store
 // lives beside the database, and this package must not import the one that owns it.
-func SaveProvider(stateDir, pid, baseURL, apiKey, modelID, effort string, vision *bool, proxy *string) (string, error) {
+func SaveProvider(stateDir, pid, baseURL, apiKey, modelID, effort string, vision *bool, context *int, proxy *string) (string, error) {
 	path, err := GlobalProviderConfigPath()
 	if err != nil {
 		return "", err
@@ -436,6 +464,7 @@ func SaveProvider(stateDir, pid, baseURL, apiKey, modelID, effort string, vision
 					// thinking level, so the existing entry takes the new one.
 					applyReasoningEffort(mm, effort)
 					applyVision(mm, vision)
+					applyContext(mm, context)
 				}
 			}
 		}
@@ -443,6 +472,7 @@ func SaveProvider(stateDir, pid, baseURL, apiKey, modelID, effort string, vision
 			obj := map[string]any{"id": modelID, "name": modelID}
 			applyReasoningEffort(obj, effort)
 			applyVision(obj, vision)
+			applyContext(obj, context)
 			models = append(models, obj)
 		}
 		entry["models"] = models

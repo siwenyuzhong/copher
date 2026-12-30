@@ -27,6 +27,11 @@ type Settings struct {
 	// update or a competing sidecar forces a new port the browser gets a fresh
 	// origin and loses its settings. The shell restores this mirror on load.
 	Tagline string `json:"tagline,omitempty"`
+	// ModelIcons is a mirror of the web UI's per-model icon overrides
+	// (copher_model_icons). Same origin problem as Tagline: a fresh origin
+	// after an update would otherwise drop every configured icon back to the
+	// auto-detected default.
+	ModelIcons map[string]string `json:"model_icons,omitempty"`
 	// Wake is the wake-mode switch: the main window can be collapsed and a
 	// global shortcut opens the small wake bar instead.
 	Wake bool `json:"wake,omitempty"`

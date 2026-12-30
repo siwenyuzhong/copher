@@ -114,7 +114,7 @@ func TestSettingsStore(t *testing.T) {
 	if err := s.Save(in); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Load(); got != in {
+	if got := s.Load(); got.Workspace != in.Workspace || got.Port != in.Port || got.Token != in.Token {
 		t.Fatalf("Load = %+v, want %+v", got, in)
 	}
 }

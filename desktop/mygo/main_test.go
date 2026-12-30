@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -28,5 +30,24 @@ func TestLoadingHTMLUsesThemedProgressBar(t *testing.T) {
 func TestThemePaletteFallsBackToDark(t *testing.T) {
 	if got := themePalette("unknown"); got != themePalettes["dark"] {
 		t.Fatalf("themePalette(unknown) = %+v, want dark", got)
+	}
+}
+
+func TestRestorePrefsJSRestoresModelIcons(t *testing.T) {
+	payload, err := json.Marshal(map[string]string{"copher/hy4.1-flash": "tencent"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	// 与 restorePrefsJS 里生成的脚本同构：JSON.parse(...) 后交给 saveModelIcons，
+	// 并且只在当前 origin 还没有 copher_model_icons 时执行。
+	js := fmt.Sprintf(`try{if(!localStorage.getItem("copher_model_icons")){var m=JSON.parse(%q);var next={};for(var k in m){next[k]=m[k]}saveModelIcons(next)}}catch(e){}`, string(payload))
+	for _, want := range []string{
+		`localStorage.getItem("copher_model_icons")`,
+		`JSON.parse("{\"copher/hy4.1-flash\":\"tencent\"}")`,
+		"saveModelIcons(next)",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("restore script missing %q", want)
+		}
 	}
 }

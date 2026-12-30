@@ -50,6 +50,12 @@ var modelWindows = []struct {
 	{"gemini-1.5", 1048576},
 	{"deepseek-chat", 64000},
 	{"deepseek-reasoner", 64000},
+	// DeepSeek V4 (official docs: 1M context, 384K max output). The legacy
+	// deepseek-chat/reasoner rows above keep their smaller window: a retired
+	// model name deserves the number it was served with.
+	{"deepseek-v4", 1048576},
+	// Zhipu GLM-5 family (official docs: 200K context, 128K max output).
+	{"glm-5", 200000},
 	{"qwen-long", 1000000},
 	{"moonshot-v1-8k", 8000},
 	{"moonshot-v1-32k", 32000},

@@ -28,7 +28,7 @@ import (
 // appVersion is the version stamped into the window title and the `?v=` cache
 // buster. Keep it in sync with the root module's version; there is deliberately
 // no import from the root module so this stays an independent build.
-const appVersion = "1.10.13"
+const appVersion = "1.10.14"
 
 func main() {
 	// Resolve the app's own state directory before anything else: every file
@@ -203,6 +203,33 @@ func (s Shell) SyncPrefs(prefs map[string]string) {
 	}
 }
 
+// SyncModelIcons mirrors the web UI's per-model icon overrides (copher_model_icons)
+// into the shell's own state file, same reason as SyncPrefs: a fresh webview
+// origin after an update would otherwise lose them.
+func (s Shell) SyncModelIcons(prefs map[string]string) {
+	settings := s.store.Load()
+	if modelIconsEqual(settings.ModelIcons, prefs) {
+		return
+	}
+	settings.ModelIcons = prefs
+	if err := s.store.Save(settings); err != nil {
+		log.Printf("[copher-mygo] 模型图标没能保存: %v", err)
+	}
+}
+
+// modelIconsEqual compares two icon maps; a nil map equals an empty one.
+func modelIconsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
 // StoredPrefs returns the mirrored preferences so the page can restore them
 // when its own localStorage does not have them yet (a fresh webview origin).
 func (s Shell) StoredPrefs() map[string]string {
@@ -211,6 +238,15 @@ func (s Shell) StoredPrefs() map[string]string {
 		"tagline": settings.Tagline,
 		"theme":   settings.Theme,
 	}
+}
+
+// StoredModelIcons returns the mirrored icon overrides for the same reason.
+func (s Shell) StoredModelIcons() map[string]string {
+	settings := s.store.Load()
+	if settings.ModelIcons == nil {
+		return map[string]string{}
+	}
+	return settings.ModelIcons
 }
 
 // PickWorkspace opens a native directory picker and, when a directory is
@@ -419,6 +455,20 @@ func restorePrefsJS(page *mygo.Page, settings Settings) {
 		js := fmt.Sprintf(`try{if(null===localStorage.getItem("copher_theme"))localStorage.setItem("copher_theme",%q)}catch(e){}`, string(jsonMustMarshal(settings.Theme)))
 		if _, err := page.Eval(js); err != nil {
 			log.Printf("[copher-mygo] 恢复主题失败: %v", err)
+		}
+	}
+	// 模型图标是一整个 JSON 对象，不能像标语/主题那样用 %q 塞一个字符串：
+	// 这里生成一段调用页面自己的 loadModelIcons/saveModelIcons 的 JS，键值
+	// 由 json.Marshal 转义，保证 ref 里带引号或反斜杠时也不会破坏脚本。
+	if len(settings.ModelIcons) > 0 {
+		payload, err := json.Marshal(settings.ModelIcons)
+		if err != nil {
+			log.Printf("[copher-mygo] 模型图标序列化失败: %v", err)
+			return
+		}
+		js := fmt.Sprintf(`try{if(!localStorage.getItem("copher_model_icons")){var m=JSON.parse(%q);var next={};for(var k in m){next[k]=m[k]}saveModelIcons(next)}}catch(e){}`, string(payload))
+		if _, err := page.Eval(js); err != nil {
+			log.Printf("[copher-mygo] 恢复模型图标失败: %v", err)
 		}
 	}
 }

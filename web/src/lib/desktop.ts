@@ -86,6 +86,13 @@ export function syncMyGoPrefs(prefs: Record<string, string>): void {
   void mygoCall()?.("Shell.SyncPrefs", prefs).catch(() => {});
 }
 
+// 模型图标映射也走同一套镜像：更新 App 后 WebView 换了 origin，localStorage
+// 里的 copher_model_icons 会整个消失，配置过的图标全退回默认。壳把这份映射
+// 复制到自己的状态文件，新 origin 启动时由 restorePrefsJS 回填。
+export function syncModelIcons(prefs: Record<string, string>): void {
+  void mygoCall()?.("Shell.SyncModelIcons", prefs).catch(() => {});
+}
+
 export async function restoreMyGoPrefs(): Promise<Record<string, string> | null> {
   const mygo = mygoCall();
   if (!mygo) return null;

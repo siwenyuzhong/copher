@@ -47,6 +47,8 @@ func TestContextWindowIgnoresProviderNamespace(t *testing.T) {
 // table must report itself unknown so the caller can say so in the config docs
 // rather than hand back a confident guess.
 func TestContextWindowIsSilentAboutUnverifiedModels(t *testing.T) {
+	// deepseek-v4-flash and glm-5.3-flash are verified against vendor docs (1M and
+	// 200K respectively); everything below is still unverified.
 	for _, id := range []string{"", "   ", "fake/echo", "my-gateway-70b", "grok-3", "kimi-k2", "glm-4-plus"} {
 		if got, ok := ContextWindow(id); ok {
 			t.Errorf("ContextWindow(%q) claimed %d for a model nobody verified", id, got)

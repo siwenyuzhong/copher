@@ -331,13 +331,13 @@ export function ModelsPanel() {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false });
+  const [form, setForm] = useState({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false, context: "" });
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
   const [armed, setArmed] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [editingRef, setEditingRef] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false });
+  const [editForm, setEditForm] = useState({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false, context: "" });
   const [editSaving, setEditSaving] = useState(false);
   const [editLoading, setEditLoading] = useState(false);
   const [editError, setEditError] = useState("");
@@ -467,10 +467,12 @@ export function ModelsPanel() {
           model,
           reasoningEffort: form.effort,
           vision: form.vision,
+          // 留空就不发：没写过的模型保持自动识别，填了数字（含 0=清空回自动）才覆盖。
+          context: form.context.trim() ? Number(form.context.trim()) : undefined,
         },
       });
       setAdding(false);
-      setForm({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false });
+      setForm({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false, context: "" });
       toast(res?.reloadError || t("models.added"), res?.reloadError ? "error" : "success");
       reload();
       void refreshModels();
@@ -531,10 +533,13 @@ export function ModelsPanel() {
           // 总是发，表单回填的就是详细接口给出的有效值：这样把一个印在模型表里的
           // 多模态模型取消勾选才会真的写进配置，而不是被表又一次盖回来。
           vision: editForm.vision,
+          // 编辑里总是发：表单回填的就是文件里的值，留空=不写（保持自动识别），
+          // 填 0=清掉手写的覆盖。
+          context: editForm.context.trim() ? Number(editForm.context.trim()) : undefined,
         },
       });
       setEditingRef(null);
-      setEditForm({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false });
+      setEditForm({ provider: "", baseURL: "", apiKey: "", proxy: "", model: "", effort: "", vision: false, context: "" });
       toast(res?.reloadError || t("models.edited"), res?.reloadError ? "error" : "success");
       reload();
       void refreshModels();
@@ -551,11 +556,11 @@ export function ModelsPanel() {
     // 编辑表单和新增表单共用同一份网关候选（provider / 可路由模型 / 密钥）
     void ensureGateway();
     setEditingRef(m.ref);
-    setEditForm({ provider: m.ref.slice(0, slash), baseURL: "", apiKey: "", proxy: "", model: m.ref.slice(slash + 1), effort: "", vision: !!m.vision });
+    setEditForm({ provider: m.ref.slice(0, slash), baseURL: "", apiKey: "", proxy: "", model: m.ref.slice(slash + 1), effort: "", vision: !!m.vision, context: "" });
     setEditError("");
     setEditLoading(true);
     try {
-      const d = await api<{ provider: string; baseURL: string; apiKey: string; proxy?: string; reasoningEffort?: string; vision?: boolean }>(
+      const d = await api<{ provider: string; baseURL: string; apiKey: string; proxy?: string; reasoningEffort?: string; vision?: boolean; context?: number | null }>(
         `/api/models/detail?ref=${encodeURIComponent(m.ref)}`,
       );
       if (seq !== editSeq.current) return;
@@ -567,6 +572,7 @@ export function ModelsPanel() {
         apiKey: d.apiKey || "",
         effort: d.reasoningEffort || "",
         vision: !!(d.vision ?? m.vision),
+        context: d.context != null ? String(d.context) : "",
       }));
     } catch (e) {
       if (seq !== editSeq.current) return;
@@ -694,6 +700,14 @@ export function ModelsPanel() {
             <EffortSelect value={form.effort} onChange={(v) => setField("effort", v)} />
           </Field>
           <VisionToggle value={form.vision} onChange={(v) => setForm((f) => ({ ...f, vision: v }))} />
+          <Field label={t("models.context")} hint={t("models.contextHint")}>
+            <input
+              value={form.context}
+              onChange={(e) => setField("context", e.target.value)}
+              placeholder={t("models.contextAuto")}
+              className={cn(inputCls, "font-mono")}
+            />
+          </Field>
 
           {!isCopher ? (
             <p className="text-[10.5px] leading-relaxed text-faint">
@@ -940,6 +954,15 @@ export function ModelsPanel() {
                         onChange={(v) => setEditForm((f) => ({ ...f, vision: v }))}
                         disabled={editLoading}
                       />
+                      <Field label={t("models.context")} hint={editLoading ? t("panel.loading") : t("models.contextHint")}>
+                        <input
+                          value={editForm.context}
+                          onChange={(e) => setEditForm((f) => ({ ...f, context: e.target.value }))}
+                          placeholder={t("models.contextAuto")}
+                          disabled={editLoading}
+                          className={cn(inputCls, "font-mono")}
+                        />
+                      </Field>
                     </div>
                     {editError ? (
                       <div className="flex items-start gap-1.5 rounded-lg border border-err/40 bg-err-soft px-2 py-1 text-[11px] text-err">

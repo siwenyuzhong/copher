@@ -1,6 +1,9 @@
 // 模型图标库：图标取自 OpenRouter 官网的厂商图标（/images/icons/brands/），
 // 已统一转为纯黑透明底，放在 web/public/model-icons/，静态导出下走绝对路径。
 // 用户可为一条模型指定内置图标，或上传一张图片（转成 data URL 存在本地浏览器）。
+// 这份映射在 MyGo 壳里会额外镜像到壳的状态文件，见 syncModelIcons。
+
+import { syncModelIcons } from "@/lib/desktop";
 
 export interface ModelIconOption {
   id: string;
@@ -118,6 +121,9 @@ export function saveModelIcons(map: Record<string, string>) {
   } catch {
     // 配额满时静默忽略，下一次仍能从内置图标自动识别
   }
+  // MyGo 壳把这份映射镜像到自己的状态文件：更新 App 后 WebView 换了 origin，
+  // localStorage 会整个消失，配置过的图标就退回默认图标。镜像让它们活下来。
+  syncModelIcons(map);
 }
 
 // 模型的 ref 在不同地方写法可能不一致：模型页存的是 `provider/model`，

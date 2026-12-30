@@ -38,6 +38,10 @@ type addModelBody struct {
 	ReasoningEffort string  `json:"reasoningEffort"`
 	Vision          *bool   `json:"vision"`
 	Proxy           *string `json:"proxy"`
+	// Context is the context window override. nil leaves the auto-detection
+	// alone, a positive value overrides it, and an explicit 0 clears a written
+	// override so the catalog answers with its published table again.
+	Context *int `json:"context"`
 }
 
 // updateModelBody carries the edit form. ReasoningEffort is a pointer so an absent
@@ -53,6 +57,7 @@ type updateModelBody struct {
 	ReasoningEffort *string `json:"reasoningEffort"`
 	Vision          *bool   `json:"vision"`
 	Proxy           *string `json:"proxy"`
+	Context         *int    `json:"context"`
 }
 
 // reasoningEffortOrBad normalizes the effort field and answers the request itself
@@ -64,6 +69,19 @@ func (s *Server) reasoningEffortOrBad(w http.ResponseWriter, raw string) (string
 		return "", false
 	}
 	return effort, true
+}
+
+// validContextWindow checks a manually supplied window before it reaches the
+// file: a negative or absurd value would be written and then make every
+// compaction decision against a nonsense number.
+func validContextWindow(raw *int) error {
+	if raw == nil {
+		return nil
+	}
+	if *raw < 0 || *raw > 100_000_000 {
+		return fmt.Errorf("context 窗口需在 0–100000000 之间（留空自动识别）")
+	}
+	return nil
 }
 
 func (s *Server) addModel(w http.ResponseWriter, r *http.Request) {
@@ -125,8 +143,12 @@ func (s *Server) addModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := validContextWindow(in.Context); err != nil {
+		s.bad(w, err.Error())
+		return
+	}
 
-	path, err := config.SaveProvider(s.d.StateDir, pid, baseURL, key, modelID, effort, in.Vision, in.Proxy)
+	path, err := config.SaveProvider(s.d.StateDir, pid, baseURL, key, modelID, effort, in.Vision, in.Context, in.Proxy)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -235,8 +257,12 @@ func (s *Server) updateModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := validContextWindow(in.Context); err != nil {
+		s.bad(w, err.Error())
+		return
+	}
 
-	path, updated, err := config.UpdateModel(s.d.StateDir, pid, oldModelID, npid, baseURL, key, newModelID, effort, in.Vision, in.Proxy)
+	path, updated, err := config.UpdateModel(s.d.StateDir, pid, oldModelID, npid, baseURL, key, newModelID, effort, in.Vision, in.Context, in.Proxy)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -301,6 +327,9 @@ func (s *Server) modelDetail(w http.ResponseWriter, r *http.Request) {
 		// The file's own answer, so a form that sends it back cannot turn a model
 		// the table publishes as multimodal into a blind one by accident.
 		"vision": m.Vision,
+		// nil when the file never wrote a window: the form reads that as
+		// auto-detect rather than zero.
+		"context": m.Context,
 		"path":   path,
 	})
 }
