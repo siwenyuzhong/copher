@@ -132,9 +132,16 @@ const (
 	// was cut short. It is durable because it is the only record that a half
 	// answer in the transcript is a person's interruption, not a stalled stream —
 	// and a client that redraws later has to say the same sentence.
-	EvSteerForced         = "steer.forced"
-	EvPlanProposed        = "plan.proposed"
-	EvPlanAccepted        = "plan.accepted"
+	EvSteerForced  = "steer.forced"
+	EvPlanProposed = "plan.proposed"
+	EvPlanAccepted = "plan.accepted"
+	// EvPreviewOpened records that a finished turn left a browser open for the
+	// user to inspect, and is waiting on the "验证完毕" button. It is durable so
+	// a client reconnecting mid-wait sees the same preview prompt.
+	EvPreviewOpened = "preview.opened"
+	// EvPreviewClosed records that the user finished inspecting the result (or
+	// the preview timed out / was interrupted) and the browser was closed.
+	EvPreviewClosed       = "preview.closed"
 	EvTaskUpdated         = "task.updated"
 	EvCompactionStarted   = "compaction.started"
 	EvCompactionCompleted = "compaction.completed"
@@ -543,6 +550,10 @@ type Prompt struct {
 	// of "查看天气" reads as the person having typed a system prompt. Empty for
 	// an ordinary prompt.
 	Context string `json:"context,omitempty"`
+	// Lang is the UI language the person is currently viewing (zh | en). It is
+	// carried from the browser so the model's reasoning and answer follow the
+	// interface language, not just the language of the prompt text.
+	Lang string `json:"lang,omitempty"`
 	// ArrivedAt is when a steer was handed to the running turn, which is what
 	// makes limits.steerForceAfter measurable: the wait a person experiences
 	// starts at their keystroke, not at the step that finally reads it. A prompt
@@ -889,6 +900,16 @@ type Host interface {
 	TakeSteers() []Prompt
 }
 
+// LangSetter and LangReader let a steer that switched the UI language update
+// the running turn's system prompt without adding a new event to the protocol.
+type LangSetter interface {
+	SetUILanguage(lang string)
+}
+
+type LangReader interface {
+	UILanguage() string
+}
+
 // SteerWatch is the running turn's ear for steering. An Actor closes a channel
 // the moment a prompt is steered into the live turn, so work that could stop
 // early learns about it without waiting for the next step boundary. It is an
@@ -969,6 +990,16 @@ type PlanGate interface {
 // answers permissions answers it too.
 type TurnGate interface {
 	ContinueTurn(ctx context.Context, reason string) (Decision, error)
+}
+
+// PreviewGate is optionally implemented by a Host. The runtime calls it once a
+// substantive turn has finished, after opening a browser on the finished result:
+// the user inspects what was built and answers "验证完毕" to close the browser.
+// The wait is an ordinary permission request (action "preview"), so every
+// transport that answers permissions answers it too; a simple answer-only turn
+// does not call this gate.
+type PreviewGate interface {
+	WaitPreview(ctx context.Context, url string) (Decision, error)
 }
 
 // ModeSwitcher is optionally implemented by a Host that can retarget the session.

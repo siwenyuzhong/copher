@@ -15,6 +15,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { truncate } from "./format";
+import { detectLang, normalizeLang } from "./i18n";
 import type { TurnNode } from "./turns";
 import type { ToolPartState } from "./types";
 
@@ -118,8 +119,11 @@ function keepTail(text: string, n: number): string {
   return n > 0 && s.length > n ? "… " + s.slice(-n) : s;
 }
 
-export function liveRows(nodes: TurnNode[], caps: RowCaps = CLIPPED): LiveRow[] {
+export function liveRows(nodes: TurnNode[], caps: RowCaps = CLIPPED, lang: string = detectLang()): LiveRow[] {
   const rows: LiveRow[] = [];
+  // 中文界面下用「工具(...)」，英文界面保留 Tool(...)：括号里是工具名与参数原文，
+  // 不改代码、命令或标识符，但前缀是界面文案，不该在中文思考过程里冒英文。
+  const toolHead = normalizeLang(lang) === "zh" ? "工具" : "Tool";
   for (const n of nodes) {
     const p = n.part;
     if (p.type === "reasoning" || p.type === "text") {
@@ -132,11 +136,9 @@ export function liveRows(nodes: TurnNode[], caps: RowCaps = CLIPPED): LiveRow[] 
     // 远程的那一次把机器名钉在工具名后面：跑动中这一列是最容易看错"在谁身上打字"的地方
     const host = hostOf(p.tool);
     const label = host ? `${p.tool.name}@${host}` : p.tool.name;
-    // Tool(name arg) 这个外形是"一次调用"的记号，不是函数调用语法：参数与名字之间是
-    // 空格，所以整串仍能被读成一句话，而 Tool( 前缀让它在一片灰色斜体里一眼被拣出来。
     rows.push({
       kind: "tool",
-      text: `Tool(${label}${args ? ` ${truncate(args, caps.out)}` : ""})`,
+      text: `${toolHead}(${label}${args ? ` ${truncate(args, caps.out)}` : ""})`,
       state: p.tool.state,
       // 正在跑的那一行要配一只自己的结束按钮：整个回合的停会带走对话，
       // 单次的停把这一条掐掉、让模型看见结果继续说。

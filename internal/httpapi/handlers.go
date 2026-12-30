@@ -207,6 +207,7 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		Attachments []core.Attachment `json:"attachments"`
 		Delivery    string            `json:"delivery"`
 		Context     string            `json:"context"`
+		Lang        string            `json:"lang"`
 		Agent       string            `json:"agent"`
 		Model       string            `json:"model"`
 	}
@@ -235,7 +236,10 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		}
 		a.SetModel(body.Model)
 	}
-	p := core.Prompt{Text: body.Text, Attachments: body.Attachments, Delivery: body.Delivery, Context: body.Context}
+	p := core.Prompt{Text: body.Text, Attachments: body.Attachments, Delivery: body.Delivery, Context: body.Context, Lang: body.Lang}
+	if p.Lang == "" {
+		p.Lang = r.Header.Get("X-Copher-Lang")
+	}
 	p.ID = body.ID
 	if p.ID == "" {
 		p.ID = strings.TrimSpace(r.Header.Get("Idempotency-Key"))

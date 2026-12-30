@@ -18,6 +18,15 @@ type Settings struct {
 	// Token is the bearer token handed to the sidecar. Persisted so a phone
 	// that stored it keeps working after the desktop app is relaunched.
 	Token string `json:"token,omitempty"`
+	// Theme is the web UI theme the user last chose. The webview's localStorage
+	// is not readable from an about:blank loading page, so the shell keeps its
+	// own copy to paint the first frame in the right colors.
+	Theme string `json:"theme,omitempty"`
+	// Tagline is a mirror of the web UI's brand tagline (copher_tagline). The
+	// webview's localStorage is scoped to http://127.0.0.1:<port>, so when an
+	// update or a competing sidecar forces a new port the browser gets a fresh
+	// origin and loses its settings. The shell restores this mirror on load.
+	Tagline string `json:"tagline,omitempty"`
 	// Wake is the wake-mode switch: the main window can be collapsed and a
 	// global shortcut opens the small wake bar instead.
 	Wake bool `json:"wake,omitempty"`

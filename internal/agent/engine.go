@@ -261,6 +261,7 @@ func (e *Engine) Skills() *skills.Catalog { return e.skills }
 // Run executes one user prompt to completion (possibly many model/tool steps).
 func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error) {
 	started := time.Now()
+	previewOpened := false
 	meta := h.Meta()
 	agentName := meta.Agent
 	// One seam for the turn counter, because the loop below returns from a dozen
@@ -273,9 +274,12 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 		// skills it loaded (failed turn → harmful+1, clean turn → heal). The
 		// list is drained here, so what the next turn loads starts fresh.
 		e.attributeSkillOutcome(h.ID(), err == nil)
-		// A turn is over (success, error, or cancellation); the browser it opened
-		// must not linger as an invisible Chrome process on the user's machine.
-		tool.StopBrowserForSession(h.ID())
+		// A turn is over (success, error, or cancellation). A preview browser is
+		// kept open until the user clicks "验证完毕" (WaitPreview closes it), so
+		// only close the browser here when this turn did not enter preview.
+		if !previewOpened {
+			tool.StopBrowserForSession(h.ID())
+		}
 		// Stop/StopFailure fire on every exit path. Both are notification hooks:
 		// the turn is already finished, so a hook's verdict cannot change it.
 		if e.hooks != nil && e.hooks.Enabled() {
@@ -310,6 +314,13 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// same promptID and would otherwise double-count the same repetition cuts.
 	if p.ID != "" && p.ID == lastTurnPromptID(h) {
 		return nil
+	}
+	// A steer can switch the UI language mid-turn. It carries no separate event,
+	// so record the choice on the actor for this turn's system prompt.
+	if lang := normalizeUILang(p.Lang); lang != "" && p.Delivery == "steer" {
+		if setter, ok := h.(core.LangSetter); ok {
+			setter.SetUILanguage(lang)
+		}
 	}
 	// A UserPromptSubmit hook can refuse the turn or add context to it. It runs
 	// before anything is persisted, so a blocked prompt leaves no trace.
@@ -366,6 +377,13 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// arrived is part of that answer. Built before it, a session that moved on to
 	// a new task would anchor the previous, already folded one.
 	system := e.systemPrompt(h, agentCfg, summary)
+	// The UI language is an explicit choice: a Chinese question typed under an
+	// English interface (or the reverse) must still produce reasoning and an
+	// answer in the language the person is looking at, so it overrides the
+	// persona's "language of the request" guess for this turn.
+	if lang := normalizeUILang(p.Lang); lang != "" {
+		system = withUILangDirective(system, lang)
+	}
 	// A fold can land mid-turn: an oversized request earns one (recoverStream),
 	// and the per-step check folds when tool results fill the window. The rolling
 	// summary and the durable task anchor exist only in the system prompt — the
@@ -379,6 +397,9 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 			anchorAt = start
 			summary = latestSummary(h.Messages())
 			system = e.systemPrompt(h, agentCfg, summary)
+			if lang := normalizeUILang(p.Lang); lang != "" {
+				system = withUILangDirective(system, lang)
+			}
 		}
 	}
 	prevBreaks, prevCuts, prevExhausted := repetitionTurnState(h, p.ID)
@@ -416,6 +437,11 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 		}
 		summary = latestSummary(h.Messages())
 		system = e.systemPrompt(h, agentCfg, summary)
+		if lang := normalizeUILang(p.Lang); lang != "" {
+			system = withUILangDirective(system, lang)
+		} else if getter, ok := h.(core.LangReader); ok {
+			system = withUILangDirective(system, getter.UILanguage())
+		}
 		allowed = e.toolsFor(agentCfg, h)
 		toolMap = make(map[string]tool.Tool, len(allowed))
 		for _, t := range allowed {
@@ -583,7 +609,7 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 		h.AppendMessage(&core.Message{
 			ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
 			Agent: agentName, Model: model,
-			Parts: []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone, Text: strategy}},
+			Parts:     []*core.Part{{ID: newPartID(), Type: core.PartText, State: core.StateDone, Text: strategy}},
 			CreatedAt: time.Now().UTC(),
 		})
 		h.Emit(core.EvNotice, map[string]any{"level": "warn", "message": reason + "已进入收尾：撤掉检索类工具，直接产出结果"})
@@ -709,6 +735,15 @@ turn:
 			conclude("输出反复陷入重复循环，已改为只做收尾交付。")
 		}
 		req := e.buildRequest(agentCfg, system, model, msgs, tools, limit, outCap, pin)
+		// Re-assert the interface language at the request boundary: a long turn
+		// sends many requests, and models that mix languages in their reasoning
+		// drift back to English on later steps unless the choice stays last in
+		// the system prompt every time (including retries and folds).
+		if lang := normalizeUILang(p.Lang); lang != "" {
+			req.System = withUILangDirective(req.System, lang)
+		} else if getter, ok := h.(core.LangReader); ok {
+			req.System = withUILangDirective(req.System, getter.UILanguage())
+		}
 		var st provider.Stream
 		var err error
 		for {
@@ -1000,7 +1035,7 @@ turn:
 				agentName: agentName, model: model, promptText: promptText,
 				agentCfg: agentCfg, toolMap: toolMap, pg: pg,
 				loopDelivery: loopDelivery,
-				sawMutation: sawMutation, acceptanceRan: acceptanceRan, touched: touched,
+				sawMutation:  sawMutation, acceptanceRan: acceptanceRan, touched: touched,
 				verifyLimit: verifyLimit, reviewLimit: reviewLimit,
 				maxTruncResume: maxTruncResume, maxEmptyRetry: maxEmptyRetry,
 				truncs: &truncs, empties: &empties, wrap: &wrap,
@@ -1119,7 +1154,66 @@ turn:
 	if e.cfg.Memory.Enabled && e.cfg.Memory.AutoCapture && e.memory != nil && err == nil {
 		e.autoRemember(ctx, h, model, p.Text)
 	}
+	// Finished-result preview: after a substantive turn that produced visible
+	// work, open a browser on the result and wait for the user's "验证完毕"
+	// before closing it. Simple answer-only turns never enter this gate.
+	if err == nil && ctx.Err() == nil && e.cfg.Preview.Enabled && e.previewWanted(h) {
+		if gate, ok := h.(core.PreviewGate); ok {
+			previewOpened = e.waitPreview(ctx, h, gate)
+		}
+	}
 	return nil
+}
+
+// previewWanted decides whether this turn produced something a person should
+// inspect in a browser. A pure Q&A or a simple answer-only turn has neither a
+// preview URL nor a visible artifact, so it never pays the preview tax.
+func (e *Engine) previewWanted(h core.Host) bool {
+	if e.cfg.Preview.URL != "" {
+		return true
+	}
+	if msgs, ok := h.(interface{ Messages() []*core.Message }); ok {
+		if tool.PreviewURLFromMessages(msgs.Messages()) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// waitPreview opens a visible browser on the turn's result and parks the turn on
+// the PreviewGate until the user finishes inspecting it. It reports whether the
+// browser was opened and must be left open by Engine.Run until the gate closes it.
+func (e *Engine) waitPreview(ctx context.Context, h core.Host, gate core.PreviewGate) bool {
+	previewURL := e.cfg.Preview.URL
+	if previewURL == "" {
+		if msgs, ok := h.(interface{ Messages() []*core.Message }); ok {
+			previewURL = tool.PreviewURLFromMessages(msgs.Messages())
+		}
+	}
+	if previewURL == "" {
+		return false
+	}
+	br := e.cfg.Browser
+	// Preview is for a person to look at: if the configured browser is headless,
+	// launch this one with a visible window instead.
+	br.Headless = false
+	bin, err := tool.PreviewChrome(br)
+	if err != nil {
+		h.Emit(core.EvNotice, map[string]any{
+			"level": "warn", "message": "成品预览无法启动浏览器：" + err.Error(),
+		})
+		return false
+	}
+	if err := tool.OpenPreview(ctx, h.ID(), previewURL, bin, false); err != nil {
+		h.Emit(core.EvNotice, map[string]any{
+			"level": "warn", "message": "成品预览打开失败：" + err.Error(),
+		})
+		return false
+	}
+	// WaitPreview owns closing the browser on every exit path (click, timeout,
+	// cancellation), so Engine.Run's defer must leave it alone.
+	_, _ = gate.WaitPreview(ctx, previewURL)
+	return true
 }
 
 // Compact summarizes the conversation into a compaction message.

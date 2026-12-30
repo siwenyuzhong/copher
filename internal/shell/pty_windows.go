@@ -83,6 +83,13 @@ type processInformation struct {
 	ThreadId  uint32
 }
 
+// SpawnTerminal starts a program on a new ConPTY. A zero size falls back to
+// 80x24, which is what a program assumes when it cannot ask.
+//
+// extraEnv is merged into the environment the child is started with. It arrives as
+// separate variables rather than a changed command line because one of them is a
+// passphrase, and a Windows command line is quoted into a string that outlives the
+// call in a way nobody can redact.
 // Terminal is a program attached to a ConPTY pseudo-console: the child's
 // console is rendered by conhost into the pipe we read, and keystrokes written
 // to the other pipe arrive as console input.
@@ -129,14 +136,11 @@ func supported() error {
 	return nil
 }
 
-// SpawnTerminal starts a program on a new ConPTY. A zero size falls back to
-// 80x24, which is what a program assumes when it cannot ask.
-//
-// extraEnv is merged into the environment the child is started with. It arrives as
-// separate variables rather than a changed command line because one of them is a
-// passphrase, and a Windows command line is quoted into a string that outlives the
-// call in a way nobody can redact.
 func SpawnTerminal(ctx context.Context, scope, exe string, args []string, cwd string, cols, rows int, extraEnv ...string) (*Terminal, error) {
+	return spawnTerminal(ctx, scope, exe, args, cwd, cols, rows, 0, extraEnv...)
+}
+
+func spawnTerminal(ctx context.Context, scope, exe string, args []string, cwd string, cols, rows int, token uintptr, extraEnv ...string) (*Terminal, error) {
 	if exe == "" {
 		return nil, errors.New("a terminal needs a program to run")
 	}
@@ -245,7 +249,7 @@ func SpawnTerminal(ctx context.Context, scope, exe string, args []string, cwd st
 	// nil is passed through variables because a syscall.Syscall argument of a
 	// bare 0 is fine for the optional parameters, but Go wants the pointer
 	// conversions anchored to real values.
-	var null0, null1 uintptr
+	var null1 uintptr
 	var pi processInformation
 	// An empty block means "inherit", which is what every program started on this
 	// machine is; only a connection to a server asks for variables of its own.
@@ -269,10 +273,17 @@ func SpawnTerminal(ctx context.Context, scope, exe string, args []string, cwd st
 		envArg = uintptr(unsafe.Pointer(envPtr))
 		flags |= createUnicodeEnvironment
 	}
-	_, _, err = procCreateProcessW.Call(
+	// CreateProcessW only uses lpProcessAttributes when CREATE_PROCESS_LOGON
+	// (0x00080000) is set; otherwise it starts the child with the parent's token.
+	var tokenPtr uintptr
+	if token != 0 {
+		flags |= 0x00080000
+		tokenPtr = uintptr(token)
+	}
+	_, _, rerr = procCreateProcessW.Call(
 		uintptr(unsafe.Pointer(exePath)),
 		uintptr(unsafe.Pointer(cmdLinePtr)),
-		null0, // the child inherits no handle beyond the console ends
+		tokenPtr, // restricted primary token when confined
 		null1,
 		1, // inherit, which is how conhost reaches the pipes
 		flags,
@@ -281,7 +292,7 @@ func SpawnTerminal(ctx context.Context, scope, exe string, args []string, cwd st
 		uintptr(unsafe.Pointer(&siEx)),
 		uintptr(unsafe.Pointer(&pi)),
 	)
-	if err != nil {
+	if rerr != syscall.Errno(0) {
 		procClosePseudoConsole.Call(hpc)
 		closeAll(inW, outR)
 		return nil, fmt.Errorf("create process: %w: %s", err, cmd.Path)

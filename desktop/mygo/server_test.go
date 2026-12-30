@@ -119,6 +119,29 @@ func TestSettingsStore(t *testing.T) {
 	}
 }
 
+func TestShellSyncPrefs(t *testing.T) {
+	dir := t.TempDir()
+	s := Shell{store: NewSettingsStore(dir)}
+
+	s.SyncPrefs(map[string]string{"tagline": "所困皆有策", "theme": "pink"})
+	prefs := s.StoredPrefs()
+	if prefs["tagline"] != "所困皆有策" || prefs["theme"] != "pink" {
+		t.Fatalf("StoredPrefs = %+v, want tagline/theme from SyncPrefs", prefs)
+	}
+	// A fresh store reading the same file must see the mirrored values.
+	if got := NewSettingsStore(dir).Load().Tagline; got != "所困皆有策" {
+		t.Fatalf("persisted tagline = %q", got)
+	}
+
+	// An unknown theme must not wipe the stored one (SyncTheme's old behaviour
+	// is kept here too), and clearing the tagline is a real change.
+	s.SyncPrefs(map[string]string{"theme": "bogus", "tagline": ""})
+	prefs = s.StoredPrefs()
+	if prefs["theme"] != "pink" || prefs["tagline"] != "" {
+		t.Fatalf("StoredPrefs after clearing = %+v", prefs)
+	}
+}
+
 func TestWaitHealthyTimeout(t *testing.T) {
 	// Nothing is listening on a high port: it must fail promptly, not hang.
 	start := time.Now()

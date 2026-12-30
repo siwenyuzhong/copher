@@ -409,7 +409,8 @@ function LiveProcess({ nodes, blockKey, tools, system }: { nodes: TurnNode[]; bl
   const setHold = useStore((s) => s.setScrollHold);
   const scroller = useRef<HTMLDivElement>(null);
 
-  const rows = liveRows(nodes);
+  const lang = useStore((s) => s.lang);
+  const rows = liveRows(nodes, undefined, lang);
   // 新内容只体现在这两处：行数（一步走完）与末行长度（正文在流）。用它们当依赖，
   // 免得每帧都去问一次 scrollHeight
   const sig = `${rows.length}:${rows.length ? rows[rows.length - 1].text.length : 0}`;

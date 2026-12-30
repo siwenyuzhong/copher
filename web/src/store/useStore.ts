@@ -1,11 +1,11 @@
 import { create } from "zustand";
-import { api, eventStreamURL, getToken, setToken as persistToken, setUnauthorizedHandler, getBase, setBase, clearBase, apiURL } from "@/lib/api";
+import { api, eventStreamURL, getToken, setToken as persistToken, setUnauthorizedHandler, getBase, setBase, clearBase, apiURL, setApiLang } from "@/lib/api";
 import { reduceEvent } from "@/lib/stream";
 import { detectLang, translate, LANG_KEY, type Key } from "@/lib/i18n";
 import { autoPreviewable } from "@/lib/filekind";
 import { fmtDur } from "@/lib/format";
 import { shortError } from "@/lib/errtext";
-import { notify, getFcmToken, isDesktop, canPickWorkspaceDir, pickFolder } from "@/lib/desktop";
+import { notify, getFcmToken, isDesktop, isMyGoShell, canPickWorkspaceDir, pickFolder, syncMyGoPrefs } from "@/lib/desktop";
 import { fetchRemoteHosts, type RemoteHostsPayload } from "@/lib/remote";
 import type {
   AgentInfo,
@@ -2105,7 +2105,7 @@ export const useStore = create<AppState>((set, get) => {
       try {
         await api(`/api/sessions/${id}/prompt`, {
           method: "POST",
-          body: { text, attachments: attachments?.length ? attachments : undefined, delivery, context: context?.trim() ? context : undefined },
+          body: { text, attachments: attachments?.length ? attachments : undefined, delivery, context: context?.trim() ? context : undefined, lang: get().lang },
         });
       } catch (e: any) {
         if (e?.status === 409) get().toast("busy", "error");
@@ -2233,11 +2233,19 @@ export const useStore = create<AppState>((set, get) => {
     async replyPermission(requestID, decision) {
       const id = get().currentID;
       if (!id) return;
+      const preview = get().permissions.find((p) => p.id === requestID)?.action === "preview";
       set({ permissions: get().permissions.filter((p) => p.id !== requestID) });
       try {
         await api(`/api/sessions/${id}/permissions/${requestID}`, { method: "POST", body: { decision } });
         // 答完了就把侧栏那颗标记摘掉，别等下一次心跳才想起来这里已经有人回过话。
         void get().refreshAwaiting();
+        // 预览门答完「验证完毕」后关闭预览浏览器；后端也会在 WaitPreview 退出时兜底关闭。
+        if (preview) {
+          void api("/api/browser/close", {
+            method: "POST",
+            body: { sessionID: id },
+          }).catch(() => {});
+        }
       } catch (e: any) {
         get().toast(String(e?.message || e), "error");
       }
@@ -2480,7 +2488,7 @@ export const useStore = create<AppState>((set, get) => {
         // 已是深色画布、状态栏图标走浅色，Web 首帧必须同色；用户手动选过则以存储为准。
         theme: (() => {
           const raw = localStorage.getItem(THEMED);
-          const fallback = isDesktop() ? "dark" : "light";
+          const fallback = isDesktop() || isMyGoShell() ? "dark" : "light";
           return raw === null ? fallback as Theme : asTheme(readJSON<string>(THEMED, fallback));
         })(),
         lang: detectLang(),
@@ -2551,6 +2559,7 @@ export const useStore = create<AppState>((set, get) => {
     setLang(v) {
       set({ lang: v });
       localStorage.setItem(LANG_KEY, v);
+      setApiLang(v);
       document.documentElement.lang = v === "zh" ? "zh-CN" : "en";
     },
 
@@ -2566,6 +2575,7 @@ export const useStore = create<AppState>((set, get) => {
       } catch {
         // localStorage 不可用时仅本次会话生效
       }
+      syncMyGoPrefs({ tagline: v });
     },
 
     setGoldBadge(v) {

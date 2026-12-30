@@ -22,6 +22,7 @@ import { useStore, type ChainTab } from "@/store/useStore";
 // 摊开看，而不是把人困在侧栏里。
 export function ChainPanel() {
   const t = useStore((s) => s.t);
+  const lang = useStore((s) => s.lang);
   const messages = useStore((s) => s.messages);
   const key = useStore((s) => s.chainTurn);
   const tab = useStore((s) => s.chainTab);
@@ -132,7 +133,7 @@ export function ChainPanel() {
             字体外形也照搬那一列（等宽、行高 1.7），这样"同一段过程"在两处认得出是同一件东西。 */}
         {process.length ? (
           <div className="rounded-[10px] border border-line/70 bg-sunken/70 px-3 py-2 font-mono text-[11.5px] leading-[1.7]">
-            <ProcessRows rows={liveRows(process, FULL_ROWS)} blockKey={block.key} />
+            <ProcessRows rows={liveRows(process, FULL_ROWS, lang)} blockKey={block.key} />
           </div>
         ) : (
           <EmptyState icon={<GitBranch size={18} className="text-line-strong" />} text={t("chain.noProcess")} />

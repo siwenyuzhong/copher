@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CircleAlert, ShieldCheck, X } from "lucide-react";
+import { CircleAlert, Eye, ShieldCheck, X } from "lucide-react";
 import { cn, inputCls } from "./ui";
 import { useStore } from "@/store/useStore";
 import type { FormRequest, PermissionRequest } from "@/lib/types";
@@ -25,6 +25,38 @@ function PermissionCard({ req, index }: { req: PermissionRequest; index: number 
   const t = useStore((s) => s.t);
   const reply = useStore((s) => s.replyPermission);
   const animate = index === 0 ? "anim-rise" : "";
+
+  // 成品预览不是审批请求：浏览器已经打开，等用户看完点「验证完毕」才关闭。
+  if (req.action === "preview") {
+    const previewURL = req.resources?.[0] || "";
+    return (
+      <div className={cn("rounded-panel border border-accent/40 bg-surface px-3 py-2.5 shadow-raise", animate)}>
+        <div className="mb-1.5 flex items-center gap-2">
+          <Eye size={14} className="shrink-0 text-accent" />
+          <span className="text-[12.5px] font-medium text-fg">{req.title || t("previewGate.title")}</span>
+          <span className="ml-auto rounded-md border border-line bg-sunken px-1.5 py-0.5 font-mono text-[10.5px] text-muted">
+            {t("previewGate.waiting")}
+          </span>
+        </div>
+        <div className="mb-2 text-[11.5px] leading-relaxed text-muted">{t("previewGate.hint")}</div>
+        {previewURL ? (
+          <div className="mb-2 truncate font-mono text-[11px] text-faint" title={previewURL}>
+            {previewURL}
+          </div>
+        ) : null}
+        <div className="flex flex-wrap justify-end gap-1.5">
+          <button
+            onClick={() => void reply(req.id, "once")}
+            className="flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg transition-colors hover:bg-accent-hover"
+          >
+            <Eye size={12} />
+            {t("previewGate.verified")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={cn("rounded-panel border border-warn/40 bg-surface px-3 py-2.5 shadow-raise", animate)}>
       <div className="mb-1.5 flex items-center gap-2">

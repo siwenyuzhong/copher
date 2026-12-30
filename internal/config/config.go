@@ -45,6 +45,7 @@ type Config struct {
 	VCS          VCS                 `json:"vcs"`
 	Fetch        Fetch               `json:"fetch"`
 	Browser      Browser             `json:"browser"`
+	Preview      Preview             `json:"preview"`
 	LSP          LSP                 `json:"lsp"`
 	Undo         Undo                `json:"undo"`
 	Grep         Grep                `json:"grep"`
@@ -928,6 +929,17 @@ type Browser struct {
 	AllowPrivate bool `json:"allowPrivate"`
 }
 
+// Preview controls the finished-result preview shown after a substantive turn.
+// It is on by default: the browser is opened only when the turn produced a
+// visible result, and an answer-only or simple task never triggers it.
+type Preview struct {
+	// Enabled turns the preview gate on or off.
+	Enabled bool `json:"enabled"`
+	// URL is the address opened in the preview browser. Empty means use a
+	// URL discovered from the session's browser or a built-in preview of the work.
+	URL string `json:"url"`
+}
+
 // Retention bounds how long the durable log and the spilled output are kept.
 type Retention struct {
 	// Enabled is the switch for the whole policy: the timer in a long-lived process
@@ -1547,6 +1559,7 @@ func Default() *Config {
 		VCS:          VCS{Enabled: true, Snapshots: true},
 		Fetch:        Fetch{MaxBytes: 5 << 20},
 		Browser:      Browser{Headless: true},
+		Preview:      Preview{Enabled: true},
 		LSP: LSP{
 			Enabled:         true,
 			Format:          true,

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"copher/internal/config"
+	"copher/internal/core"
 )
 
 // Browser drives a local Chromium-family browser over the DevTools Protocol. The
@@ -700,6 +701,47 @@ func stopBrowser(sessionID string) error {
 // when a turn finishes so a headless Chrome does not outlive the turn that opened it.
 func StopBrowserForSession(sessionID string) {
 	_ = stopBrowser(sessionID)
+}
+
+// PreviewChrome finds the browser binary used for a finished-result preview.
+func PreviewChrome(br config.Browser) (string, error) {
+	return resolveChrome(br)
+}
+
+// PreviewURLFromMessages finds the last URL the browser tool opened during this
+// turn, so a preview can show the page the work actually produced.
+func PreviewURLFromMessages(msgs []*core.Message) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m == nil || m.Role != core.RoleTool {
+			continue
+		}
+		for _, p := range m.Parts {
+			if p == nil || p.Tool == nil || p.Tool.Name != "browser" {
+				continue
+			}
+			if u, _ := p.Tool.Input["url"].(string); u != "" {
+				return u
+			}
+		}
+	}
+	return ""
+}
+
+// OpenPreview opens the finished result in a visible browser owned by the session
+// and leaves it open for the user. It reuses the session's existing browser when
+// one is already open.
+func OpenPreview(ctx context.Context, sessionID, url, bin string, headless bool) error {
+	if strings.TrimSpace(url) == "" {
+		return errors.New("preview url is empty")
+	}
+	settings := config.Browser{Headless: headless}
+	inst, err := browserFor(ctx, sessionID, bin, settings)
+	if err != nil {
+		return err
+	}
+	_, err = inst.navigate(ctx, url)
+	return err
 }
 
 // CloseAllBrowsers stops every browser this process started. It is for shutdown: a

@@ -37,6 +37,9 @@ type Launcher struct {
 	// its own, which is what the container boundary costs a persistent shell: its
 	// commands read from nowhere, and typing into one has no way to arrive.
 	NoCommandFD3 bool
+	// Sandbox carries the Windows restricted token into process creation, since
+	// that boundary is a token on the child rather than an argv wrapper.
+	Sandbox *Sandbox
 }
 
 // posixShells are the interpreters this package can drive: they read a script from
@@ -196,6 +199,7 @@ func (l *Launcher) withSandbox(sb *Sandbox) (*Launcher, error) {
 		MarkerCommand: l.MarkerCommand,
 		Home:          l.Home,
 		OneShotArgs:   l.OneShotArgs,
+		Sandbox:       sb,
 	}, nil
 }
 

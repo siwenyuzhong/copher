@@ -21,6 +21,7 @@ import (
 	"copher/internal/id"
 	"copher/internal/policy"
 	"copher/internal/store"
+	"copher/internal/tool"
 	"copher/internal/undo"
 )
 
@@ -86,6 +87,10 @@ type Actor struct {
 	forms     map[string]*pendingForm
 	run       *runHandle
 	autoTitle bool
+	// uiLang is the language the person is viewing in the UI. A steer can change
+	// it mid-turn; the engine reads it through LangReader when rebuilding the
+	// system prompt so thinking and answers switch with the interface.
+	uiLang string
 	// turnAskMuted is the conversation's answer to "should this keep going": an
 	// "always" buys the rest of the session, so nobody is asked twice for the same
 	// thing. It lives here rather than in the approval table because it is not an
@@ -267,6 +272,7 @@ func (a *Actor) shutdown() {
 		default:
 		}
 	}
+	tool.StopBrowserForSession(a.id)
 	a.mgr.reg.remove(a.id)
 }
 
@@ -352,6 +358,20 @@ func (a *Actor) ForceSteer() bool {
 		a.steerForceClosed = true
 	}
 	return true
+}
+
+// SetUILanguage and UILanguage carry the interface language across a mid-turn
+// steer. SetUILanguage is called from Engine.Run before the steer is consumed.
+func (a *Actor) SetUILanguage(lang string) {
+	a.mu.Lock()
+	a.uiLang = lang
+	a.mu.Unlock()
+}
+
+func (a *Actor) UILanguage() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.uiLang
 }
 
 // TakeSteers removes the prompts handed to the running turn. The engine reads
@@ -1471,6 +1491,31 @@ func (a *Actor) ContinueTurn(ctx context.Context, reason string) (core.Decision,
 		a.mu.Unlock()
 	}
 	return d, err
+}
+
+// PreviewGate waits for the user to finish inspecting the finished result of a
+// substantive turn. The browser has already been opened by OpenPreview; the
+// "验证完毕" button answers the ordinary permission request below.
+//
+// Like ApprovePlan and ContinueTurn this goes straight to askClient instead of the
+// policy engine: the default policy allows unregistered actions, so a rule-shaped
+// gate would answer itself before anyone saw the preview. Closing the browser is
+// this method's responsibility, on every path, so a parked preview never leaves a
+// headless Chrome behind.
+func (a *Actor) WaitPreview(ctx context.Context, previewURL string) (core.Decision, error) {
+	a.Save(core.EvPreviewOpened, map[string]any{
+		"sessionID": a.id,
+		"url":       previewURL,
+	})
+	defer func() {
+		tool.StopBrowserForSession(a.id)
+		a.Save(core.EvPreviewClosed, map[string]any{"sessionID": a.id})
+	}()
+	if !a.answerable() {
+		return core.DecisionOnce, nil
+	}
+	req := a.newRequest("preview", []string{previewURL}, "成品预览 · 验证完毕")
+	return a.askClient(ctx, req, false)
 }
 
 // Plan turns planning on or off. It is SetMode with the target chosen, because

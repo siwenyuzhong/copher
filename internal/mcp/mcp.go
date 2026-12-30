@@ -64,14 +64,33 @@ type Manager struct {
 	dir string
 }
 
-// Start connects all configured servers. Individual failures are logged and do
-// not prevent the application from starting. stateDir may be empty, in which case
-// a server that needs OAuth reports that it cannot store the token.
+// startupConnectTimeout bounds the initialize + listTools handshake during
+// application startup. A server that is slow or unreachable must not hold the
+// desktop window hostage for its full per-request timeout; it is retried in the
+// background instead.
+const startupConnectTimeout = 3 * time.Second
+
+// retryInterval is how often a server that failed the startup handshake is
+// retried in the background until it comes up or the manager is closed.
+const retryInterval = 15 * time.Second
+
+// Start connects all configured servers concurrently. Individual failures are
+// logged and retried in the background so they neither prevent the application
+// from starting nor leave the MCP tools permanently missing. stateDir may be
+// empty, in which case a server that needs OAuth reports that it cannot store
+// the token.
 func Start(ctx context.Context, cfg *config.Config, log *slog.Logger, stateDir string) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
 	m := &Manager{log: log, ctx: ctx, dir: stateDir}
+	if cfg == nil {
+		return m
+	}
+	// Connect all servers concurrently, bounded by startupConnectTimeout. An
+	// unreachable server can no longer hold startup for its full per-request
+	// timeout; it is retried in the background instead.
+	var wg sync.WaitGroup
 	for name, sc := range cfg.MCP.Servers {
 		if sc.Type == "" {
 			if sc.Command != "" {
@@ -83,20 +102,84 @@ func Start(ctx context.Context, cfg *config.Config, log *slog.Logger, stateDir s
 		if sc.Timeout <= 0 {
 			sc.Timeout = 60 * time.Second
 		}
-		s, err := connect(ctx, m, name, sc, log)
-		if err != nil {
-			log.Warn("mcp server unavailable", "server", name, "err", err)
-			continue
-		}
-		m.mu.Lock()
-		m.servers = append(m.servers, s)
-		for _, ti := range s.tools {
-			m.tools = append(m.tools, newTool(s, ti))
-		}
-		m.mu.Unlock()
-		log.Info("mcp server connected", "server", name, "tools", len(s.tools))
+		wg.Add(1)
+		go func(name string, sc config.MCPServer) {
+			defer wg.Done()
+			initCtx, cancel := context.WithTimeout(ctx, startupConnectTimeout)
+			s, err := connect(initCtx, m, name, sc, log)
+			cancel()
+			if err != nil {
+				log.Warn("mcp server unavailable", "server", name, "err", err)
+				go m.retry(name, sc)
+				return
+			}
+			m.addServer(s)
+			log.Info("mcp server connected", "server", name, "tools", len(s.tools))
+		}(name, sc)
 	}
+	wg.Wait()
 	return m
+}
+
+// retry reconnects a server that failed the startup handshake. It stops when
+// the manager is closed or ctx is canceled.
+func (m *Manager) retry(name string, sc config.MCPServer) {
+	ticker := time.NewTicker(retryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-ticker.C:
+			m.mu.RLock()
+			connected := false
+			for _, s := range m.servers {
+				if s.Name == name {
+					connected = true
+					break
+				}
+			}
+			m.mu.RUnlock()
+			if connected {
+				return
+			}
+			initCtx, cancel := context.WithTimeout(m.ctx, startupConnectTimeout)
+			s, err := connect(initCtx, m, name, sc, m.log)
+			cancel()
+			if err != nil {
+				m.log.Debug("mcp retry failed", "server", name, "err", err)
+				continue
+			}
+			m.addServer(s)
+			m.log.Info("mcp server connected", "server", name, "tools", len(s.tools))
+			return
+		}
+	}
+}
+
+// addServer registers a freshly connected server and its tools.
+func (m *Manager) addServer(s *Server) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// A background retry may have already connected this server.
+	for _, existing := range m.servers {
+		if existing.Name == s.Name {
+			s.client.Close()
+			return
+		}
+	}
+	m.servers = append(m.servers, s)
+	for _, ti := range s.tools {
+		m.tools = append(m.tools, newTool(s, ti))
+	}
+	if m.reg != nil {
+		prefix := toolNameSanitizer.ReplaceAllString(s.Name, "-") + "_"
+		set := make([]tool.Tool, 0, len(s.tools))
+		for _, ti := range s.tools {
+			set = append(set, newTool(s, ti))
+		}
+		m.reg.ReplacePrefix(prefix, set)
+	}
 }
 
 func connect(ctx context.Context, m *Manager, name string, sc config.MCPServer, log *slog.Logger) (*Server, error) {

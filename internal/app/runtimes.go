@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"copher/internal/agentruntime"
 	"copher/internal/config"
@@ -92,8 +94,21 @@ func (a *App) registerRuntimes(mgr *session.Manager) {
 	if a.Runtimes == nil {
 		a.Runtimes = map[string]agentruntime.Runner{}
 	}
-	for _, def := range runtimeRegistry {
-		command := resolveRuntimeCommand(def.command)
+	// Resolving a runtime can spawn a login shell (~1.5s on macOS). Do all of them
+	// concurrently: a desktop cold start must not pay 5 x that serially.
+	commands := make([]string, len(runtimeRegistry))
+	var wg sync.WaitGroup
+	for i, def := range runtimeRegistry {
+		wg.Add(1)
+		go func(i int, name string) {
+			defer wg.Done()
+			commands[i] = resolveRuntimeCommand(name)
+		}(i, def.command)
+	}
+	wg.Wait()
+
+	for i, def := range runtimeRegistry {
+		command := commands[i]
 		if command == "" {
 			command = def.command
 		}
@@ -196,12 +211,38 @@ func runtimeMCPServers(cfg *config.Config) []agentruntime.MCPServer {
 	return out
 }
 
+// loginPathOnce is shared by the concurrent runtime lookups below: starting a
+// login shell costs ~1.5s on macOS, so all of them share one invocation.
+var loginPathOnce sync.Once
+var loginPathDirs []string
+
+func loginShellPathDirs() []string {
+	loginPathOnce.Do(func() {
+		shell := os.Getenv("SHELL")
+		if shell == "" {
+			shell = "/bin/zsh"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, shell, "-lic", "printf '%s' \"$PATH\"").Output()
+		if err != nil {
+			return
+		}
+		for _, dir := range filepath.SplitList(strings.TrimSpace(string(out))) {
+			if dir != "" {
+				loginPathDirs = append(loginPathDirs, dir)
+			}
+		}
+	})
+	return loginPathDirs
+}
+
 // resolveRuntimeCommand finds an executable the way the user's shell would.
 //
 // exec.LookPath is tried first because it is cheap and correct for a server
-// started from a terminal. Only when it fails does the login shell get asked,
-// since that costs a process spawn and must not happen on a hot path — it
-// happens once, at startup.
+// started from a terminal. Only when it fails does the login shell's PATH get
+// consulted, since that costs a process spawn and must not happen on a hot path
+// — it happens once, at startup.
 func resolveRuntimeCommand(name string) string {
 	if p, err := exec.LookPath(name); err == nil {
 		return p
@@ -214,23 +255,10 @@ func resolveRuntimeCommand(name string) string {
 			return candidate
 		}
 	}
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/zsh"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*1e9)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, shell, "-lic", "command -v "+name).Output()
-	if err != nil {
-		return ""
-	}
-	p := strings.TrimSpace(string(out))
-	// A login shell can print a greeting before the answer; the path is the
-	// last line that looks like one.
-	for _, line := range strings.Split(p, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "/") {
-			return line
+	for _, dir := range loginShellPathDirs() {
+		candidate := filepath.Join(dir, name)
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return candidate
 		}
 	}
 	return ""

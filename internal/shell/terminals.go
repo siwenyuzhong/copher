@@ -131,7 +131,7 @@ func (m *Terminals) Spawn(ctx context.Context, opt SpawnOptions) (*Terminal, err
 			return nil, ErrUnconfined{Reason: opt.Sandbox.Reason}
 		}
 	}
-	t, err := SpawnTerminal(ctx, opt.Scope, exe, args, opt.Cwd, opt.Cols, opt.Rows, extraEnv...)
+	t, err := spawnTerminal(ctx, opt.Scope, exe, args, opt.Cwd, opt.Cols, opt.Rows, sandboxToken(opt.Sandbox), extraEnv...)
 	if err != nil {
 		return nil, err
 	}

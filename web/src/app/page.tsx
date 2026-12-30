@@ -24,7 +24,7 @@ import { TopBar } from "@/components/TopBar";
 import { cn } from "@/components/ui";
 import { scrubToken } from "@/lib/api";
 import { detectLang } from "@/lib/i18n";
-import { isDesktopLayout, isDesktopNative, onAmbientResume, onTasksRefresh, onWindowFullscreen, onWorkspaceChanged, syncSystemBars } from "@/lib/desktop";
+import { isDesktopLayout, isDesktopNative, onAmbientResume, onTasksRefresh, onWindowFullscreen, onWorkspaceChanged, restoreMyGoPrefs, syncMyGoPrefs, syncSystemBars } from "@/lib/desktop";
 import { startSpinDriver } from "@/lib/spin";
 import { useStore } from "@/store/useStore";
 
@@ -158,7 +158,18 @@ function MainApp() {
   }, []);
 
   useEffect(() => {
-    syncPrefs();
+    // MyGo 壳换了 sidecar 端口时，WebView 的 localStorage 是新 origin、空的；
+    // 先从壳自己的状态文件把品牌标语等偏好回填，再让 syncPrefs 读它们。
+    void restoreMyGoPrefs().then((prefs) => {
+      if (!prefs) return;
+      if (typeof prefs.tagline === "string" && localStorage.getItem("copher_tagline") === null) {
+        localStorage.setItem("copher_tagline", JSON.stringify(prefs.tagline));
+      }
+      if (typeof prefs.theme === "string" && localStorage.getItem("copher_theme") === null) {
+        localStorage.setItem("copher_theme", JSON.stringify(prefs.theme));
+      }
+      syncPrefs();
+    });
     // 地址里的 token 只在模块初始化时被 api.ts 收进 localStorage，抹掉地址栏要等
     // hydration 之后：更早的 replaceState 会被 Next 的路由还原
     const url = new URL(location.href);
@@ -218,6 +229,7 @@ function MainApp() {
     else delete document.documentElement.dataset.desktopNative;
     document.documentElement.dataset.theme = theme;
     syncSystemBars(theme);
+    syncMyGoPrefs({ theme });
   }, [theme]);
 
 

@@ -186,6 +186,8 @@ func (s *Server) routes() {
 	// 只读——它从不替 AI 操作，只是复用 AI 已开的浏览器把画面显示出来。
 	m.HandleFunc("GET /api/browser/status", s.browserStatus)
 	m.HandleFunc("GET /api/browser/screenshot", s.browserScreenshot)
+	// 成品预览：任务收尾打开浏览器后，用户点「验证完毕」或关闭会话时关掉它。
+	m.HandleFunc("POST /api/browser/close", s.browserClose)
 	m.HandleFunc("GET /api/skills", s.skills)
 	m.HandleFunc("GET /api/fonts", s.fonts)
 	m.HandleFunc("GET /api/mcp", s.mcpInfo)
@@ -503,7 +505,7 @@ func (s *Server) cors(next http.Handler) http.Handler {
 					w.Header().Add("Vary", "Origin")
 				}
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Last-Event-ID, Idempotency-Key, X-Copher-Token")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Last-Event-ID, Idempotency-Key, X-Copher-Token, X-Copher-Lang")
 				w.Header().Set("Access-Control-Expose-Headers", "Content-Type")
 				w.Header().Set("Access-Control-Max-Age", "600")
 			}
@@ -1055,6 +1057,24 @@ func (s *Server) browserScreenshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(png)
+}
+
+// browserClose closes the browser opened for the finished-result preview. The
+// "验证完毕" button calls this after answering the preview gate, and the UI can
+// also call it when leaving the session so no window lingers behind the work.
+func (s *Server) browserClose(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SessionID string `json:"sessionID"`
+	}
+	if !s.decode(w, r, &body) {
+		return
+	}
+	sid := body.SessionID
+	if sid == "" {
+		sid = r.URL.Query().Get("sid")
+	}
+	tool.StopBrowserForSession(sid)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) skills(w http.ResponseWriter, r *http.Request) {

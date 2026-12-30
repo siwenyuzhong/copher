@@ -119,7 +119,10 @@ func waitHealthy(port int, timeout time.Duration) error {
 	client := &http.Client{Timeout: 500 * time.Millisecond}
 	deadline := time.Now().Add(timeout)
 	var last error
-	for time.Now().Before(deadline) {
+	// Poll quickly while the sidecar boots; a slow 150ms sleep adds up to 150ms
+	// of latent window time on every launch (and up to 600ms on a cold start).
+	const interval = 20 * time.Millisecond
+	for {
 		resp, err := client.Get(url)
 		if err == nil {
 			resp.Body.Close()
@@ -130,7 +133,15 @@ func waitHealthy(port int, timeout time.Duration) error {
 		} else {
 			last = err
 		}
-		time.Sleep(150 * time.Millisecond)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		if remaining < interval {
+			time.Sleep(remaining)
+		} else {
+			time.Sleep(interval)
+		}
 	}
 	if last == nil {
 		last = fmt.Errorf("超时")

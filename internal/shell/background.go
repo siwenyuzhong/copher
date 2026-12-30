@@ -168,6 +168,7 @@ func (m *Backgrounds) Start(ctx context.Context, opt BackgroundOptions) (*Backgr
 		cmd.Env = opt.Env
 	}
 	SetProcGroup(cmd)
+	applyRestrictedToken(cmd, sandboxToken(opt.Sandbox))
 
 	b := &Background{
 		Scope:    opt.Scope,

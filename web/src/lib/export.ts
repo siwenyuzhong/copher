@@ -3,6 +3,7 @@ import { splitTurn, stepsOf, turnDuration, type Turn } from "./turns";
 import type { Message, ToolPartState } from "./types";
 import { fmtCost, fmtDur, fmtTokens } from "./format";
 import { saveTextFile } from "./desktop";
+import { detectLang, normalizeLang } from "./i18n";
 
 // 回合详情的一键导出：把右侧那一格变成一个 .md 交到用户手里 —— 浏览器走 <a download>，
 // 桌面壳（webview 是远程 origin，锚点下载不可靠）走 save_text_file 命令弹原生「另存为」。
@@ -43,7 +44,7 @@ function sectionText(turn: Turn, section: ExportSection): string {
   if (section === "system") {
     return stray.map((m) => textOf(m) || m.error || "").filter(Boolean).join("\n\n---\n\n");
   }
-  const body = processText(liveRows(process, FULL_ROWS));
+  const body = processText(liveRows(process, FULL_ROWS, normalizeLang(detectLang())));
   const metrics = metricsText(turn);
   const processBlock = metrics ? `${body}\n\n---\n\n${metrics}` : body;
   if (section === "full") {

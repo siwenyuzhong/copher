@@ -1,5 +1,18 @@
 const TOKEN_KEY = "copher_token";
 const BASE_KEY = "copher_base";
+const LANG_KEY = "copher_lang";
+
+// 界面语言经请求头传给后端，让模型的「思考过程」也跟随当前语言，而不是只凭
+// 用户提问的语种猜（中文提问配英文界面时尤其容易出英文思考）。
+// 每次请求都现读 localStorage，切换语言后立即生效，不需要重启或刷新。
+let lang = typeof localStorage !== "undefined" ? localStorage.getItem(LANG_KEY) || "" : "";
+export function setApiLang(v: string) {
+  lang = v === "zh" || v === "en" ? v : "";
+  if (typeof localStorage !== "undefined") {
+    if (lang) localStorage.setItem(LANG_KEY, lang);
+    else localStorage.removeItem(LANG_KEY);
+  }
+}
 
 let token = typeof localStorage !== "undefined" ? localStorage.getItem(TOKEN_KEY) || "" : "";
 
@@ -80,6 +93,12 @@ function headers(json: boolean): Record<string, string> {
   const h: Record<string, string> = {};
   if (json) h["Content-Type"] = "application/json";
   if (token) h["Authorization"] = "Bearer " + token;
+  if (typeof localStorage !== "undefined") {
+    const saved = localStorage.getItem(LANG_KEY);
+    if (saved === "zh" || saved === "en") lang = saved;
+    else lang = "";
+  }
+  if (lang) h["X-Copher-Lang"] = lang;
   return h;
 }
 

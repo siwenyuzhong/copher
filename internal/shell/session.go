@@ -207,6 +207,7 @@ func (s *Session) spawn(l *Launcher, cwd string, env []string, pr, pw *os.File) 
 		cmd.ExtraFiles = []*os.File{feedIn}
 	}
 	SetProcGroup(cmd)
+	applyRestrictedToken(cmd, sandboxToken(l.Sandbox))
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		closeBoth(feedIn, feedOut)

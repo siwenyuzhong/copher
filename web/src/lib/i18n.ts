@@ -285,6 +285,11 @@ export const zh = {
   "permission.resources": "涉及资源",
   "permission.pending": "{n} 项待审批",
 
+  "previewGate.title": "成品预览 · 请验证",
+  "previewGate.waiting": "等待验证",
+  "previewGate.hint": "浏览器已打开本次完成的成果。确认无误后点「验证完毕」，浏览器会自动关闭。",
+  "previewGate.verified": "验证完毕",
+
   "mobile.home": "待办",
   "mobile.navHome": "待办",
   "mobile.navTasks": "任务",
@@ -1138,6 +1143,11 @@ export const en: Record<Key, string> = {
   "permission.resources": "Resources",
   "permission.pending": "{n} pending",
 
+  "previewGate.title": "Result preview · please verify",
+  "previewGate.waiting": "Waiting for verification",
+  "previewGate.hint": "The browser is showing what this turn produced. Click \"验证完毕\" when done and the browser will close.",
+  "previewGate.verified": "验证完毕",
+
   "mobile.home": "To-do",
   "mobile.navHome": "To-do",
   "mobile.navTasks": "Tasks",
@@ -1727,6 +1737,11 @@ export const en: Record<Key, string> = {
 };
 
 const dictionaries: Record<string, Record<Key, string>> = { zh, en };
+
+export function normalizeLang(v: string): "zh" | "en" {
+  const s = (v || "").toLowerCase();
+  return s === "zh" || s.startsWith("zh-") ? "zh" : "en";
+}
 
 export function detectLang(): string {
   if (typeof localStorage !== "undefined") {

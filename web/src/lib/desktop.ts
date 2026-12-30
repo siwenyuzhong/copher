@@ -79,6 +79,24 @@ export function isMyGoShell(): boolean {
   return mygoCall() !== null || document.documentElement.dataset.mygo === "1";
 }
 
+// MyGo 壳把品牌标语等偏好镜像到自己的状态文件：WebView 的 localStorage 属于
+// http://127.0.0.1:<port>，更新 App 或端口被占时换了端口就等于换了 origin，旧偏好会全丢。
+// 这里在偏好变化时同步给壳，并在页面启动时按需要回填当前 origin 的 localStorage。
+export function syncMyGoPrefs(prefs: Record<string, string>): void {
+  void mygoCall()?.("Shell.SyncPrefs", prefs).catch(() => {});
+}
+
+export async function restoreMyGoPrefs(): Promise<Record<string, string> | null> {
+  const mygo = mygoCall();
+  if (!mygo) return null;
+  try {
+    const prefs = await mygo<Record<string, string>>("Shell.StoredPrefs");
+    return prefs && typeof prefs === "object" ? prefs : null;
+  } catch {
+    return null;
+  }
+}
+
 // 侧栏「新任务」只需要一个原生目录框：Tauri 与 MyGo 都能给，浏览器不能。
 export function canPickWorkspaceDir(): boolean {
   return isDesktop() || isMyGoShell();
@@ -127,6 +145,8 @@ export function syncSystemBars(theme: string): void {
   const bridge = (window as any).CopherSystemBars;
   if (typeof bridge?.setTheme === "function") bridge.setTheme(theme);
   void invoke()?.("set_window_theme_color", { theme });
+  // MyGo 的 loading 页是 about:blank，读不到主站 localStorage，由壳自己记一份主题。
+  void mygoCall()?.("Shell.SyncTheme", theme).catch(() => {});
 }
 
 let permission: Promise<boolean> | null = null;

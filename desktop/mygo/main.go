@@ -13,9 +13,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +28,7 @@ import (
 // appVersion is the version stamped into the window title and the `?v=` cache
 // buster. Keep it in sync with the root module's version; there is deliberately
 // no import from the root module so this stays an independent build.
-const appVersion = "1.10.11"
+const appVersion = "1.10.13"
 
 func main() {
 	// Resolve the app's own state directory before anything else: every file
@@ -39,6 +39,7 @@ func main() {
 		log.Fatalf("[copher-mygo] 无法定位状态目录: %v", err)
 	}
 	store := NewSettingsStore(stateDir)
+	settings := store.Load()
 	shell := &Shell{store: store}
 
 	// Bind a small Go object the page can call. The Web UI itself needs none of
@@ -48,66 +49,9 @@ func main() {
 	mygo.Bind(shell)
 
 	mygo.App.WhenReady(func() {
-		// Resolve the sidecar now that the App (and its resource paths) is ready.
-		// A packaged app ships copher under <resources>/bin/copher; a bare
-		// `go run`/`go test` falls back to COPHER_SIDECAR or `copher` on PATH.
-		cfg := sidecarConfig{
-			Binary:   sidecarBinary(),
-			StateDir: stateDir,
-			LogPath:  filepath.Join(stateDir, "copher-serve.log"),
-			Version:  appVersion,
-		}
-
-		settings := store.Load()
-
-		// First run has no workspace saved: ask for one with a native dialog
-		// instead of guessing. A saved workspace is reused as-is, so restarts
-		// are silent.
-		workspace := settings.Workspace
-		if workspace == "" {
-			workspace = os.Getenv("COPHER_WORKSPACE")
-		}
-		if workspace == "" {
-			chosen, err := chooseWorkspace("")
-			if err != nil || chosen == "" {
-				// No directory chosen: there is nothing for the sidecar to
-				// serve. Show a short-lived page explaining that rather than
-				// opening an empty window.
-				openMessageWindow("尚未选择工作目录", "重新启动 Copher Pure 并在对话框中选择一个工作目录即可开始。")
-				return
-			}
-			workspace = chosen
-			settings.Workspace = workspace
-			if err := store.Save(settings); err != nil {
-				log.Printf("[copher-mygo] 工作目录没能保存: %v", err)
-			}
-		}
-
-		started, err := startSidecar(cfg, settings, workspace)
-		if err != nil {
-			openMessageWindow("Copher Pure 启动失败", err.Error())
-			return
-		}
-
-		// Remember the port and token so a restart keeps the same webview
-		// origin (localStorage, theme, language and token survive).
-		settings.Port = started.Port
-		settings.Token = started.Token
-		if err := store.Save(settings); err != nil {
-			log.Printf("[copher-mygo] 端口/令牌没能保存: %v", err)
-		}
-
-		// The window is a packaged app's page served from the local sidecar, not
-		// one of MyGo's own frontend pages. In release builds MyGo only trusts
-		// its own content by default, so window.mygo.call (used by the "new task"
-		// directory picker) is refused unless this origin is listed. Trust only
-		// the exact sidecar origin -- never "*" -- since the port is random.
-		pageURL := started.URL()
-		origin := ""
-		if u, err := url.Parse(pageURL); err == nil {
-			origin = u.Scheme + "://" + u.Host
-		}
-
+		// Show the window immediately with a loading page, then bring up the
+		// sidecar in the background. Waiting for `copher serve` before creating
+		// the window left several seconds of blank screen on every cold start.
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Copher Pure",
 			Width:     1323,
@@ -120,15 +64,15 @@ func main() {
 			// name, so the toggle sits right next to the system buttons.
 			TitleBarStyle:        mygo.TitleBarHiddenInset,
 			TrafficLightPosition: &mygo.Point{X: 16, Y: 16},
-			// URL with a scheme is loaded as-is; only relative URLs are treated
-			// as app frontend pages. The token travels in the fragment, exactly
-			// as in the Tauri shell, so it never reaches the server's access log.
-			URL: pageURL,
-			// Trust this exact sidecar origin so bound Go methods (Shell.PickWorkspace)
-			// can be called from the page. Without it every call fails with
-			// "this page is not allowed to call Go methods (TrustedOrigins)".
-			Page: mygo.PageOptions{TrustedOrigins: []string{origin}},
+			// Native backing color before the page paints: matches the saved
+			// theme, or the dark desktop default on first run.
+			BackgroundColor: themeCanvasColor(settings.Theme),
+			// Trust the sidecar's loopback origins so bound Go methods
+			// (Shell.PickWorkspace) work once the page navigates there. Trust only
+			// 127.0.0.1, never "*", and only the port range this shell uses.
+			Page: mygo.PageOptions{TrustedOrigins: loopbackOrigins()},
 		})
+		win.Page().LoadHTML(loadingHTML(settings.Theme), "")
 		// Clicking the traffic light's close button hides the window instead of
 		// quitting, exactly like the Tauri build's close-to-tray behaviour: the
 		// app (and its Dock icon) stays alive, the sidecar keeps serving, and a
@@ -159,16 +103,8 @@ func main() {
 			}
 			win.Show()
 		})
-		// The sidecar must die with the window: no bearer token should outlive
-		// the app that minted it. OnClose hides instead of closing, so this only
-		// runs on a genuine quit (see above).
-		win.OnClosed(func() {
-			started.Stop()
-		})
-
-		// 唤醒模式：设置页通过 Shell.Ambient* 读写开关与快捷键，热键由
-		// GlobalShortcut 注册，浮窗和 Tauri 壳一样是独立的透明窗口。
-		shell.ambient = newWakeController(store, win, started, settings)
+		// The sidecar is stopped when the app quits (see OnClosed in bootSidecar)
+		// so no bearer token outlives the app that minted it.
 
 		// Relaunch (settings page "restart after update"): start an independent
 		// copy of this executable, then quit so the new one takes over the
@@ -189,6 +125,8 @@ func main() {
 			time.Sleep(200 * time.Millisecond)
 			mygo.App.Quit()
 		}
+
+		go bootSidecar(win, stateDir, store, shell)
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
@@ -222,6 +160,58 @@ func (Shell) Version() string { return appVersion }
 // StateDir returns the absolute path of this shell's own state directory.
 // Useful for a settings page that wants to show where logs and config live.
 func (s Shell) StateDir() string { return s.store.Dir() }
+
+// SyncTheme remembers the web UI theme so the next cold start's loading page
+// and native window background use the same palette, before the webview's
+// localStorage is available.
+func (s Shell) SyncTheme(theme string) {
+	if _, ok := themePalettes[theme]; !ok {
+		return
+	}
+	settings := s.store.Load()
+	if settings.Theme == theme {
+		return
+	}
+	settings.Theme = theme
+	if err := s.store.Save(settings); err != nil {
+		log.Printf("[copher-mygo] 主题没能保存: %v", err)
+	}
+}
+
+// SyncPrefs mirrors web UI preferences that must survive a sidecar port change.
+// The webview's localStorage belongs to http://127.0.0.1:<port>, so a new port
+// (e.g. while an update leaves the old sidecar running) starts with an empty
+// store. This copy lives in the shell's own state file and is restored on load.
+func (s Shell) SyncPrefs(prefs map[string]string) {
+	settings := s.store.Load()
+	changed := false
+	if tagline, ok := prefs["tagline"]; ok && tagline != settings.Tagline {
+		settings.Tagline = tagline
+		changed = true
+	}
+	if theme, ok := prefs["theme"]; ok {
+		if _, valid := themePalettes[theme]; valid && theme != settings.Theme {
+			settings.Theme = theme
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	if err := s.store.Save(settings); err != nil {
+		log.Printf("[copher-mygo] 偏好没能保存: %v", err)
+	}
+}
+
+// StoredPrefs returns the mirrored preferences so the page can restore them
+// when its own localStorage does not have them yet (a fresh webview origin).
+func (s Shell) StoredPrefs() map[string]string {
+	settings := s.store.Load()
+	return map[string]string{
+		"tagline": settings.Tagline,
+		"theme":   settings.Theme,
+	}
+}
 
 // PickWorkspace opens a native directory picker and, when a directory is
 // chosen, saves it as the workspace for the next launch. It returns the chosen
@@ -260,12 +250,193 @@ func sidecarBinary() string {
 	return "copher"
 }
 
-func openMessageWindow(title, message string) {
-	body := fmt.Sprintf(`<!doctype html><html><head><meta charset="utf-8"><title>%s</title>
+// loopbackOrigins lists the exact sidecar origins this shell may ever navigate
+// to. The window is created before the port is chosen so that LoadURL can be
+// trusted without widening TrustedOrigins to "*".
+func loopbackOrigins() []string {
+	out := make([]string, 0, portHi-portLo+1)
+	for p := portLo; p <= portHi; p++ {
+		out = append(out, fmt.Sprintf("http://127.0.0.1:%d", p))
+	}
+	return out
+}
+
+// Theme colors mirror web/src/app/globals.css so the loading screen matches the
+// theme the user last selected in the web UI (stored in localStorage as copher_theme).
+type themeColors struct {
+	Name       string
+	Canvas     string
+	Surface    string
+	Line       string
+	Fg         string
+	Muted      string
+	Accent     string
+	AccentSoft string
+}
+
+var themePalettes = map[string]themeColors{
+	"dark": {
+		Name: "dark", Canvas: "#0b0d11", Surface: "#12151a", Line: "#232830",
+		Fg: "#e6e9ee", Muted: "#98a2b0", Accent: "#5b8cff", AccentSoft: "rgb(91 140 255 / 0.14)",
+	},
+	"light": {
+		Name: "light", Canvas: "#f7f8fa", Surface: "#ffffff", Line: "#e2e6ec",
+		Fg: "#14171c", Muted: "#5b6472", Accent: "#2f6bed", AccentSoft: "rgb(47 107 237 / 0.10)",
+	},
+	"beige": {
+		Name: "beige", Canvas: "#e8e4d9", Surface: "#f1eee4", Line: "#cfc9b8",
+		Fg: "#2a2620", Muted: "#5b5546", Accent: "#2f54a3", AccentSoft: "rgb(47 84 163 / 0.10)",
+	},
+	"monokai": {
+		Name: "monokai", Canvas: "#1d1e19", Surface: "#272822", Line: "#3b3c32",
+		Fg: "#f8f8f2", Muted: "#a6a59b", Accent: "#66d9ef", AccentSoft: "rgb(102 217 239 / 0.16)",
+	},
+	"pink": {
+		Name: "pink", Canvas: "#fdf2f7", Surface: "#fff7fb", Line: "#f0d3e1",
+		Fg: "#3a202c", Muted: "#7a5568", Accent: "#d64078", AccentSoft: "rgb(214 64 120 / 0.10)",
+	},
+}
+
+func themePalette(name string) themeColors {
+	if p, ok := themePalettes[name]; ok {
+		return p
+	}
+	return themePalettes["dark"]
+}
+
+func themeCanvasColor(name string) string {
+	return themePalette(name).Canvas
+}
+
+// loadingHTML is shown during the brief sidecar boot so the window appears
+// right away instead of flashing an empty WebView. The bar follows the theme's
+// canvas, accent and foreground colors via CSS custom properties.
+func loadingHTML(name string) string {
+	t := themePalette(name)
+	return fmt.Sprintf(`<!doctype html><html lang="zh-CN" data-theme="%s"><head><meta charset="utf-8">
+<title>Copher</title><style>
+:root{--c-canvas:%s;--c-surface:%s;--c-line:%s;--c-fg:%s;--c-muted:%s;--c-accent:%s;--c-accent-soft:%s}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%%;background:var(--c-canvas);color:var(--c-fg);font:14px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;transition:background-color .2s ease,color .2s ease}
+.wrap{height:100%%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding-top:28px}
+.progress{position:relative;width:min(360px,60vw);height:6px;border-radius:999px;background:var(--c-line);overflow:hidden}
+.progress::after{content:"";position:absolute;inset:0 auto 0 0;width:40%%;border-radius:999px;background:linear-gradient(90deg,transparent,var(--c-accent),transparent);animation:slide 1.5s ease-in-out infinite}
+.label{color:var(--c-muted);letter-spacing:.04em;font-size:13px}
+@keyframes slide{0%%{transform:translateX(-100%%)}100%%{transform:translateX(350%%)}}
+</style></head><body><div class="wrap"><div class="progress" role="progressbar" aria-label="正在启动 Copher"></div><div class="label">正在启动 Copher…</div></div></body></html>`,
+		t.Name, t.Canvas, t.Surface, t.Line, t.Fg, t.Muted, t.Accent, t.AccentSoft)
+}
+
+// bootSidecar starts copher serve off the UI thread and navigates the window as
+// soon as /healthz answers. Any failure replaces the loading page with an
+// explanation rather than leaving a spinner forever.
+func bootSidecar(win *mygo.Window, stateDir string, store SettingsStore, shell *Shell) {
+	// Resolve the sidecar now that the App (and its resource paths) is ready.
+	// A packaged app ships copher under <resources>/bin/copher; a bare
+	// `go run`/`go test` falls back to COPHER_SIDECAR or `copher` on PATH.
+	cfg := sidecarConfig{
+		Binary:   sidecarBinary(),
+		StateDir: stateDir,
+		LogPath:  filepath.Join(stateDir, "copher-serve.log"),
+		Version:  appVersion,
+	}
+
+	fail := func(title, message string) {
+		log.Printf("[copher-mygo] %s: %s", title, message)
+		win.Page().LoadHTML(messageWindowHTML(title, message), "")
+	}
+
+	settings := store.Load()
+
+	// First run has no workspace saved: ask for one with a native dialog
+	// instead of guessing. A saved workspace is reused as-is, so restarts
+	// are silent.
+	workspace := settings.Workspace
+	if workspace == "" {
+		workspace = os.Getenv("COPHER_WORKSPACE")
+	}
+	if workspace == "" {
+		chosen, err := chooseWorkspace("")
+		if err != nil || chosen == "" {
+			fail("尚未选择工作目录", "重新启动 Copher Pure 并在对话框中选择一个工作目录即可开始。")
+			return
+		}
+		workspace = chosen
+		settings.Workspace = workspace
+		if err := store.Save(settings); err != nil {
+			log.Printf("[copher-mygo] 工作目录没能保存: %v", err)
+		}
+	}
+
+	started, err := startSidecar(cfg, settings, workspace)
+	if err != nil {
+		fail("Copher Pure 启动失败", err.Error())
+		return
+	}
+
+	// Remember the port and token so a restart keeps the same webview
+	// origin (localStorage, theme, language and token survive).
+	settings.Port = started.Port
+	settings.Token = started.Token
+	if err := store.Save(settings); err != nil {
+		log.Printf("[copher-mygo] 端口/令牌没能保存: %v", err)
+	}
+
+	// The token travels in the fragment, exactly as in the Tauri shell, so it
+	// never reaches the server's access log.
+	pageURL := started.URL()
+
+	win.OnClosed(func() {
+		started.Stop()
+	})
+	// 唤醒模式：设置页通过 Shell.Ambient* 读写开关与快捷键，热键由
+	// GlobalShortcut 注册，浮窗和 Tauri 壳一样是独立的透明窗口。
+	shell.ambient = newWakeController(store, win, started, settings)
+	// Restore mirrored preferences into this origin's localStorage. A sidecar
+	// port change gives the webview a brand-new origin whose storage starts
+	// empty, and the JS bridge may not be ready yet at first paint, so the shell
+	// writes the mirror itself once the DOM is up. Never overwrite values the
+	// page already has.
+	win.Page().OnDOMReady(func() {
+		restorePrefsJS(win.Page(), settings)
+	})
+	if err := win.Page().LoadURL(pageURL); err != nil {
+		log.Printf("[copher-mygo] 加载主页面失败: %v", err)
+	}
+}
+
+// restorePrefsJS seeds only the keys missing from the current origin's
+// localStorage, so an existing user choice wins and a fresh origin inherits
+// the mirror kept in copher-mygo.json.
+func restorePrefsJS(page *mygo.Page, settings Settings) {
+	if settings.Tagline != "" {
+		js := fmt.Sprintf(`try{if(null===localStorage.getItem("copher_tagline"))localStorage.setItem("copher_tagline",%q)}catch(e){}`, string(jsonMustMarshal(settings.Tagline)))
+		if _, err := page.Eval(js); err != nil {
+			log.Printf("[copher-mygo] 恢复品牌标语失败: %v", err)
+		}
+	}
+	if settings.Theme != "" {
+		js := fmt.Sprintf(`try{if(null===localStorage.getItem("copher_theme"))localStorage.setItem("copher_theme",%q)}catch(e){}`, string(jsonMustMarshal(settings.Theme)))
+		if _, err := page.Eval(js); err != nil {
+			log.Printf("[copher-mygo] 恢复主题失败: %v", err)
+		}
+	}
+}
+
+func jsonMustMarshal(v string) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func messageWindowHTML(title, message string) string {
+	return fmt.Sprintf(`<!doctype html><html><head><meta charset="utf-8"><title>%s</title>
 <style>body{font-family:system-ui,sans-serif;display:grid;place-content:center;height:100vh;margin:0;text-align:center;padding:24px;color:#444}
 h1{font-size:20px}p{color:#666}</style></head><body><h1>%s</h1><p>%s</p></body></html>`, htmlEscape(title), htmlEscape(title), htmlEscape(message))
+}
+
+func openMessageWindow(title, message string) {
 	w := mygo.NewWindow(mygo.WindowOptions{Title: title, Width: 480, Height: 300})
-	w.Page().LoadHTML(body, "")
+	w.Page().LoadHTML(messageWindowHTML(title, message), "")
 }
 
 func htmlEscape(s string) string {
