@@ -1,5 +1,4 @@
 // mobile-proxy is a tiny reverse proxy in front of the desktop copher serve.
-//
 // It exists for one reason: the phone app loads its UI from a local Tauri
 // origin (tauri://localhost) and calls the remote copher across origins. The
 // browser sends an Origin header, and copher's hostGuard refuses any Origin it
