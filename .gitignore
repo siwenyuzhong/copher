@@ -19,8 +19,8 @@ dist/
 .idea/
 .qoder/
 .copher/
-.next
-.workbuddy
+.next/
+.workbuddy/
 
 dl_代理.sh
 sync_packages.sh
