@@ -53,10 +53,9 @@ func TestBackgroundFollowIgnoresTasksThatHaveNotEnded(t *testing.T) {
 	}
 }
 
-// The whole point of the follow-up: a session that has gone idle beside a
-// finished background task gets a new turn on its own, with the task named in the
-// transcript the person reads.
-func TestBackgroundFollowWakesQuietSession(t *testing.T) {
+// newFollowSession builds a fake-provider app and an idle session in it.
+func newFollowSession(t *testing.T) (*App, string, *session.Actor) {
+	t.Helper()
 	cfg := config.Default()
 	cfg.Workdir = t.TempDir()
 	cfg.Model = "fa/m"
@@ -79,23 +78,65 @@ func TestBackgroundFollowWakesQuietSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return a, meta.ID, act
+}
 
-	f := newBackgroundFollow(a.Sessions, a.Log)
-	f.note(meta.ID, shell.BackgroundInfo{ID: "bg7", Label: "mygo build", State: "finished"})
-	// deliver is what the debounce timer runs; calling it directly keeps the test
-	// from sleeping through the delay it exists to enforce in production.
-	f.deliver(meta.ID)
-
+// waitForFollowBubbles returns the automatic "后台任务已结束" messages the session
+// has, waiting for the first one to appear.
+func waitForFollowBubbles(t *testing.T, act *session.Actor) []string {
+	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
+		var bubbles []string
 		for _, m := range act.Messages() {
-			if m.Role == core.RoleUser && strings.Contains(m.Text(), "bg7") {
-				return
+			if m.Role == core.RoleUser && strings.Contains(m.Text(), "后台任务已结束") {
+				bubbles = append(bubbles, m.Text())
 			}
+		}
+		if len(bubbles) > 0 {
+			return bubbles
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("the finished background task never started a turn in the quiet session")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The whole point of the follow-up: a session that has gone idle beside a
+// finished background task gets a new turn on its own, with the task named in the
+// transcript the person reads.
+func TestBackgroundFollowWakesQuietSession(t *testing.T) {
+	a, sessionID, act := newFollowSession(t)
+	f := newBackgroundFollow(a.Sessions, a.Log)
+	f.note(sessionID, shell.BackgroundInfo{ID: "bg7", Label: "mygo build", State: "finished"})
+	// deliver is what the debounce timer runs; calling it directly keeps the test
+	// from sleeping through the delay it exists to enforce in production.
+	f.deliver(sessionID)
+
+	bubbles := waitForFollowBubbles(t, act)
+	if !strings.Contains(bubbles[0], "bg7") {
+		t.Fatalf("bubble = %q, want it to name the task", bubbles[0])
+	}
+}
+
+// Tasks that finish together, or while the same turn is running, must be asked
+// about in one message. One bubble per task is the "排队" stack a burst of
+// background commands used to leave in the conversation.
+func TestBackgroundFollowAsksAboutTasksInOneMessage(t *testing.T) {
+	a, sessionID, act := newFollowSession(t)
+	f := newBackgroundFollow(a.Sessions, a.Log)
+	f.note(sessionID, shell.BackgroundInfo{ID: "bg2", Label: "mygo build", State: "finished"})
+	f.note(sessionID, shell.BackgroundInfo{ID: "bg3", Label: "make test", State: "failed"})
+	f.deliver(sessionID)
+
+	bubbles := waitForFollowBubbles(t, act)
+	if len(bubbles) != 1 {
+		t.Fatalf("got %d follow-up bubbles, want one naming every task: %q", len(bubbles), bubbles)
+	}
+	for _, want := range []string{"bg2", "bg3"} {
+		if !strings.Contains(bubbles[0], want) {
+			t.Fatalf("bubble = %q, want it to name %q", bubbles[0], want)
+		}
 	}
 }

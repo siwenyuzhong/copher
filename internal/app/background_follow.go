@@ -73,25 +73,30 @@ func (f *backgroundFollow) note(sessionID string, info shell.BackgroundInfo) {
 	f.timers[sessionID] = time.AfterFunc(backgroundFollowDelay, func() { f.deliver(sessionID) })
 }
 
-// deliver is the debounce firing: it takes the tasks collected for the session
-// and asks for them in one turn.
+// deliver is the debounce firing: it asks about the tasks collected for the
+// session — but only when the session is actually idle.
+//
+// A busy session is exactly where a burst of finished tasks used to pile up as
+// one "queued" message per task, each waiting behind the turn in front of it.
+// Holding the tasks until that turn ends means the person sees a single
+// follow-up naming all of them, and the model reads them in one pass.
 func (f *backgroundFollow) deliver(sessionID string) {
-	f.mu.Lock()
-	tasks := f.pending[sessionID]
-	delete(f.pending, sessionID)
-	delete(f.timers, sessionID)
-	f.mu.Unlock()
-	if len(tasks) == 0 {
-		return
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), backgroundFollowPromptTimeout)
 	defer cancel()
 	act, err := f.mgr.Get(ctx, sessionID)
 	if err != nil {
 		// The session was closed or deleted between the task ending and this
 		// timer firing. There is nobody left to report to.
+		f.drop(sessionID)
 		f.log.Debug("background follow-up skipped: session is gone", "session", sessionID, "err", err)
+		return
+	}
+	if !act.Idle() {
+		f.retryLater(sessionID)
+		return
+	}
+	tasks := f.take(sessionID)
+	if len(tasks) == 0 {
 		return
 	}
 	text, directive := backgroundFollowPrompt(tasks)
@@ -100,6 +105,37 @@ func (f *backgroundFollow) deliver(sessionID string) {
 		return
 	}
 	f.log.Info("background follow-up queued", "session", sessionID, "tasks", len(tasks))
+}
+
+// take removes the collected tasks, so the next timer that fires has nothing to
+// say unless new tasks arrived meanwhile.
+func (f *backgroundFollow) take(sessionID string) []shell.BackgroundInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tasks := f.pending[sessionID]
+	delete(f.pending, sessionID)
+	delete(f.timers, sessionID)
+	return tasks
+}
+
+// drop forgets what was collected for a session that no longer exists.
+func (f *backgroundFollow) drop(sessionID string) {
+	f.take(sessionID)
+}
+
+// retryLater keeps the tasks and checks again shortly. The wait is the busy
+// turn's own length, not a cap: a follow-up that fired mid-turn would land in the
+// queue wearing exactly the "queued" label that made a burst of tasks unreadable.
+func (f *backgroundFollow) retryLater(sessionID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.pending[sessionID]) == 0 {
+		return
+	}
+	if t, ok := f.timers[sessionID]; ok {
+		t.Stop()
+	}
+	f.timers[sessionID] = time.AfterFunc(backgroundFollowDelay, func() { f.deliver(sessionID) })
 }
 
 // close stops the timers a shutdown no longer wants to fire.
