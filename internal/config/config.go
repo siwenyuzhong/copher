@@ -362,6 +362,15 @@ type Limits struct {
 	// RateWaits is how many pauses one turn may spend before the failure is
 	// reported; 0 uses the built-in five.
 	RateWaits int `json:"rateLimitRetries"`
+	// TransientWaits bounds how many times one run of transient model faults
+	// (request timeout, stream idle, dropped connection, 408/5xx) is waited out
+	// and re-asked before the turn gives up. 0 uses the built-in default;
+	// negative disables the waits. Each accepted request resets the budget.
+	TransientWaits int `json:"transientRetries"`
+	// TransientWait is the first pause of the transient-fault ladder; it doubles
+	// up to a minute per pause.
+	TransientWait     time.Duration `json:"-"`
+	TransientWaitText string        `json:"transientWait,omitempty"`
 	// SteerForce is how long a prompt handed to the running turn may go unread
 	// before the runtime stops waiting for the model to notice it: the current
 	// stream is cut, and a call that holds steering (a subagent, an MCP tool) is
@@ -1544,6 +1553,8 @@ func Default() *Config {
 			ToolTimeoutText:  "5m",
 			RateWaitText:     "10s",
 			RateWaits:        5,
+			TransientWaitText: "5s",
+			TransientWaits:    8,
 			SteerForceText:   "30s",
 			// The shipped patience for a model stream that has gone silent. "0s" is
 			// the explicit request to wait it out (old behaviour); the key's absence
@@ -2263,6 +2274,13 @@ func (c *Config) finalize(workdir string) error {
 	if c.Limits.RateWaits == 0 {
 		c.Limits.RateWaits = 5
 	}
+	if c.Limits.TransientWait, err = parseDuration(c.Limits.TransientWaitText, 5*time.Second); err != nil {
+		return fmt.Errorf("limits.transientWait: %w", err)
+	}
+	if c.Limits.TransientWaits == 0 {
+		c.Limits.TransientWaits = 8
+	}
+	// A negative value stays negative: it is the explicit "no transient waits" choice.
 	// Zero is the answer "no ceiling" here, not a missing value, so it is not filled
 	// in: this is the one place a project can say it does not want its turn counted.
 	if c.Limits.MaxSteps < 0 {

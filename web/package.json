@@ -1,6 +1,6 @@
 {
   "name": "copher-web",
-  "version": "1.0.0",
+  "version": "1.11.0",
   "private": true,
   "description": "copher 的精致 Web GUI（Next.js static export，产物嵌入 Go 二进制）",
   "scripts": {

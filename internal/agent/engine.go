@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"sync"
 	"time"
 
@@ -472,6 +474,7 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// is a provider problem and the turn says so instead of dying silently.
 	sizeFolds := 0
 	rateWaits := 0
+	transientWaits := 0
 	// A reply cut off by the output cap is not an answer: the turn resumes it
 	// instead of ending. The budget resets on every executed tool, so one long
 	// answer can carry on several times, but a model that only truncates on
@@ -823,7 +826,7 @@ turn:
 				_, req.Reasoning, req.ReasoningEffort = e.requestTuning(model)
 				continue
 			}
-			remedied, advisory := e.recoverStream(ctx, h, model, err, &sizeFolds, &rateWaits)
+			remedied, advisory := e.recoverStream(ctx, h, model, err, &sizeFolds, &rateWaits, &transientWaits)
 			if !remedied {
 				if advisory != nil {
 					return stoppedByTheUser(fmt.Errorf("model %s: %w", model, advisory))
@@ -979,7 +982,7 @@ turn:
 		// calls, so neither the model (convertMessages drops it) nor the client
 		// ever sees a half answer.
 		if cerr != nil && len(asst.Parts) == 0 && ctx.Err() == nil && !steerWasForced(askCtx, ctx) {
-			remedied, advisory := e.recoverStream(ctx, h, model, cerr, &sizeFolds, &rateWaits)
+			remedied, advisory := e.recoverStream(ctx, h, model, cerr, &sizeFolds, &rateWaits, &transientWaits)
 			switch {
 			case remedied:
 				continue
@@ -1284,7 +1287,7 @@ const maxSizeFolds = 4
 // the history is folded into a summary, up to maxSizeFolds times per run of
 // refusals. Anything else is left fatal. It reports whether the caller should
 // retry the step, and an error explaining what to change when no retry can help.
-func (e *Engine) recoverStream(ctx context.Context, h core.Host, model string, streamErr error, sizeFolds *int, rateWaits *int) (bool, error) {
+func (e *Engine) recoverStream(ctx context.Context, h core.Host, model string, streamErr error, sizeFolds *int, rateWaits *int, transientWaits *int) (bool, error) {
 	// A TPM/RPM window is a minute wide, so several waits are what actually
 	// finishes a long turn against a metered gateway. The budget is per turn: a
 	// model that is truly out of quota fails in minutes, not silently forever.
@@ -1292,6 +1295,13 @@ func (e *Engine) recoverStream(ctx context.Context, h core.Host, model string, s
 	if maxRateWaits <= 0 {
 		maxRateWaits = 5
 	}
+	// Too many calls in one run of transient faults is a provider outage, not a
+	// slow reply: the turn explains what happened instead of waiting forever.
+	maxTransientWaits := e.cfg.Limits.TransientWaits
+	if maxTransientWaits == 0 {
+		maxTransientWaits = 8
+	}
+	// Negative means the caller explicitly turned transient waits off.
 	// The refusal usually arrives as an HTTP error, but a gateway that answers
 	// 200 and then rejects inside the stream gives only a message. Both are worth
 	// a second attempt, so the body is read either way.
@@ -1308,17 +1318,28 @@ func (e *Engine) recoverStream(ctx context.Context, h core.Host, model string, s
 	// failure does. Each family below folds the same way: a summary and a
 	// retry. Missing one is what left a long turn dead at 100% ctx with only
 	// the /compact hint to show for it.
+	// A cancelled context is the person pressing stop or the turn clock running
+	// out: never wait on those. Everything else is classified below, and hard
+	// errors (401/403/400 bad request) simply match no remedy and stay fatal.
+	if ctx.Err() != nil {
+		return false, nil
+	}
 	oversized := looksOversized(status, body)
 	rateLimited := status == 429 ||
 		strings.Contains(body, "rate limit") || strings.Contains(body, "tpm") ||
 		strings.Contains(body, "rpm") || strings.Contains(body, "too many requests")
-	if !rateLimited && !oversized {
+	// Only a gateway fault or a transport-level failure can be transient: a
+	// 4xx refusal about the request itself must never get a body-keyword retry.
+	transient := status == 408 || status >= 500 ||
+		((status == 0 || status == 429) && isTransientStreamError(status, body, streamErr))
+	if !rateLimited && !oversized && !transient {
 		return false, nil
 	}
-	// A rate limit says nothing about whether the prompt fits: the window opens
-	// again on its own, while a summary would only lose detail. Gateways that
-	// never send Retry-After ("TPM limit reached" with no header) are the common
-	// case, so the wait grows here: 10s, 20s, 40s, 80s, 90s.
+	if rateLimited && oversized {
+		// A 429 whose body mentions length is still a clock problem, not a
+		// content problem: do not fold the history for a window that will open.
+		rateLimited, oversized = true, false
+	}
 	if rateLimited && !oversized {
 		if *rateWaits >= maxRateWaits {
 			return false, fmt.Errorf("%w — 限流退避 %d 次（累计约 3 分钟）后仍被拒绝：该网关的每分钟额度撑不起这个回合，请改用额度更高的模型、缩短提问或稍后再试",
@@ -1353,20 +1374,79 @@ func (e *Engine) recoverStream(ctx context.Context, h core.Host, model string, s
 			return false, ctx.Err()
 		}
 	}
-	if *sizeFolds >= maxSizeFolds {
-		return false, nil
+	if oversized {
+		if *sizeFolds >= maxSizeFolds {
+			return false, nil
+		}
+		*sizeFolds++
+		h.Emit(core.EvNotice, map[string]any{"level": "warn",
+			"message": fmt.Sprintf("上下文受限，正在压缩后重试…（%d/%d）", *sizeFolds, maxSizeFolds)})
+		compacted, err := e.compact(ctx, h, model)
+		if err != nil {
+			return false, fmt.Errorf("%w — 自动压缩失败：%s", streamErr, err.Error())
+		}
+		if !compacted {
+			return false, fmt.Errorf("%w — 没有更早的内容可压缩：请在配置的 providers.<id>.models[].context 填写该模型的真实上下文窗口，或缩短上一条提问", streamErr)
+		}
+		return true, nil
 	}
-	*sizeFolds++
-	h.Emit(core.EvNotice, map[string]any{"level": "warn",
-		"message": fmt.Sprintf("上下文受限，正在压缩后重试…（%d/%d）", *sizeFolds, maxSizeFolds)})
-	compacted, err := e.compact(ctx, h, model)
-	if err != nil {
-		return false, fmt.Errorf("%w — 自动压缩失败：%s", streamErr, err.Error())
+	// A timeout or a dropped stream is a clock/network problem, not a bad prompt:
+	// wait and re-ask the same request instead of killing the turn. The pause
+	// doubles (5s, 10s, 20s, ...) up to a minute so an overloaded gateway gets
+	// room to recover without burning the whole turn budget in a tight loop.
+	if *transientWaits >= maxTransientWaits {
+		return false, fmt.Errorf("%w — 模型超时/断连重试 %d 次后仍未恢复，请稍后再试或换一个模型",
+			streamErr, *transientWaits)
 	}
-	if !compacted {
-		return false, fmt.Errorf("%w — 没有更早的内容可压缩：请在配置的 providers.<id>.models[].context 填写该模型的真实上下文窗口，或缩短上一条提问", streamErr)
+	*transientWaits++
+	base := e.cfg.Limits.TransientWait
+	if base <= 0 {
+		base = 5 * time.Second
 	}
-	return true, nil
+	wait := base * time.Duration(1<<(*transientWaits-1))
+	if wait > time.Minute {
+		wait = time.Minute
+	}
+	h.Emit(core.EvNotice, map[string]any{
+		"level":   "warn",
+		"message": fmt.Sprintf("模型暂时不可用（超时或连接中断），%s 后第 %d/%d 次重试…", wait, *transientWaits, maxTransientWaits),
+	})
+	select {
+	case <-time.After(wait):
+		return true, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+// isTransientStreamError reports a timeout, idle stream, dropped connection, or
+// 408/5xx gateway fault that a later request can recover from.
+func isTransientStreamError(status int, body string, err error) bool {
+	if status == 408 || status >= 500 {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	for _, s := range []string{
+		"timeout", "timed out", "deadline exceeded",
+		"connection reset", "connection refused", "broken pipe",
+		"unexpected eof", "eof", "stream went idle", "produced no output",
+		"stream closed", "connection closed", "temporarily unavailable",
+		"service unavailable", "bad gateway", "gateway timeout",
+		"内部错误", "网关超时", "连接中断", "连接重置",
+	} {
+		if strings.Contains(body, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // looksOversized reads a refused request's body (lower-cased) and status and

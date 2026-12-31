@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Download, EyeOff, ImagePlus, KeyRound, RefreshCw, RotateCcw, RotateCw, Server, Trash2 } from "lucide-react";
 import { btn, btnGhost, btnOutline, btnPrimary, cn, inputCls, panelCls, Pill, Switch } from "./ui";
-import { api, getToken } from "@/lib/api";
+import { api, getBase, getToken } from "@/lib/api";
+import { APP_VERSION } from "@/lib/appVersion";
 import {
   ambientClose,
   ambientCollapse,
@@ -59,6 +60,7 @@ export function SettingsPanel() {
   const project = useStore((s) => s.project);
   const serverUp = useStore((s) => s.serverUp);
   const connectionBase = useStore((s) => s.connectionBase);
+  const notConfigured = !connectionBase;
   const boot = useStore((s) => s.boot);
   const clearToken = useStore((s) => s.clearToken);
   const toast = useStore((s) => s.toast);
@@ -504,10 +506,18 @@ export function SettingsPanel() {
       <div className={cn(panelCls, "space-y-2 px-3 py-2.5")}>
         <div className="flex items-center gap-2 text-[12px]">
           <span className="text-faint">{t("common.version")}</span>
-          <span className="font-mono text-fg">{version || "—"}</span>
-          <Pill tone={serverUp ? "ok" : "err"} className="ml-auto">
-            {serverUp ? t("common.connected") : t("common.error")}
-          </Pill>
+          <span className="font-mono text-fg">
+            {notConfigured ? APP_VERSION : version || "—"}
+          </span>
+          {!notConfigured ? (
+            <Pill tone={serverUp ? "ok" : "err"} className="ml-auto">
+              {serverUp ? t("common.connected") : t("common.error")}
+            </Pill>
+          ) : (
+            <span className="ml-auto text-[10.5px] text-faint">
+              {t("settings.versionNotConfigured")}
+            </span>
+          )}
         </div>
         {project ? (
           <div className="flex items-center gap-2 text-[12px]">
@@ -545,7 +555,7 @@ export function SettingsPanel() {
         ) : null}
       </div>
 
-      <UpdateSection />
+      {!notConfigured ? <UpdateSection /> : null}
 
       {!serverUp ? (
         <p className="rounded-[10px] border border-err/40 bg-err-soft px-3 py-2 text-[11.5px] leading-relaxed text-err">

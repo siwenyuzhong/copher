@@ -56,6 +56,7 @@ func stalledHarness(t *testing.T, idle time.Duration) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.cfg.Limits.StreamIdleTimeout = idle
+	h.cfg.Limits.TransientWaits = -1 // a permanently stalled provider must still be cut, not retried
 	h.cfg.Limits.TurnTimeout = 30 * time.Second
 	p := &stalledProvider{}
 	h.reg.Register(p, config.Provider{
