@@ -254,6 +254,9 @@ func backgroundRead(ctx context.Context, env *Env, a backgroundInput) (Result, e
 		fmt.Fprintf(&out, "\n\n... (%d bytes no longer kept) ...\n", dropped)
 	}
 	fmt.Fprintf(&out, "\ncursor %d, %s", next, backgroundState(b))
+	if readAt := b.ReadAt(); !readAt.IsZero() {
+		fmt.Fprintf(&out, ", resultReadAt %s", readAt.Format(time.RFC3339Nano))
+	}
 	if state == shell.BgRunning {
 		out.WriteString("\nStill running. Read again with this cursor, or wait longer.")
 	} else if b.TaskKind == shell.TaskWait {

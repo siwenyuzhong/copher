@@ -28,7 +28,7 @@ import (
 // appVersion is the version stamped into the window title and the `?v=` cache
 // buster. Keep it in sync with the root module's version; there is deliberately
 // no import from the root module so this stays an independent build.
-const appVersion = "1.10.18"
+const appVersion = "1.10.21"
 
 func main() {
 	// Resolve the app's own state directory before anything else: every file
@@ -351,15 +351,17 @@ func loadingHTML(name string) string {
 	t := themePalette(name)
 	return fmt.Sprintf(`<!doctype html><html lang="zh-CN" data-theme="%s"><head><meta charset="utf-8">
 <title>Copher</title><style>
-:root{--c-canvas:%s;--c-surface:%s;--c-line:%s;--c-fg:%s;--c-muted:%s;--c-accent:%s;--c-accent-soft:%s}
+:root{--c-canvas:%s;--c-surface:%s;--c-line:%s;--c-fg:%s;--c-muted:%s;--c-accent:%s;--c-accent-soft:%s;--logo-tile:#12151a;--logo-line:#2f353f;--logo-c:#5b8cff;--logo-dot:#40c483}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%%;background:var(--c-canvas);color:var(--c-fg);font:14px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;transition:background-color .2s ease,color .2s ease}
-.wrap{height:100%%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding-top:28px}
+.wrap{height:100%%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;transform:translateY(-40px)}
+.logo{display:block;width:64px;height:64px;filter:drop-shadow(0 6px 18px rgb(0 0 0 / .28));animation:pop .5s cubic-bezier(.34,1.56,.64,1) both}
 .progress{position:relative;width:min(360px,60vw);height:6px;border-radius:999px;background:var(--c-line);overflow:hidden}
 .progress::after{content:"";position:absolute;inset:0 auto 0 0;width:40%%;border-radius:999px;background:linear-gradient(90deg,transparent,var(--c-accent),transparent);animation:slide 1.5s ease-in-out infinite}
 .label{color:var(--c-muted);letter-spacing:.04em;font-size:13px}
 @keyframes slide{0%%{transform:translateX(-100%%)}100%%{transform:translateX(350%%)}}
-</style></head><body><div class="wrap"><div class="progress" role="progressbar" aria-label="正在启动 Copher"></div><div class="label">正在启动 Copher…</div></div></body></html>`,
+@keyframes pop{0%%{opacity:0;transform:scale(.55)}100%%{opacity:1;transform:scale(1)}}
+</style></head><body><div class="wrap"><svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="15" fill="var(--logo-tile)"/><rect x="4.5" y="4.5" width="55" height="55" rx="12" fill="none" stroke="var(--logo-line)" stroke-width="3"/><path d="M29 22a11 11 0 1 0 0 20" fill="none" stroke="var(--logo-c)" stroke-width="7" stroke-linecap="round"/><circle cx="42" cy="32" r="4.5" fill="var(--logo-dot)"/></svg><div class="progress" role="progressbar" aria-label="正在启动 Copher"></div><div class="label">正在启动 Copher…</div></div></body></html>`,
 		t.Name, t.Canvas, t.Surface, t.Line, t.Fg, t.Muted, t.Accent, t.AccentSoft)
 }
 

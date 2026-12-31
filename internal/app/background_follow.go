@@ -181,30 +181,100 @@ func (f *backgroundFollow) decide(sessionID string, act *session.Actor) bool {
 	f.mu.Unlock()
 	f.stopWatch(w)
 
-	// A task that finished while the conversation was already idle has no
-	// "后台执行" hand-off to resolve: somebody asked for background execution
-	// and walked away, and the notice is the terminal state. Only follow up on
-	// a hand-off turn that ended without a conclusion.
-	if isHandoffTurn(act.Messages()) && !turnConcluded(act.Messages()) {
-		f.prompt(sessionID, act, pending)
+	// Only ask for a conclusion about tasks whose output nobody has read yet.
+	// A task the agent read and answered about is already concluded, whatever
+	// wording it used ("构建成功", "继续等", "已处理" ...) — matching phrases in
+	// the answer was the source of both false follow-ups and missed ones.
+	unread := unreadTasks(act.Messages(), pending)
+	if len(unread) > 0 {
+		f.prompt(sessionID, act, unread)
 	}
 	return true
 }
 
-// isHandoffTurn reports whether the last assistant answer handed work off to
-// the background instead of reporting a result. Only such a turn owes the
-// person a conclusion once the task ends.
-func isHandoffTurn(msgs []*core.Message) bool {
+// unreadTasks filters out tasks whose finished output has already been read
+// with `background op=read`. The tool's read result carries resultReadAt only
+// after the task ended, so a read while it was still running does not count.
+func unreadTasks(msgs []*core.Message, tasks []shell.BackgroundInfo) []shell.BackgroundInfo {
+	read := map[string]bool{}
+	// A model that already reported the build from another source (a shell
+	// `cat` of the log, a CI API, a tool result mentioning the label) has
+	// concluded the task even without calling background op=read.
+	tail := ""
 	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
-		if m.Role != core.RoleAssistant {
+		if msgs[i].Role == core.RoleAssistant {
+			if text := strings.TrimSpace(msgs[i].Text()); text != "" {
+				tail = text
+				break
+			}
+		}
+	}
+	for _, m := range msgs {
+		for _, part := range m.Parts {
+			if part.Tool == nil || part.Tool.Name != "background" || part.Type != core.PartTool {
+				continue
+			}
+			if !strings.Contains(part.Tool.RawInput, `"op":"read"`) &&
+				!strings.Contains(part.Tool.RawInput, `"op": "read"`) {
+				continue
+			}
+			if !strings.Contains(part.Tool.Output, "resultReadAt ") {
+				continue
+			}
+			readAny := false
+			for _, t := range tasks {
+				if strings.Contains(part.Tool.RawInput, t.ID) || strings.Contains(part.Tool.Output, t.ID) {
+					read[t.ID] = true
+					readAny = true
+				}
+			}
+			// A read of the newest task without naming its id still closes the
+			// loop for that one task; it cannot stand in for other tasks.
+			if len(tasks) == 1 && !readAny {
+				read[tasks[0].ID] = true
+			}
+		}
+	}
+	var out []shell.BackgroundInfo
+	for _, t := range tasks {
+		if read[t.ID] {
 			continue
 		}
-		text := strings.TrimSpace(m.Text())
-		if text == "" {
+		// If the last assistant answer already contains a concrete outcome
+		// for this task — its id or label plus a result word — do not ask again.
+		if tail != "" && mentionsOutcome(tail, t) {
 			continue
 		}
-		return isHandoff(text)
+		out = append(out, t)
+	}
+	return out
+}
+
+// mentionsOutcome reports whether the answer already says how a task ended,
+// as opposed to saying "继续等" / "后台执行" while still waiting for it.
+func mentionsOutcome(answer string, t shell.BackgroundInfo) bool {
+	lower := strings.ToLower(answer)
+	names := []string{t.ID}
+	if t.Label != "" {
+		names = append(names, t.Label)
+	}
+	named := false
+	for _, n := range names {
+		if n != "" && strings.Contains(lower, strings.ToLower(n)) {
+			named = true
+			break
+		}
+	}
+	if !named {
+		return false
+	}
+	for _, word := range []string{
+		"成功", "失败", "完成", "结束", "报错", "错误", "exit code", "succeeded",
+		"failed", "finished", "passed", "built", "completed",
+	} {
+		if strings.Contains(lower, word) {
+			return true
+		}
 	}
 	return false
 }
@@ -257,47 +327,6 @@ func (f *backgroundFollow) close() {
 	for _, w := range ws {
 		f.stopWatch(w)
 	}
-}
-
-// turnConcluded reports whether the conversation's latest assistant answer
-// already concluded the work, as opposed to ending on a "后台执行" hand-off.
-//
-// The follow-up exists for the hand-off case: the agent started a build in the
-// background, told the person "后台执行，稍后看结果", and ended its turn. When the
-// command later finishes, the person needs a new turn that reads the output and
-// reports the outcome. If the latest answer is already a real conclusion —
-// whether it came from reading the task or from the person asking "继续" —
-// sending "后台任务已结束…请读取输出并给出结论" underneath it is noise.
-func turnConcluded(msgs []*core.Message) bool {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
-		if m.Role != core.RoleAssistant {
-			continue
-		}
-		text := strings.TrimSpace(m.Text())
-		if text == "" {
-			continue
-		}
-		return !isHandoff(text)
-	}
-	return false
-}
-
-// isHandoff recognizes a model answer that explicitly left the work running in
-// the background. This is the exact case where the person is still waiting for
-// a conclusion and a follow-up turn is wanted.
-func isHandoff(text string) bool {
-	lower := strings.ToLower(strings.TrimSpace(text))
-	for _, phrase := range []string{
-		"后台执行", "后台运行", "后台进行", "已经在后台", "已放到后台", "已放入后台",
-		"放到后台", "放后台", "后台打包", "后台构建", "稍后", "等待构建",
-		"in the background", "backgrounded", "will report", "waiting for",
-	} {
-		if strings.Contains(lower, strings.ToLower(phrase)) {
-			return true
-		}
-	}
-	return false
 }
 
 // backgroundFollowPrompt builds the bubble the person sees and the instruction

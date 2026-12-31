@@ -16,10 +16,19 @@ func TestLoadingHTMLUsesThemedProgressBar(t *testing.T) {
 			`--c-accent:` + want.Accent,
 			`class="progress" role="progressbar"`,
 			`正在启动 Copher…`,
+			`class="logo"`,
+			`stroke="var(--logo-c)"`,
+			`transform:translateY(-40px)`,
 		} {
 			if !strings.Contains(html, s) {
 				t.Errorf("loadingHTML(%q) missing %s", name, s)
 			}
+		}
+		// 图标必须在进度条上方：HTML 里 logo 排在前，视觉上就是进度条上方那枚图标。
+		logoAt := strings.Index(html, `class="logo"`)
+		progressAt := strings.Index(html, `class="progress"`)
+		if logoAt < 0 || progressAt < 0 || logoAt > progressAt {
+			t.Errorf("loadingHTML(%q) should render the logo above the progress bar", name)
 		}
 		if strings.Contains(html, "spinner") {
 			t.Errorf("loadingHTML(%q) still contains the old spinner", name)

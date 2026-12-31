@@ -105,23 +105,39 @@ func testMessage(role, text string) *core.Message {
 	return &core.Message{Role: role, Parts: []*core.Part{{Type: core.PartText, Text: text}}}
 }
 
-func TestTurnConcludedDistinguishesHandoffFromAnswer(t *testing.T) {
-	handoff := []*core.Message{
-		testMessage(core.RoleUser, "打包"),
-		testMessage(core.RoleAssistant, "已经在后台执行打包，完成后会报告结果。"),
+func testToolMessage(toolName, input, output string) *core.Message {
+	return &core.Message{Role: core.RoleAssistant, Parts: []*core.Part{
+		{Type: core.PartTool, Tool: &core.ToolPart{Name: toolName, RawInput: input, Output: output}},
+	}}
+}
+
+// A task whose finished output was read with background op=read is already
+// concluded, no matter how the assistant phrased its final answer.
+func TestUnreadTasksIgnoresAlreadyReadResults(t *testing.T) {
+	tasks := []shell.BackgroundInfo{
+		{ID: "bg5", State: "finished"},
+		{ID: "bg6", State: "failed"},
 	}
-	if turnConcluded(handoff) {
-		t.Fatal("a 后台执行 hand-off must not count as a conclusion")
+	msgs := []*core.Message{
+		testToolMessage("background", `{"op":"read","id":"bg5"}`,
+			"build ok\ncursor 42, finished, resultReadAt 2026-12-31T01:02:03Z"),
+		testMessage(core.RoleAssistant, "构建刚开始 52 秒，继续等："),
 	}
-	if !isHandoffTurn(handoff) {
-		t.Fatal("a 后台执行 hand-off must be recognized as a hand-off")
+	unread := unreadTasks(msgs, tasks)
+	if len(unread) != 1 || unread[0].ID != "bg6" {
+		t.Fatalf("unread = %+v, want only bg6", unread)
 	}
-	concluded := append(handoff, testMessage(core.RoleAssistant, "打包成功，DMG 已生成：copher-1.10.17.dmg"))
-	if !turnConcluded(concluded) {
-		t.Fatal("a real build result must count as a conclusion")
+}
+
+// A read while the task was still running must not count as concluding it.
+func TestUnreadTasksRequiresFinishedRead(t *testing.T) {
+	tasks := []shell.BackgroundInfo{{ID: "bg5", State: "finished"}}
+	msgs := []*core.Message{
+		testToolMessage("background", `{"op":"read","id":"bg5"}`,
+			"partial\ncursor 12, running\nStill running. Read again with this cursor, or wait longer."),
 	}
-	if isHandoffTurn(concluded) {
-		t.Fatal("a build result must not be treated as a hand-off")
+	if got := unreadTasks(msgs, tasks); len(got) != 1 {
+		t.Fatalf("a read of a running task counted as a conclusion: %+v", got)
 	}
 }
 
@@ -138,10 +154,11 @@ func TestBackgroundFollowSkipsWhenAlreadyConcluded(t *testing.T) {
 	if err := act.WaitIdle(wctx); err != nil {
 		t.Fatal(err)
 	}
-	// The fake provider's final answer is a normal text reply, i.e. a conclusion.
-	if !turnConcluded(act.Messages()) {
-		t.Fatal("the fake provider's reply should count as a conclusion")
-	}
+	// The finished task's output was already read and reported by the model.
+	act.AppendMessage(testToolMessage("background", `{"op":"read","id":"bg5"}`,
+		"build ok\ncursor 42, finished, resultReadAt 2026-12-31T01:02:03Z"))
+	act.AppendMessage(testMessage(core.RoleAssistant, "打包成功，DMG 已生成"))
+
 	f := newBackgroundFollow(a.Sessions, a.Log)
 	defer f.close()
 	f.note(sessionID, shell.BackgroundInfo{ID: "bg5", Label: "mygo build", State: "finished"})
@@ -152,24 +169,11 @@ func TestBackgroundFollowSkipsWhenAlreadyConcluded(t *testing.T) {
 	}
 }
 
-// A "后台执行" hand-off with no conclusion is exactly when the follow-up is
-// wanted, and one bubble should cover every task collected for that session.
+// A hand-off that ended with "继续等" and no read of the finished output is
+// exactly when the follow-up is wanted, and one bubble should cover every task.
 func TestBackgroundFollowWakesHandoffSession(t *testing.T) {
 	a, sessionID, act := newFollowSession(t)
-	ctx := context.Background()
-	// Drive a hand-off turn through the real actor: the engine's synthetic
-	// hand-off line is what the transcript's last assistant answer looks like.
-	if err := act.Prompt(ctx, core.Prompt{Text: "本回合还没有执行任何工具，只输出了文字说明。后台执行，稍后报告结果。"}); err != nil {
-		t.Fatal(err)
-	}
-	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := act.WaitIdle(wctx); err != nil {
-		t.Fatal(err)
-	}
-	if !isHandoffTurn(act.Messages()) {
-		t.Fatalf("expected a hand-off answer, got: %q", act.Messages()[len(act.Messages())-1].Text())
-	}
+	act.AppendMessage(testMessage(core.RoleAssistant, "构建刚开始 52 秒，继续等："))
 
 	f := newBackgroundFollow(a.Sessions, a.Log)
 	defer f.close()

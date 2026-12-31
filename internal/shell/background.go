@@ -77,6 +77,7 @@ type Background struct {
 	kind     ExitKind
 	detail   string    // the error text, when the command failed on its own
 	finished time.Time // zero until the command is reaped
+	readAt   time.Time // zero until the finished result is read with the background tool
 	killed   bool      // set before the kill, so the reaper can tell it from a timeout
 	ch       chan struct{}
 
@@ -125,6 +126,10 @@ type BackgroundInfo struct {
 	Detail     string    `json:"detail,omitempty"`
 	StartedAt  time.Time `json:"startedAt"`
 	FinishedAt time.Time `json:"finishedAt,omitempty"`
+	// ReadAt is when the finished output was last read with the background tool.
+	// Zero means nobody has read the result yet; it is the signal that decides
+	// whether a finished task still owes the person a conclusion.
+	ReadAt time.Time `json:"readAt,omitempty"`
 }
 
 // Backgrounds holds the detached commands of every conversation. It outlives a
@@ -395,7 +400,19 @@ func (b *Background) Read(cursor int64, max int) (text string, next, dropped int
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	text, next, dropped = b.out.read(cursor, max)
+	// A read of a finished result is what closes the loop with the person: the
+	// follow-up only asks about tasks whose output nobody has looked at yet.
+	if b.state != BgRunning {
+		b.readAt = time.Now().UTC()
+	}
 	return text, next, dropped, b.state
+}
+
+// ReadAt reports when the finished result was last read, zero if never.
+func (b *Background) ReadAt() time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.readAt
 }
 
 // Bytes reports how much of the command's output the ring still holds.
@@ -461,6 +478,7 @@ func (b *Background) Info() BackgroundInfo {
 		Detail:     b.detail,
 		StartedAt:  b.Started,
 		FinishedAt: b.finished,
+		ReadAt:     b.readAt,
 	}
 }
 
