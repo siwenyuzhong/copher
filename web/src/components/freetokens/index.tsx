@@ -50,9 +50,6 @@ const CSS = `
 .ft-btn.danger:disabled,.ft-btn.danger.off{opacity:.4;cursor:default;filter:grayscale(1)}
 .ft-btn.small{padding:3px 9px;font-size:12px}
 .ft-btn.danger:hover:not(:disabled){background:color-mix(in srgb,var(--ft-err) 85%,#000)}
-[data-theme="monokai"] .ft-root .ft-btn{color:#fff}
-[data-theme="monokai"] .ft-root .ft-btn:not(.secondary):not(.danger){background:color-mix(in srgb,var(--ft-accent) 50%,var(--ft-panel))}
-[data-theme="monokai"] .ft-root .ft-btn:hover:not(:disabled):not(.secondary):not(.danger){background:color-mix(in srgb,var(--ft-accent) 62%,var(--ft-panel))}
 .ft-field{border:1px solid var(--ft-line);border-radius:6px;padding:7px 10px;font-size:13px;background:var(--ft-panel);color:var(--ft-text)}
 .ft-field:focus{outline:2px solid color-mix(in srgb,var(--ft-accent) 40%,transparent);outline-offset:0;border-color:var(--ft-accent)}
 .ft-select{position:relative;display:inline-flex}

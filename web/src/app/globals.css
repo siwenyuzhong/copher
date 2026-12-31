@@ -1021,9 +1021,12 @@ html[data-desktop-native] .sidebar-top {
 /* Monokai：Sublime 那套底色 #272822 与四色分工（粉=关键字、黄=字符串、紫=数字、
    青=类型、绿=函数）。它不是一个"深色主题的近亲"，代码配色才是它的本体，所以下面
    另给一组 --c-code-*：代码块按 Monokai 自己的映射走，不跟着界面的令牌将就。
-   界面这边把强调色给了青（#66d9ef）而不是粉：粉在这套里已经预订给"报错"，一个
-   青色的按钮和一行红字同时出现时，人才分得清哪个是提示、哪个是坏了。 */
+   界面这边不跟着 Monokai 的四色走：按钮/选中/圆点这类语义色一旦换成黄绿、粉红，
+   就会和别的主题同一个位置长得不一样（"护眼主题下颜色都变了"）。所以界面语义
+   令牌与 dark 同色（见下面那组 --c-accent / --c-ok / --c-warn / --c-err），
+   monokai 只保留底色与代码高亮。 */
 [data-theme="monokai"] {
+  --wallpaper-veil-rgb: 39 40 34;
   --c-canvas: #1d1e19;
   --c-surface: #272822;
   --c-raised: #33342c;
@@ -1036,18 +1039,17 @@ html[data-desktop-native] .sidebar-top {
   --c-faint: #8b8d7a;
   --c-group: #c6c7b6;
   --c-group-bg: rgb(198 199 182 / 0.08);
-  --c-accent: #66d9ef;
-  --c-accent-hover: #8ce6f7;
-  /* 亮青底配白字对比不足（约 1.9:1），配近黑的深字才压得住 */
-  --c-accent-fg: #17180f;
-  --c-accent-soft: rgb(102 217 239 / 0.16);
-  --c-ok: #a6e22e;
-  --c-ok-soft: rgb(166 226 46 / 0.12);
-  --c-sheen-text: #ffffff;
-  --c-warn: #e6db74;
-  --c-err: #f92672;
-  --c-err-soft: rgb(249 38 114 / 0.16);
-  --c-user: #2f3630;
+  --c-accent: #5b8cff;
+  --c-accent-hover: #78a1ff;
+  --c-accent-fg: #ffffff;
+  --c-accent-soft: rgb(91 140 255 / 0.14);
+  --c-ok: #40c483;
+  --c-ok-soft: rgb(64 196 131 / 0.12);
+  --c-sheen-text: #f2f6ff;
+  --c-warn: #e0a63f;
+  --c-err: #ef6060;
+  --c-err-soft: rgb(239 96 96 / 0.12);
+  --c-user: #1d2431;
   --c-zone-b: var(--c-surface);
   color-scheme: dark;
 
