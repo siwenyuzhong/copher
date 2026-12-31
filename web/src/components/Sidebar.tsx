@@ -24,6 +24,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { cn, Spin } from "./ui";
+import { APP_VERSION } from "@/lib/appVersion";
 import { AnchoredPopover } from "./AnchoredPopover";
 import { ConfirmPopover } from "./ConfirmPopover";
 import { SessionRow } from "./sidebarSessionRow";
@@ -488,15 +489,15 @@ export function Sidebar() {
             {goldBadge}
           </span>
         ) : (
-          // 没填徽章时不渲染金标，只留一句低调的引导：这行的信息价值在于"这里能设置"，
-          // 描边 + faint 字色让它待在名字旁边而不抢走品牌行的注意力。
+          // 没填徽章时不渲染金标，改显示版本号：这行本来就该告诉人当前是哪一版，
+          // 清空徽章后至少还能看到版本。保留与金标同位的描边字牌，点击去设置里填徽章。
           <button
             type="button"
             onClick={() => setPanel(panel === "settings" ? (welcomePersistent ? "welcome" : null) : "settings")}
             title={t("settings.goldBadgeHint")}
-            className="shrink-0 -translate-y-[2px] rounded-[4px] border border-dashed border-line px-1.5 py-[3px] text-[10px] leading-none text-faint transition-colors hover:border-line-strong hover:text-fg"
+            className="shrink-0 -translate-y-[2px] rounded-[4px] border border-dashed border-line px-1.5 py-[3px] font-mono text-[10px] leading-none text-faint transition-colors hover:border-line-strong hover:text-fg"
           >
-            {t("sidebar.goldBadgeUnset")}
+            {APP_VERSION ? `v${APP_VERSION}` : t("sidebar.goldBadgeUnset")}
           </button>
         )}
       </div>
