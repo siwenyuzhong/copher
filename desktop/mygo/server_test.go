@@ -48,16 +48,21 @@ func TestStartSidecar(t *testing.T) {
 	if started.Port != testPort {
 		t.Fatalf("port = %d, want %d", started.Port, testPort)
 	}
-	// URL must carry the token in the fragment, never the query.
+	// The main window's URL must NOT carry a token: the app signs in with its
+	// own account, so the page must land on the login gate. The wake window
+	// keeps the fragment token (see tokenURL).
 	url := started.URL()
-	if !strings.Contains(url, "#token="+settings.Token) {
-		t.Fatalf("URL missing fragment token: %s", url)
-	}
-	if strings.Contains(url, "?token=") {
-		t.Fatalf("token leaked into query: %s", url)
+	if strings.Contains(url, "token=") {
+		t.Fatalf("main URL should not carry a token: %s", url)
 	}
 	if !strings.Contains(url, "?v="+appVersion) {
 		t.Fatalf("URL missing cache buster: %s", url)
+	}
+	if !strings.Contains(url, "shell=mygo") {
+		t.Fatalf("URL missing shell marker: %s", url)
+	}
+	if !strings.Contains(started.tokenURL(), "#token="+settings.Token) {
+		t.Fatalf("tokenURL missing fragment token: %s", started.tokenURL())
 	}
 
 	// /healthz must answer without the token (as the Tauri shell expects).

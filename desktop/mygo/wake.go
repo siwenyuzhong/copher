@@ -72,9 +72,11 @@ func newWakeController(store SettingsStore, main *mygo.Window, sidecar *startedS
 }
 
 // ambientURL puts the ambient page marker before the token fragment, so the
-// wake window renders WakeBar rather than the full application.
+// wake window renders WakeBar rather than the full application. Unlike the
+// main window, the wake page has no login gate: it calls /api/ambient/*, so it
+// keeps the master token in the fragment.
 func (c *wakeController) ambientURL(page string) string {
-	u := c.sidecar.URL()
+	u := c.sidecar.tokenURL()
 	if i := strings.IndexByte(u, '#'); i >= 0 {
 		return u[:i] + "&ambient=" + url.QueryEscape(page) + u[i:]
 	}

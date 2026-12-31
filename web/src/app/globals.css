@@ -359,6 +359,10 @@ html[data-wallpaper-a] header[data-wallpaper-zone="a"].wallpapered::after {
 html[data-desktop-native] .topbar-safe {
   --topbar-safe-left: 78px;
   padding-left: var(--topbar-safe-left);
+  /* MyGo 壳的窗口拖动只看 CSS 自定义属性 --app-region（Tauri 看 data-tauri-drag-region）。
+     顶栏是整窗唯一的拖动带：我的修复前这条只在 html[data-mygo] 下才给，Tauri 壳
+     与没有 data-mygo 的页面就完全拖不动窗口。挂到 desktop-native 上两端都生效。 */
+  --app-region: drag;
 }
 
 html[data-desktop-native][data-window-fullscreen] .topbar-safe {
@@ -1499,6 +1503,23 @@ html[data-desktop-native] .sidebar-top {
 
 .anim-rise {
   animation: rise 0.24s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+/* 用户设置二级页：固定在视口里，但横向居中于 B 区（对话列），不是整个窗口——
+   B 区的左缘是 --sidebar-w（A 区右缘），宽度是 --chat-col-w（page.tsx 实测写入
+   root）。窄屏没有 B 区这一列（对话列铺满整窗），退回 50% 居中。
+   用 fixed 而不是 absolute：它要浮在整个应用页面之上（A 区是 overflow-hidden），
+   又不像全屏遮罩那样跨 A/B 两区。 */
+.profile-modal {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+@media (min-width: 768px) {
+  .profile-modal {
+    left: calc(var(--sidebar-w, 260px) + var(--chat-col-w, 0px) / 2);
+    top: 50%;
+    transform: translate(-50%, -50%);
+  }
 }
 .anim-fade {
   animation: fade 0.2s ease both;

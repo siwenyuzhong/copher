@@ -273,6 +273,24 @@ func (s *SQLite) migrate() error {
 			hash       TEXT NOT NULL,
 			PRIMARY KEY(project_id, repo_root, hash)
 		)`,
+		// Copher 自己的账号体系（不对接第三方）。users 是一张用户名表，user_sessions
+		// 是登录后签发的一枚长寿命 token，一个月后过期。见 internal/store/auth.go。
+		`CREATE TABLE IF NOT EXISTS users (
+			id            TEXT PRIMARY KEY,
+			username      TEXT NOT NULL UNIQUE,
+			password_hash TEXT NOT NULL,
+			avatar        TEXT NOT NULL DEFAULT '',
+			nickname      TEXT NOT NULL DEFAULT '',
+			created_at    INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS user_sessions (
+			token      TEXT PRIMARY KEY,
+			user_id    TEXT NOT NULL,
+			created_at INTEGER NOT NULL DEFAULT 0,
+			expires_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
@@ -300,6 +318,10 @@ func (s *SQLite) migrate() error {
 	// existed is a trail of local commands, which is exactly what an empty host
 	// means, so there is nothing to backfill either.
 	if err := s.ensureColumn("audit", "host", `host TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	// 昵称是后加的列：老库里的账号没有昵称，读出来为空，界面按用户名兜底。
+	if err := s.ensureColumn("users", "nickname", `nickname TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
 	// What the decision was worth after the work: who asked (agent, model), which tool

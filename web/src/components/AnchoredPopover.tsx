@@ -18,6 +18,9 @@ export function AnchoredPopover({
   width,
   className,
   placement = "auto",
+  zIndex,
+  keepOpenRefs,
+  boxRef: externalBoxRef,
 }: {
   anchorRef?: RefObject<HTMLElement | null>;
   anchorEl?: HTMLElement | null;
@@ -27,6 +30,16 @@ export function AnchoredPopover({
   className?: string;
   /** 默认 auto（下方放不下就翻到上方）；top 强制向上弹出，用于贴近面板底部的触发器。 */
   placement?: "auto" | "top";
+  /** 默认层级是 z-[100]。叠在另一定位浮层（如用户设置弹窗 z-[200]）之上时传更大
+   *  的值——类名上的 z-* 会被这里的 inline style 覆盖，所以用内联样式传。 */
+  zIndex?: number;
+  /** 视作「自己」的兄弟浮层（每个元素是那层浮层的根元素 ref）：点它们不关闭本层。
+   *  给二级菜单用的——头像菜单和「更多」菜单是两个独立 portal，点的目标落在对方
+   *  浮层里时不算「点在外面」，否则点「更多」按钮的 mousedown 会先关掉头像菜单，
+   *  二级菜单跟着卸载，click 永远到不了入口。 */
+  keepOpenRefs?: RefObject<HTMLElement | null>[];
+  /** 外部持有的浮层根元素 ref：让兄弟浮层的 keepOpenRefs 能认到这一层。 */
+  boxRef?: RefObject<HTMLDivElement | null>;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -61,6 +74,10 @@ export function AnchoredPopover({
       const target = e.target as Node;
       if (boxRef.current?.contains(target)) return;
       if (anchor?.contains(target)) return;
+      // 兄弟浮层（如「更多」二级菜单）也算自己的一部分：点它不关闭本层。
+      for (const ref of keepOpenRefs || []) {
+        if (ref.current?.contains(target)) return;
+      }
       onClose();
     };
     const onKey = (e: KeyboardEvent) => {
@@ -77,11 +94,16 @@ export function AnchoredPopover({
       window.removeEventListener("scroll", place, true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [anchor, onClose]);
+  }, [anchor, onClose, keepOpenRefs]);
 
   return createPortal(
     <div
-      ref={boxRef}
+      ref={(el) => {
+        // 内部定位用 boxRef；外部传了 boxRef 就同步给它，兄弟浮层的外点关闭监听
+        // 靠它把这一层认作「自己」。
+        boxRef.current = el;
+        if (externalBoxRef) externalBoxRef.current = el;
+      }}
       className={cn(
         "anim-rise fixed z-[100] rounded-lg border border-line bg-surface p-2 shadow-pop",
         className,
@@ -92,6 +114,7 @@ export function AnchoredPopover({
         left: pos?.left ?? -9999,
         visibility: pos ? "visible" : "hidden",
         maxWidth: "calc(100vw - 16px)",
+        ...(zIndex ? { zIndex } : {}),
       }}
       onClick={(e) => e.stopPropagation()}
     >

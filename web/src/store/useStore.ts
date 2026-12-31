@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, eventStreamURL, getToken, setToken as persistToken, setUnauthorizedHandler, getBase, setBase, clearBase, apiURL, setApiLang } from "@/lib/api";
+import { api, eventStreamURL, getToken, setToken as persistToken, setUnauthorizedHandler, getBase, setBase, clearBase, apiURL, setApiLang, isManualToken, setManualToken } from "@/lib/api";
 import { reduceEvent } from "@/lib/stream";
 import { detectLang, translate, LANG_KEY, type Key } from "@/lib/i18n";
 import { autoPreviewable } from "@/lib/filekind";
@@ -124,7 +124,14 @@ interface AppState {
   scratchWorkspace: string;
   project: string;
   bootError: string;
-  // 远程连接地址：手机端连的 copher serve 地址。桌面端为空（同源相对路径）。
+  // 登录后的账号信息（/api/auth/me）。token 登录/master token 登录时为 null，
+  // 此时 A 区底部不画用户条；只有用户名登录（自己注册的账号）才有。
+  authUser: { id: string; username: string; avatar?: string; nickname?: string } | null;
+  // 账号登录失败时服务端给的理由（用户名或密码错误……）。登录页优先显示它；
+  // bootError 在这条路径上会被 401 分支写成笼统的 unauthorized。
+  authAccountError: string;
+  // 服务端是否提供账号体系：true 时登录页显示用户名/密码表单，false 时退回旧的 token 卡片。
+  authAccounts: boolean;
   connectionBase: string;
 
   // 目录数据
@@ -272,7 +279,13 @@ interface AppState {
   boot: () => Promise<void>;
   endSplash: () => void;
   reloadWorkspace: () => Promise<void>;
-  submitToken: (t: string) => Promise<void>;
+  submitToken: (t: string, manual?: boolean) => Promise<void>;
+  // 用户名注册/登录：成功后把会话 token 经 submitToken 落库并 boot，与 token 登录同一条路。
+  registerUser: (username: string, password: string, avatar?: string) => Promise<void>;
+  loginUser: (username: string, password: string) => Promise<void>;
+  setAvatar: (avatar: string) => Promise<void>;
+  setNickname: (nickname: string) => Promise<void>;
+  logoutUser: () => Promise<void>;
   clearToken: () => void;
   // 手机端远程连接：设好 base + token 后重新 boot。桌面端不用。
   connectRemote: (base: string, token: string) => Promise<void>;
@@ -384,6 +397,28 @@ interface AppState {
 
 // ---- SSE 传输层（模块级：连接不属于 React 生命周期） ----
 let es: EventSource | null = null;
+// 用户主动在登录页选「改用 API Token 登录」时置 false 以外的标记：boot 里的
+// 「账号体系下残留 master token 要引到登录页」守卫据此放行手动粘贴的 token，
+// 否则 token 登录会被守卫立刻清掉，变成死循环。
+// 桌面壳把身份写在查询参数上（?shell=mygo），内联脚本首帧靠它给 <html> 上
+// data-mygo，品牌名「Copher Pure」/标题栏布局都由它切。页面里每次改写地址栏
+// （开/删会话、新建草稿）都只能带上自己的参数，不能把 shell 当噪音一并抹掉：
+// 之后的刷新/重载会读不到它，Copher Pure 就退回成「Copher Aide」。
+function keepShell(search = ""): string {
+  const cur = typeof location !== "undefined" ? new URLSearchParams(location.search) : null;
+  const next = new URLSearchParams(search);
+  const shell = cur?.get("shell");
+  if (shell && !next.has("shell")) next.set("shell", shell);
+  const q = next.toString();
+  return q ? `/?${q}` : "/";
+}
+
+let tokenLoginIntent = false;
+// 账号登录（用户名/密码）失败时服务端给的真实理由。boot() 的 401 分支会写
+// bootError="unauthorized"，把那句「invalid username or password」盖掉，登录页
+// 于是永远只显示泛泛的 unauthorized（或干脆什么都不显示）。这里单独留一份，
+// 由 loginUser/registerUser 写入，登录页优先读它；成功登录或换 token 登录时清空。
+let accountError = "";
 let pending: CopherEvent[] = [];
 let rafId = 0;
 let batchTimer = 0;
@@ -1423,6 +1458,7 @@ export const useStore = create<AppState>((set, get) => {
   function requireToken() {
     // 旧 token 的 SSE 会自动重连，先关掉再等重新认证。
     persistToken("");
+    setManualToken(false);
     closeMobileSSE();
     closeStream();
     set({ needsToken: true, authed: false });
@@ -1485,6 +1521,9 @@ export const useStore = create<AppState>((set, get) => {
     workspaces: [],
     project: "",
     bootError: "",
+    authUser: null,
+    authAccountError: "",
+    authAccounts: false,
     // 远程连接地址初值取 localStorage，与 token 同理：App 启动即生效，不等到 boot。
     connectionBase: getBase(),
 
@@ -1572,15 +1611,34 @@ export const useStore = create<AppState>((set, get) => {
         // 待办首页要的 awaiting 也并进这一串：过去它是 boot 末尾的 fire-and-forget，
         // ready 先翻 true、refreshMobilePermissions 读到空 awaiting 就早退，用户得等
         // SSE 或下一次心跳才看到待办，感觉就是"一直加载"。并发拉，不额外增加墙钟时间。
-        const [config, models, agents, all, views, pending] = await Promise.all([
+        const [config, models, agents, all, views, pending, me] = await Promise.all([
           api<any>("/api/config"),
           api<{ models: ModelInfo[] }>("/api/models"),
           api<AgentsPayload>("/api/agents"),
           fetchSessions(),
           apiAllTenants<{ views: SessionView[] | null }>("/api/session-views"),
           api<{ waiting: Waiting[] }>("/api/pending").catch(() => ({ waiting: [] as Waiting[] })),
+          // 账号信息：username 登录时带 user（A 区底部要显示它），token 登录时为 null。
+          // 老服务端没有这个端点，按 null 处理，不阻断 boot。
+          api<{ authenticated: boolean; accounts?: boolean; user?: { id: string; username: string; avatar?: string; nickname?: string } }>("/api/auth/me").catch(() => null),
         ]);
+        // 账号体系下，只靠一枚 master token 不算登录：桌面壳过去把 master token
+        // 塞进地址栏，页面一开门就是主人，登录页永远不出现。这里把"服务端有账号、
+        // 但这枚 token 不是会话"的情况打回登录页（并清掉它），让用户看到登录/注册。
+        // 用户在登录页主动选「改用 API Token 登录」时 tokenLoginIntent 为真，放行。
+        if (me?.accounts && !me.authenticated && !tokenLoginIntent && !isManualToken()) {
+          persistToken("");
+          setManualToken(false);
+          set({ authed: false, needsToken: true, authUser: null, authAccounts: true, bootError: "" });
+          return;
+        }
         set({
+          authUser: me?.authenticated && me.user ? me.user : null,
+          authAccounts: !!me?.accounts,
+          // 模型列表：boot 早就把 /api/models 拉回来了，过去漏了写进 store，于是
+          // 输入框里的模型选择在没人手动打开「模型」页（refreshModels）之前永远是
+          // 空的 —— Copher Pure 的输入框内模型芯片因此显示「还没有可用模型」、按
+          // 不了。开机就把这份结果落到状态里。
           models: models.models || [],
           // 服务端的 agents 是以名字为键的对象，不是数组；name 字段要自己补
           agents: agentList(agents.agents),
@@ -1624,7 +1682,15 @@ export const useStore = create<AppState>((set, get) => {
       } catch (e: any) {
         if (e?.status === 401) {
           requireToken();
-          set({ bootError: "unauthorized" });
+          // 401 时 boot 没跑到 /api/auth/me，登录页要知道这个服务有没有账号体系
+          // 才能选「用户名登录」还是「token 卡片」。单独再问一次；它本身免鉴权。
+          try {
+            const probe = await api<{ accounts?: boolean }>("/api/auth/me");
+            if (probe?.accounts) set({ authAccounts: true });
+          } catch {
+            // 探不到就留在 token 卡片上，不比原来更差。
+          }
+          set({ bootError: accountError || "unauthorized", authAccountError: accountError });
           return;
         }
         set({ authed: false, needsToken: true, bootError: String(e?.message || e), serverUp: false });
@@ -1646,10 +1712,91 @@ export const useStore = create<AppState>((set, get) => {
       await get().boot();
     },
 
-    async submitToken(t: string) {
+    // 手敲 token 登录（「改用 API Token 登录」入口）：记下这枚 token 是手动填的，
+    // 让 boot 的登录门守卫跨刷新放行；账号登录拿到的是会话 token，不需要这个标记。
+    async submitToken(t: string, manual = true) {
+      tokenLoginIntent = manual;
       persistToken(t.trim());
+      setManualToken(manual && t.trim() !== "");
+      accountError = "";
       set({ authed: false, needsToken: true, bootError: "" });
       await get().boot();
+    },
+
+    // 首次登录即注册：服务端把建号和签发会话放在同一个响应里，这里拿到 token 后
+    // 走与 token 登录完全相同的落库 + boot 路径，界面不会多闪一次登录页。
+    async registerUser(username: string, password: string, avatar?: string) {
+      tokenLoginIntent = false;
+      try {
+        const res = await api<{ token: string; user: { id: string; username: string; avatar?: string; nickname?: string } }>(
+          "/api/auth/register",
+          { method: "POST", body: { username, password, avatar: avatar || "" } },
+        );
+        if (!res.token) throw new Error("register did not return a session");
+        accountError = "";
+        await get().submitToken(res.token, false);
+        set({ authUser: res.user || get().authUser, authAccountError: "" });
+      } catch (e: any) {
+        accountError = String(e?.message || e);
+        set({ bootError: accountError, authAccountError: accountError });
+        throw e;
+      }
+    },
+
+    async loginUser(username: string, password: string) {
+      try {
+        const res = await api<{ token: string; user: { id: string; username: string; avatar?: string; nickname?: string } }>(
+          "/api/auth/login",
+          { method: "POST", body: { username, password } },
+        );
+        if (!res.token) throw new Error("login did not return a session");
+        accountError = "";
+        await get().submitToken(res.token, false);
+        set({ authUser: res.user || get().authUser, authAccountError: "" });
+      } catch (e: any) {
+        accountError = String(e?.message || e);
+        set({ bootError: accountError, authAccountError: accountError });
+        throw e;
+      }
+    },
+
+    async setAvatar(avatar: string) {
+      try {
+        const res = await api<{ user: { id: string; username: string; avatar?: string; nickname?: string } }>(
+          "/api/auth/avatar",
+          { method: "POST", body: { avatar } },
+        );
+        if (res.user) set({ authUser: res.user });
+        else set({ authUser: get().authUser ? { ...get().authUser!, avatar } : null });
+      } catch (e: any) {
+        set({ bootError: String(e?.message || e) });
+        throw e;
+      }
+    },
+
+    async setNickname(nickname: string) {
+      try {
+        const res = await api<{ user: { id: string; username: string; avatar?: string; nickname?: string } }>(
+          "/api/auth/nickname",
+          { method: "POST", body: { nickname } },
+        );
+        if (res.user) set({ authUser: res.user });
+        else set({ authUser: get().authUser ? { ...get().authUser!, nickname } : null });
+      } catch (e: any) {
+        set({ bootError: String(e?.message || e) });
+        throw e;
+      }
+    },
+
+    async logoutUser() {
+      try {
+        await api("/api/auth/logout", { method: "POST" });
+      } catch {
+        // token 已失效也允许退出：本地清掉即可。
+      }
+      set({ authUser: null });
+      requireToken();
+      window.location.reload();
     },
 
     clearToken() {
@@ -1793,7 +1940,7 @@ export const useStore = create<AppState>((set, get) => {
         compaction: { active: false },
         lastSeq: 0,
       });
-      history.replaceState(null, "", `/?session=${encodeURIComponent(id)}`);
+      history.replaceState(null, "", keepShell(`session=${encodeURIComponent(id)}`));
       // 上一条会话没跑完的翻页请求作废：它的 finally 才有资格清锁，
       // 但结果已经在 currentID 校验那里被丢掉了，这里先把锁放开。
       loadingEarlier = false;
@@ -1960,7 +2107,7 @@ export const useStore = create<AppState>((set, get) => {
         sessionLoading: false,
       });
       // 草稿还没有 id，URL 里那个 ?session= 指的是别的会话，留着只会骗到下一次 boot。
-      history.replaceState(null, "", "/");
+      history.replaceState(null, "", keepShell());
       syncPoller();
     },
 
@@ -1991,7 +2138,7 @@ export const useStore = create<AppState>((set, get) => {
         if (get().currentID === id) {
           closeStream();
           set({ currentID: null, current: null, messages: [], permissions: [], forms: [], tasks: [], inbox: [], background: [] });
-          history.replaceState(null, "", "/");
+          history.replaceState(null, "", keepShell());
           // 删的是最后一条时给一个新的输入处，而不是退回"要点一下才有的"空态。列表是跨
           // 工作区摊开的，照 sessions[0] 挑可能把人带出当前目录，所以按当前 project 找。
           const project = get().project;
@@ -2034,7 +2181,7 @@ export const useStore = create<AppState>((set, get) => {
       if (cur && gone.has(cur)) {
         closeStream();
         set({ currentID: null, current: null, messages: [], permissions: [], forms: [], tasks: [] });
-        history.replaceState(null, "", "/");
+        history.replaceState(null, "", keepShell());
         const project = get().project;
         const next = get().sessions.find((s) => !project || s.projectID === project);
         if (next) await get().openSession(next.id);

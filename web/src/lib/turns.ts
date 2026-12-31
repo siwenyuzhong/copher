@@ -100,6 +100,20 @@ export function turnText(block: Block): string {
     .join("\n\n");
 }
 
+// turnCancelled 报告这一回合是不是"人按了停止"结束的：任一 assistant 消息带了
+// isCancelError 认得出的中止文案就是。中止的标记有两个落点 —— 消息级的 error
+// （整步被打断，engine.go 的 stoppedByTheUser 包装）和工具 part 的 tool.error
+// （一条工具执行到一半被掐，context canceled 落在 part 上）；两处都要查，只看
+// 消息级会漏掉"工具被打断"这种最常见的收场。只有中止的回合要在过程列里留一条
+// 可读的过程 —— 正常跑完的回合收起过程只塌它自己那一块（用户正看着答案），
+// 中止是不经意发生的，内容一塌就没人翻得到上面的历史了。
+export function turnCancelled(block: Turn): boolean {
+  return stepsOf(block).some((m) => {
+    if (isCancelError(m.error)) return true;
+    return (m.parts || []).some((p) => p && p.type === "tool" && p.tool && isCancelError(p.tool.error));
+  });
+}
+
 // findTurn 按 block.key（该轮第一条消息的 id）在消息里找回那一轮：右侧链路面板只拿着
 // 这个 key，消息归谁所有由它自己算。
 export function findTurn(msgs: Message[], key: string | null): Turn | null {

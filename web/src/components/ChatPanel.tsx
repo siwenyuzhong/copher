@@ -304,14 +304,26 @@ export function ChatPanel({ ready, colRef }: { ready: boolean; colRef?: React.Re
     lastScrollTopRef.current = el.scrollTop;
   }, [historyVersion, messages, currentID]);
 
+  // 回合结束（running 从真变假）那一帧不要跟着滚到底。
+  //
+  // 中止按钮按下去时用户多半正在看某段内容：那一帧 messages/current 都会变，这个
+  // effect 若照常 scrollTop = scrollHeight，会把人直接拽回底部。上一次的 running
+  // 记在 ref 里，只在「正在跑」时跟随；停下来那一下保持视口不动。
+  const wasRunningRef = useRef(false);
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el || !pinnedRef.current || hold) return;
     // 上翻补页期间不能跟着滚到底：那是用户在往上看，把视口拽回底部等于
     // 每补一页就把他扔回最下面，第三页也永远轮不到。
     if (prependAnchorRef.current) return;
+    // 回合刚结束的那一帧：不拽回底部。
+    if (wasRunningRef.current && !running) {
+      wasRunningRef.current = running;
+      return;
+    }
+    wasRunningRef.current = running;
     el.scrollTop = el.scrollHeight;
-  }, [messages, pinned, hold]);
+  }, [messages, pinned, hold, running]);
 
   useEffect(() => {
     const el = scrollerRef.current;

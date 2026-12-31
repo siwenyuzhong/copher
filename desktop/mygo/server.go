@@ -40,16 +40,24 @@ type startedSidecar struct {
 	Version string
 }
 
-// URL is the address handed to the webview. The token goes in the fragment,
-// never the query: a fragment is not sent to the server, so it stays out of
-// the access log and out of any Referer. This mirrors the Tauri shell exactly.
+// URL is the address handed to the main webview. It deliberately carries NO
+// token: this app signs in with its own username/password account (one month
+// session), so the page must land on the login gate rather than arrive as the
+// master owner. The sidecar still gets its master token on the command line —
+// the wake window needs it — but the main window never sees it in the URL.
 //
 // `shell=mygo` is a non-secret marker the frontend reads on first paint to
 // apply this shell's title-bar layout (hide the product name, keep the
-// sidebar toggle beside the system traffic lights). It stays in the query
-// through the page's token scrub, which only deletes `token`.
+// sidebar toggle beside the system traffic lights).
 func (s *startedSidecar) URL() string {
-	return fmt.Sprintf("http://127.0.0.1:%d/?v=%s&shell=mygo#token=%s", s.Port, s.Version, s.Token)
+	return fmt.Sprintf("http://127.0.0.1:%d/?v=%s&shell=mygo", s.Port, s.Version)
+}
+
+// tokenURL is the same address with the master token in the fragment. Only the
+// ambient (wake) windows use it: they call /api/ambient/* and have no login
+// gate of their own.
+func (s *startedSidecar) tokenURL() string {
+	return fmt.Sprintf("%s#token=%s", s.URL(), s.Token)
 }
 
 // Stop terminates the sidecar. Idempotent: a second call is harmless.

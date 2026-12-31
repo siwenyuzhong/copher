@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   CheckCircle2,
   ChevronDown,
@@ -8,7 +9,10 @@ import {
   Cpu,
   FolderPlus,
   Languages,
+  ImagePlus,
+  LogOut,
   LayoutGrid,
+  UserRound,
   Loader,
   MessageSquarePlus,
   Plus,
@@ -50,6 +54,10 @@ const NAV_ROWS: { id: Panel; icon: IconType; label: Key }[] = [
 
 export function Sidebar() {
   const t = useStore((s) => s.t);
+  const authUser = useStore((s) => s.authUser);
+  const setAvatar = useStore((s) => s.setAvatar);
+  const logoutUser = useStore((s) => s.logoutUser);
+  const setNickname = useStore((s) => s.setNickname);
   const sessions = useStore((s) => s.sessions);
   const views = useStore((s) => s.views);
   const workdir = useStore((s) => s.workdir);
@@ -105,16 +113,53 @@ export function Sidebar() {
   useEffect(() => setCanPickFolder(canPickWorkspaceDir()), []);
   // 「任务历史」也是范围，不是目录：「它的开合同样不进 COLLAPSED_KEY（那份存的是目录路径）。
   const [histFolded, setHistFolded] = useState(false);
-  // 「更多」弹窗的开合。这是浮层，不进 localStorage：重载后收起，不然每次打开侧栏都摊着。
-  const [moreOpen, setMoreOpen] = useState(false);
-  // 锚点：弹窗 portal 到 body，收起判定和定位都在 AnchoredPopover 里，不再自己监听 mousedown。
-  const moreRef = useRef<HTMLDivElement | null>(null);
+  // 头像菜单（用户设置 / 更多 / 退出登录）的开合与锚点。
+  const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
+  const avatarRef = useRef<HTMLButtonElement | null>(null);
+  // 「更多」二级菜单：浮在 A、B 区之上，锚点是本层里那颗「更多」按钮。
+  // moreMenuRef 是二级菜单浮层的根元素：两个浮层是独立的 portal，各自的外点关闭
+  // 监听都要把对方认作「自己」，否则点「更多」按钮（或二级菜单里任何一项）的
+  // mousedown 会先关掉头像菜单，二级菜单跟着卸载，click 到不了入口——这正是
+  // 「更多点不动、C 区不出现」的由来。
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
+  // 两层浮层的根元素：互相写进对方的 keepOpenRefs，点对方不算点在外面。
+  const avatarMenuBoxRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  // 「退出」的确认浮层：退出会清登录态，先问一句再执行。
+  // confirmBoxRef 是浮层根元素：头像菜单的外点关闭要把这一层认作「自己」，否则
+  // 点确认/取消按钮的 mousedown 会先关掉头像菜单，挂在它 JSX 里的确认浮层跟着
+  // 卸载，click 到不了 onConfirm —— 退出点了没反应。
+  const [confirmLogout, setConfirmLogout] = useState(false);
+  const logoutRef = useRef<HTMLButtonElement | null>(null);
+  const confirmBoxRef = useRef<HTMLDivElement | null>(null);
+  // 头像设置里正在上传/压缩图片。
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const avatarFileRef = useRef<HTMLInputElement | null>(null);
+  // 用户设置弹层（昵称 + 头像入口）：开合、草稿与保存中。
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [nickDraft, setNickDraft] = useState("");
+  const [nickBusy, setNickBusy] = useState(false);
   // 桌面壳判定放在 state 里：服务端预渲染时读不到 __TAURI__，两边首帧不一样会让
   // hydration 对不上。挂载后再定，弹窗里 desktop 专用的入口随之出现。
   const [desktop, setDesktop] = useState(false);
   useEffect(() => {
     setDesktop(isDesktopNative());
   }, []);
+  async function saveNickname() {
+    if (nickBusy) return;
+    setNickBusy(true);
+    try {
+      await setNickname(nickDraft.trim());
+      // 保存后不关这层：这个二级页还接着「更多」里的入口，关掉就等于把用户按了一次
+      // 保存又赶回 A 区。改昵称的结果在头像行上当场能看到。
+      toast(t("auth.saved"), "success");
+    } catch (e: any) {
+      toast(String(e?.message || e), "error");
+    } finally {
+      setNickBusy(false);
+    }
+  }
   const gatewayUp = useGatewayUp(isDesktopNative());
   const [collapsed, setCollapsed] = useState<string[]>([]);
   // 侧栏的任务区展示全部已结束的后台任务：wake 任务与 watch-task 等后台技能交上来的
@@ -515,7 +560,8 @@ export function Sidebar() {
         </button>
 
         {/* 模型与定时任务原本在顶栏最右边，和设置挤在一排；它们其实是任务栏这边的入口，
-            所以放到了「新对话」下面，紧跟其后是「更多」。整组只画这一处。 */}
+            所以放到了「新对话」下面。「更多」的整组入口现在挪进了用户设置二级页
+            （见文件末尾 profile 弹层），A 区这一行不再有「更多」按钮。整组只画这一处。 */}
         <div className="space-y-0.5">
           {/* 新任务：单独选工作区——点它弹原生目录框，选中即以该目录开新任务，不改
               serve 的 cwd。放在「模型」上方。 */}
@@ -573,116 +619,6 @@ export function Sidebar() {
               <span className="truncate">{t("nav.workgroup")}</span>
             </button>
           ) : null}
-          <div ref={moreRef} className={cn("relative", moreOpen && "z-50")}>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                setMoreOpen((v) => !v);
-              }}
-              aria-expanded={moreOpen}
-              title={t("nav.more")}
-              aria-label={t("nav.more")}
-              className={cn(
-                "flex h-7 w-full items-center gap-2 rounded-md px-2 text-[13.5px] font-semibold transition-colors",
-                moreOpen ? "bg-raised/60 text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
-              )}
-            >
-              {/* 四个方块：这一格底下装的是一整片功能，不是「还有几项」。 */}
-              <LayoutGrid size={14} className="shrink-0" />
-              <span className="truncate">{t("nav.more")}</span>
-            </button>
-            {moreOpen ? (
-              // 弹窗挂到 body 上：A 区（page.tsx:373）是 overflow-hidden，按钮又在侧栏顶部，
-              // 用原来的 absolute 时窗口一矮，弹窗底部就被裁在侧栏里。portal + fixed 之后
-              // 它浮在整个应用页面之上；下方放不下会翻到按钮上方，再放不下就在视口内滚。
-              <AnchoredPopover
-                anchorRef={moreRef}
-                width={sidebarWidth - 24}
-                onClose={() => setMoreOpen(false)}
-                className="grid max-h-[calc(100vh-16px)] grid-cols-3 gap-1 overflow-y-auto">
-                  {/* 面板入口清单见 ./sidebarEntries 的 PANELS：这里就是唯一一处，
-                      C 区顶栏不再重复摆一排。desktop 专用的（终端、流水线）在浏览器里不给。 */}
-                  {PANELS.filter((p) => !p.desktop || desktop).map(({ id, icon: Icon, label }) => (
-                    <button
-                      key={id}
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setPanel(panel === id ? (welcomePersistent ? "welcome" : null) : id);
-                      }}
-                      title={t(label)}
-                      className={cn(
-                        "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
-                        panel === id ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
-                      )}
-                    >
-                      <Icon size={15} className="shrink-0" />
-                      <span className="w-full truncate text-center">{t(label)}</span>
-                    </button>
-                  ))}
-                  {/* 原来 C 区顶栏最右边那几颗也一起搬了下来：提示音、中英切换、M 网关、设置。 */}
-                  <div className="col-span-3 my-0.5 h-px bg-line" />
-                  <button
-                    onClick={() => setSound(!sound)}
-                    title={t("settings.sound")}
-                    className={cn(
-                      "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
-                      !sound && "text-faint",
-                      sound ? "text-muted hover:bg-raised/60 hover:text-fg" : "hover:bg-raised/60 hover:text-fg",
-                    )}
-                  >
-                    <Volume2 size={15} className={cn("shrink-0", !sound && "opacity-45")} />
-                    <span className="w-full truncate text-center">{t("settings.sound")}</span>
-                  </button>
-                  <button
-                    onClick={() => setLang(lang === "zh" ? "en" : "zh")}
-                    title={t("settings.language")}
-                    className="flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] text-muted transition-colors hover:bg-raised/60 hover:text-fg"
-                  >
-                    <Languages size={15} className="shrink-0" />
-                    <span className="w-full truncate text-center">{lang === "zh" ? "中文" : "EN"}</span>
-                  </button>
-                  <button
-                    data-mygo-hide-gateway
-                    onClick={() => {
-                      setMoreOpen(false);
-                      setPanel(panel === "freetokens" ? (welcomePersistent ? "welcome" : null) : "freetokens");
-                    }}
-                    title={t("nav.freetokens")}
-                    className={cn(
-                      "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
-                      panel === "freetokens" ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
-                    )}
-                  >
-                    {/* 呼吸圆点贴在 M 左侧：它表示网关进程活着，是 M 的状态灯。 */}
-                    <span className="flex shrink-0 items-center gap-1">
-                      {gatewayUp ? (
-                        <span
-                          aria-hidden
-                          className="h-[5px] w-[5px] shrink-0 rounded-full bg-[var(--c-ok)]"
-                          style={{ animation: "breathe 1s ease-in-out infinite" }}
-                        />
-                      ) : null}
-                      <span className="text-[13px] font-semibold leading-[15px]">M</span>
-                    </span>
-                    <span className="w-full truncate text-center">{t("nav.gateway")}</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setMoreOpen(false);
-                      setPanel(panel === "settings" ? (welcomePersistent ? "welcome" : null) : "settings");
-                    }}
-                    title={t("settings.title")}
-                    className={cn(
-                      "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
-                      panel === "settings" ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
-                    )}
-                  >
-                    <Settings size={15} className="shrink-0" />
-                    <span className="w-full truncate text-center">{t("settings.title")}</span>
-                  </button>
-              </AnchoredPopover>
-            ) : null}
-          </div>
         </div>
       </div>
 
@@ -800,8 +736,14 @@ export function Sidebar() {
       })()}
 
       {/* 会话列表：滚动条静置收起，鼠标进到这列才现形（样式在 globals.css，全局） */}
-      {/* 「工作区」是整片列表的总开关：收起时连「任务历史」的范围标题一起藏。 */}
-      {wsFolded && !searching ? null : (
+      {/* 「工作区」是整片列表的总开关：收起时连「任务历史」的范围标题一起藏。
+          注意收起时不能把这个容器整个卸掉 —— aside 是 flex-col，头像用户条排在
+          它后面且 shrink-0；容器一消失，flex 里就没有任何 flex-1 在吃剩余空间，
+          头像条会被顶到列表原来那截的顶端去。所以折叠时留一个空的 flex-1 占位，
+          只是不画内容。 */}
+      {wsFolded && !searching ? (
+        <div className="min-h-0 flex-1" />
+      ) : (
       <div className="min-h-0 flex-1 overflow-y-auto pb-3 pl-2 pr-3">
         {groups.length === 0 ? (
           <div className="px-2 py-8 text-center text-[12px] text-faint">{t("session.empty")}</div>
@@ -952,6 +894,328 @@ export function Sidebar() {
       </div>
       )}
 
+      {/* 用户条：只在自己注册/登录的账号下出现（token 登录时 authUser 为 null）。
+          它排在滚动列表之后、<aside> 底部，shrink-0 所以不参与滚动，
+          中间工作区列表照旧 overflow-y-auto。
+          点头像（或这一整行）弹出两项：头像设置、退出登录。 */}
+      {authUser ? (
+        <div className="shrink-0 border-t border-line px-3 py-2">
+          <div className="relative">
+            <button
+              ref={avatarRef}
+              type="button"
+              onClick={() => setAvatarMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={avatarMenuOpen}
+              aria-label={t("auth.accountMenu")}
+              className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-raised"
+            >
+              {authUser.avatar ? (
+                <img
+                  src={authUser.avatar}
+                  alt=""
+                  className="h-7 w-7 shrink-0 rounded-full object-cover"
+                />
+              ) : (
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[12px] font-semibold text-accent">
+                  {authUser.username.slice(0, 1).toUpperCase()}
+                </span>
+              )}
+              {/* 头像旁只显示昵称；没设昵称时兜底到用户名（首次注册登录就是这种情况）。
+                  登录名本身不在这里露出来，避免把账号名摆在界面上。 */}
+              <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-fg" title={authUser.nickname || authUser.username}>
+                {authUser.nickname || authUser.username}
+              </span>
+              <ChevronDown size={12} className={cn("shrink-0 text-faint transition-transform", avatarMenuOpen && "rotate-180")} />
+            </button>
+
+            {avatarMenuOpen ? (
+              <AnchoredPopover
+                anchorRef={avatarRef}
+                width={sidebarWidth - 24}
+                placement="top"
+                boxRef={avatarMenuBoxRef}
+                // 「更多」的二级菜单与「退出」的确认浮层都是独立 portal，点它们
+                // 不算点在外面。
+                keepOpenRefs={confirmLogout ? [moreMenuRef, confirmBoxRef] : [moreMenuRef]}
+                onClose={() => setAvatarMenuOpen(false)}
+              >
+                <div className="flex flex-col p-1">
+                  {/* 这一层只摆三项，同级：用户设置 / 更多 / 退出。
+                      用户设置弹窗里只剩改昵称、换头像；原来塞在它下面的那整组面板入口
+                      挪到「更多」的二级菜单里，点击时浮在 A、B 区之上，不再被用户设置
+                      弹窗挡住。 */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAvatarMenuOpen(false);
+                      setMoreMenuOpen(false);
+                      setNickDraft(authUser.nickname || "");
+                      setProfileOpen(true);
+                    }}
+                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-fg transition-colors hover:bg-raised"
+                  >
+                    <Settings size={13} className="shrink-0 text-muted" />
+                    {t("auth.userSettings")}
+                  </button>
+                  <button
+                    ref={moreRef}
+                    type="button"
+                    onClick={() => setMoreMenuOpen((v) => !v)}
+                    aria-haspopup="menu"
+                    aria-expanded={moreMenuOpen}
+                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-fg transition-colors hover:bg-raised"
+                  >
+                    <LayoutGrid size={13} className="shrink-0 text-muted" />
+                    <span className="flex-1">{t("nav.more")}</span>
+                    <ChevronRight
+                      size={12}
+                      className={cn("shrink-0 text-faint transition-transform", moreMenuOpen && "rotate-180")}
+                    />
+                  </button>
+                  <button
+                    ref={logoutRef}
+                    type="button"
+                    onClick={() => {
+                      // 退出是破坏性动作：清掉登录态、后台任务提醒全断。先确认再执行，
+                      // 不再一键就把人踢回登录页。
+                      setConfirmLogout((v) => !v);
+                    }}
+                    aria-haspopup="dialog"
+                    aria-expanded={confirmLogout}
+                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-fg transition-colors hover:bg-err-soft hover:text-err"
+                  >
+                    <LogOut size={13} className="shrink-0 text-muted" />
+                    {t("auth.logout")}
+                  </button>
+                  {confirmLogout ? (
+                    <ConfirmPopover
+                      anchorRef={logoutRef}
+                      boxRef={confirmBoxRef}
+                      message={<p className="text-[11.5px] leading-snug text-muted">{t("auth.logoutConfirm")}</p>}
+                      onCancel={() => setConfirmLogout(false)}
+                      onConfirm={() => {
+                        setConfirmLogout(false);
+                        setAvatarMenuOpen(false);
+                        setMoreMenuOpen(false);
+                        void logoutUser();
+                      }}
+                      cancelLabel={t("common.cancel")}
+                      deleteLabel={t("auth.logout")}
+                      width={192}
+                    />
+                  ) : null}
+                </div>
+              </AnchoredPopover>
+            ) : null}
+
+            {/* 「更多」二级菜单：把原来用户设置弹窗下半部分的面板入口（Skills、工具、
+                MCP、审计、文件、VCS、终端、浏览器、远程、Flow 以及声音/语言/网关/设置）
+                收回这里。portal 到 body + fixed 定位（z-[210]），压在用户设置弹窗
+                （z-[200]）之上，所以点开时不会被它遮挡。锚点是上面那颗「更多」按钮；
+                这一层和头像菜单是兄弟浮层，点菜单里的入口只切面板，不关这层。 */}
+            {avatarMenuOpen && moreMenuOpen ? (
+              <AnchoredPopover
+                anchorRef={moreRef}
+                width={sidebarWidth - 24}
+                placement="top"
+                zIndex={210}
+                boxRef={moreMenuRef}
+                // 头像菜单是另一个独立 portal，点它不算点在外面。
+                keepOpenRefs={[avatarMenuBoxRef]}
+                onClose={() => setMoreMenuOpen(false)}
+              >
+                <div className="flex flex-col p-1">
+                  <div className="mb-1 flex items-center gap-2 px-2 py-1 text-[11px] text-faint">
+                    <LayoutGrid size={12} className="shrink-0" />
+                    {t("nav.more")}
+                  </div>
+                  <div className="grid max-h-[min(50vh,360px)] grid-cols-3 gap-1 overflow-y-auto">
+                    {PANELS.filter((p) => !p.desktop || desktop).map(({ id, icon: Icon, label }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setPanel(panel === id ? (welcomePersistent ? "welcome" : null) : id)}
+                        title={t(label)}
+                        className={cn(
+                          "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
+                          panel === id ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+                        )}
+                      >
+                        <Icon size={15} className="shrink-0" />
+                        <span className="w-full truncate text-center">{t(label)}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="my-2 h-px bg-line" />
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSound(!sound)}
+                      title={t("settings.sound")}
+                      className={cn(
+                        "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
+                        !sound && "text-faint",
+                        sound ? "text-muted hover:bg-raised/60 hover:text-fg" : "hover:bg-raised/60 hover:text-fg",
+                      )}
+                    >
+                      <Volume2 size={15} className={cn("shrink-0", !sound && "opacity-45")} />
+                      <span className="w-full truncate text-center">{t("settings.sound")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLang(lang === "zh" ? "en" : "zh")}
+                      title={t("settings.language")}
+                      className="flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] text-muted transition-colors hover:bg-raised/60 hover:text-fg"
+                    >
+                      <Languages size={15} className="shrink-0" />
+                      <span className="w-full truncate text-center">{lang === "zh" ? "中文" : "EN"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-mygo-hide-gateway
+                      onClick={() => setPanel(panel === "freetokens" ? (welcomePersistent ? "welcome" : null) : "freetokens")}
+                      title={t("nav.freetokens")}
+                      className={cn(
+                        "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
+                        panel === "freetokens" ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+                      )}
+                    >
+                      <span className="flex shrink-0 items-center gap-1">
+                        {gatewayUp ? (
+                          <span
+                            aria-hidden
+                            className="h-[5px] w-[5px] shrink-0 rounded-full bg-[var(--c-ok)]"
+                            style={{ animation: "breathe 1s ease-in-out infinite" }}
+                          />
+                        ) : null}
+                        <span className="text-[13px] font-semibold leading-[15px]">M</span>
+                      </span>
+                      <span className="w-full truncate text-center">{t("nav.gateway")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPanel(panel === "settings" ? (welcomePersistent ? "welcome" : null) : "settings")}
+                      title={t("settings.title")}
+                      className={cn(
+                        "flex flex-col items-center gap-1 rounded-md px-1 py-2 text-[11px] transition-colors",
+                        panel === "settings" ? "bg-accent-soft text-fg" : "text-muted hover:bg-raised/60 hover:text-fg",
+                      )}
+                    >
+                      <Settings size={15} className="shrink-0" />
+                      <span className="w-full truncate text-center">{t("settings.title")}</span>
+                    </button>
+                  </div>
+                </div>
+              </AnchoredPopover>
+            ) : null}
+
+            {/* 选图入口：隐藏的 file input，由菜单里的「头像设置」触发。
+                图片先在浏览器里缩到 128px 再转 data URL，否则原图 base64 会塞爆请求。 */}
+            <input
+              ref={avatarFileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file) return;
+                setAvatarBusy(true);
+                void avatarDataURL(file)
+                  .then((url) => setAvatar(url))
+                  .catch((err) => toast(String(err?.message || err), "error"))
+                  .finally(() => setAvatarBusy(false));
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {/* 用户设置弹窗：只做两件事 —— 换头像、改昵称。原来接在下面的那整组入口
+          （Skills、工具、MCP、审计、文件、VCS、终端、浏览器、远程、Flow 以及
+          声音/语言/网关/设置）已经挪回头像菜单的「更多」二级菜单，这里是纯设置层。
+          横向居中于 B 区（.profile-modal，见 globals.css），不是整窗居中；
+          关闭靠右上角 X 或点背后的遮罩。 */}
+      {profileOpen && authUser && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="anim-fade fixed inset-0 z-[200] bg-black/40"
+              onClick={() => setProfileOpen(false)}
+            >
+          {/* 定位层（.profile-modal：B 区中心）和动画层分开：anim-rise 的 keyframes
+              会写 transform，套在同一个元素上会把 translate(-50%,-50%) 抹平。 */}
+          <div
+            className="profile-modal fixed"
+            onClick={(e) => e.stopPropagation()}
+          >
+          <div
+            className="anim-rise flex max-h-[calc(100vh-48px)] w-[min(420px,calc(100vw-32px))] flex-col overflow-hidden rounded-panel border border-line bg-surface shadow-pop"
+          >
+            <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+              <UserRound size={14} className="text-accent" />
+              <span className="text-[13px] font-medium">{t("auth.userSettings")}</span>
+              <button
+                type="button"
+                onClick={() => setProfileOpen(false)}
+                className="ml-auto text-faint transition-colors hover:text-fg"
+                aria-label={t("auth.cancel")}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
+              <div className="mb-3 flex items-center gap-3">
+                {authUser.avatar ? (
+                  <img src={authUser.avatar} alt="" className="h-11 w-11 shrink-0 rounded-full object-cover" />
+                ) : (
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[16px] font-semibold text-accent">
+                    {(authUser.nickname || authUser.username).slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={avatarBusy}
+                  onClick={() => avatarFileRef.current?.click()}
+                  className="flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[12px] text-fg transition-colors hover:bg-raised disabled:opacity-40"
+                >
+                  <ImagePlus size={12} className="text-muted" />
+                  {avatarBusy ? t("auth.avatarUploading") : t("auth.avatarSettings")}
+                </button>
+              </div>
+              <label className="mb-1 block text-[11.5px] text-faint">{t("auth.nickname")}</label>
+              <input
+                type="text"
+                value={nickDraft}
+                onChange={(e) => setNickDraft(e.target.value)}
+                placeholder={t("auth.nicknamePlaceholder")}
+                maxLength={24}
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !nickBusy) void saveNickname();
+                }}
+                className="h-9 w-full rounded-lg border border-line bg-canvas px-3 text-[13px] text-fg outline-none transition-colors focus:border-accent"
+              />
+              <p className="mt-1.5 text-[11px] leading-relaxed text-faint">{t("auth.nicknameHint")}</p>
+              <div className="mt-3 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={nickBusy}
+                  onClick={() => void saveNickname()}
+                  className="h-8 rounded-lg bg-accent px-3 text-[12.5px] font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-40"
+                >
+                  {nickBusy ? t("auth.saving") : t("auth.save")}
+                </button>
+              </div>
+            </div>
+          </div>
+          </div>
+            </div>,
+            document.body,
+          )
+        : null}
+
     </aside>
   );
 }
@@ -962,6 +1226,43 @@ function isInView(el: Element): boolean {
   const r = el.getBoundingClientRect();
   const p = parent.getBoundingClientRect();
   return r.top >= p.top && r.bottom <= p.bottom;
+}
+
+// avatarDataURL 把用户挑的图片缩成 128px 正方形以内的 data URL。
+// 之所以放在浏览器里做：原图 base64 往往几百 KB 到几 MB，直接上传会被服务端
+// 的 256KB 上限拒掉；这里缩完通常只有几 KB。失败说人话，别抛原始 DOM 异常。
+function avatarDataURL(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+      reject(new Error("仅支持 png / jpeg / webp / gif 图片"));
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const size = 128;
+      const scale = Math.min(1, size / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        reject(new Error("浏览器不支持图片压缩"));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, w, h);
+      // webp 体积最小；老浏览器不支持时 canvas 会回落成 png。
+      resolve(canvas.toDataURL("image/webp", 0.85));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("无法读取这张图片"));
+    };
+    img.src = url;
+  });
 }
 
 export function SidebarSkeleton() {

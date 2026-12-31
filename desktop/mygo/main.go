@@ -28,7 +28,7 @@ import (
 // appVersion is the version stamped into the window title and the `?v=` cache
 // buster. Keep it in sync with the root module's version; there is deliberately
 // no import from the root module so this stays an independent build.
-const appVersion = "1.11.2"
+const appVersion = "1.11.3"
 
 func main() {
 	// Resolve the app's own state directory before anything else: every file
@@ -447,6 +447,16 @@ func bootSidecar(win *mygo.Window, stateDir string, store SettingsStore, shell *
 // localStorage, so an existing user choice wins and a fresh origin inherits
 // the mirror kept in copher-mygo.json.
 func restorePrefsJS(page *mygo.Page, settings Settings) {
+	// 旧版本把 master token 写在 #token= 里，页面把它存进 localStorage。现在
+	// 主窗口不再自动登录，那枚残留的 master token 会让人以为"没有登录页"——
+	// 启动时清掉它，但只清与壳记录的那枚相同的值：用户登录后写入的是会话
+	// token，不能误删。
+	if settings.Token != "" {
+		js := fmt.Sprintf(`try{if(localStorage.getItem("copher_token")===%q)localStorage.removeItem("copher_token")}catch(e){}`, settings.Token)
+		if _, err := page.Eval(js); err != nil {
+			log.Printf("[copher-mygo] 清理旧 master token 失败: %v", err)
+		}
+	}
 	if settings.Tagline != "" {
 		js := fmt.Sprintf(`try{if(null===localStorage.getItem("copher_tagline"))localStorage.setItem("copher_tagline",%q)}catch(e){}`, string(jsonMustMarshal(settings.Tagline)))
 		if _, err := page.Eval(js); err != nil {

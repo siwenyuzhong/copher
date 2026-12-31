@@ -15,6 +15,19 @@ export function setApiLang(v: string) {
 }
 
 let token = typeof localStorage !== "undefined" ? localStorage.getItem(TOKEN_KEY) || "" : "";
+// 「改用 API Token 登录」是用户明确的选择，要跨刷新保留：记录这枚 token 是手动
+// 填的。账号体系下 boot 的登录门守卫靠它区分"用户要 token 登录"与"桌面壳残留的
+// master token 应当被引到登录页"。空 token 时清掉标记。
+const TOKEN_MANUAL_KEY = "copher_token_manual";
+export function isManualToken(): boolean {
+  if (typeof localStorage === "undefined") return false;
+  return localStorage.getItem(TOKEN_MANUAL_KEY) === "1";
+}
+export function setManualToken(v: boolean) {
+  if (typeof localStorage === "undefined") return;
+  if (v) localStorage.setItem(TOKEN_MANUAL_KEY, "1");
+  else localStorage.removeItem(TOKEN_MANUAL_KEY);
+}
 
 // 远程连接地址：桌面端同源时留空，所有 /api/* 请求走相对路径；手机端连远程
 // copher serve 时，在此存 http://192.168.x.x:4096 这类地址，请求拼到该 base 上。
@@ -140,8 +153,24 @@ export async function api<T = any>(
       signal: ctrl.signal,
     });
     if (res.status === 401) {
+      // 401 的正文里可能带着真正的理由（登录表单的「invalid username or
+      // password」、master token 的「unauthorized」）。过去这里一律丢成
+      // "unauthorized"，账号登录失败时 UI 就只剩一句笼统的话。读正文，
+      // 但只有 JSON 里的 error 才当理由，其余保底 "unauthorized"。
+      let message = "unauthorized";
+      try {
+        const text = await res.text();
+        if (text) {
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed.error === "string" && parsed.error) message = parsed.error;
+          } catch {
+            if (text.length <= 200) message = text;
+          }
+        }
+      } catch {}
       if (onUnauthorized) onUnauthorized();
-      throw new ApiError(401, "unauthorized");
+      throw new ApiError(401, message);
     }
     if (!res.ok) {
       const text = await res.text();

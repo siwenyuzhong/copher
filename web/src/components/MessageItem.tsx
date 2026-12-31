@@ -33,7 +33,7 @@ import { useStore } from "@/store/useStore";
 import { ConfirmPopover } from "./ConfirmPopover";
 import { BotBrandIcon, hasBotBrandIcon } from "./panels/BotBrandIcon";
 import { botForAgent } from "@/lib/workgroup";
-import { splitTurn, stepsOf, turnDuration, turnText, isCancelError, type Turn, type TurnNode } from "@/lib/turns";
+import { splitTurn, stepsOf, turnDuration, turnText, isCancelError, turnCancelled, type Turn, type TurnNode } from "@/lib/turns";
 import { shortError } from "@/lib/errtext";
 import { loadModelIcons, resolveModelIcon } from "@/lib/model-icons";
 import { ModelIconBadge } from "./ModelIconPicker";
@@ -59,9 +59,15 @@ function useModelIcons(): Record<string, string> {
 export function UserRow({ msg, enter = false }: { msg: Message; enter?: boolean }) {
   const lang = useStore((s) => s.lang);
   const t = useStore((s) => s.t);
+  const authUser = useStore((s) => s.authUser);
   const setQuote = useStore((s) => s.setQuote);
   const withdrawMessage = useStore((s) => s.withdrawMessage);
   const [copied, setCopied] = useState(false);
+  // 对话里用户这一侧的身份：装了账号且设了头像/昵称就显示自己的；都没设时保持
+  // 原来的默认样式（User 图标 + 你/You）。头像和昵称各自独立判断，只设一个就只替一个。
+  const meName = authUser ? (authUser.nickname || "").trim() || authUser.username : "";
+  const meAvatar = authUser?.avatar || "";
+  const meLabel = meName || (lang === "zh" ? "你" : "You");
   const text = (msg.parts || [])
     .filter((p) => p && p.type === "text")
     .map((p) => p.text || "")
@@ -71,12 +77,12 @@ export function UserRow({ msg, enter = false }: { msg: Message; enter?: boolean 
   const copyText = splitAttachments(text).text;
   return (
     <div className={cn("group/msg relative my-4 flex flex-row-reverse gap-2.5", enter && "anim-rise")}>
-      <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-user text-muted" title="you">
-        <User size={13} />
+      <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-user text-muted" title={meLabel}>
+        {meAvatar ? <img src={meAvatar} alt="" className="h-full w-full object-cover" /> : <User size={13} />}
       </div>
       <div className="flex min-w-0 flex-1 flex-col items-end">
         <div className="mb-1 flex flex-row-reverse items-center gap-2 text-[10.5px] text-faint">
-          <span className="font-medium text-muted">{lang === "zh" ? "你" : "You"}</span>
+          <span className="font-medium text-muted">{meLabel}</span>
           <span className="opacity-0 transition-opacity group-hover/msg:opacity-100">{fmtWhen(msg.createdAt)}</span>
         </div>
         <div className="max-w-[92%] rounded-[12px] bg-user px-3.5 py-2 text-[13.5px] leading-relaxed">
@@ -106,7 +112,7 @@ export function UserRow({ msg, enter = false }: { msg: Message; enter?: boolean 
               </button>
             ) : null}
             <button
-              onClick={() => setQuote({ name: lang === "zh" ? "你" : "You", text })}
+              onClick={() => setQuote({ name: meLabel, text })}
               className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-faint transition-colors hover:bg-raised hover:text-fg"
             >
               <Quote size={11} />
@@ -264,7 +270,29 @@ export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter
 
   if (!head) return <SystemChip blockKey={block.key} count={stray.length} />;
 
-  const active = running && isLast;
+  // 这一回合是不是刚被中止的。
+  //
+  // 过程列（LiveProcess）过去只在 running 时画：手一按「中断」，session.idle 把
+  // 状态改成 idle，active 变 false，整列大段过程当场卸载换成一颗「思考过程」，
+  // 消息区的 scrollHeight 从几千 px 掉到几百 px —— 可滚动量只剩几十像素，用户
+  // 再也翻不到上面的历史，这体感就是"中止之后滚不动了"。内容并没有被藏住，是
+  // 被收走了。所以对中止的回合多留一步：过程列继续留在对话里，用 expanded 手动
+  // 收起才收。正常跑完的回合照旧收成一颗按钮，那里的高度塌陷不挡人（那时用户
+  // 在看答案）。
+  const cancelled = turnCancelled(block);
+  // 用户手动收起过这一回合的过程（只在被中止的回合里出现，见下面）。
+  const [collapsed, setCollapsed] = useState(false);
+  // 过程列要不要画出来：
+  //  · 运行中的最新回合 —— 照旧实时打出来；
+  //  · 被中止的回合 —— 一直留着，直到用户自己点收起（collapsed）。
+  // 判据用「这个回合最后带过中止文案」而不是「当下的 running 变没变」：自动续跑的
+  // 场景里 idle 那一帧短得抓不住，running 立刻又变回 true，等那一帧就永远等不到。
+  const live = running && isLast;
+  const showProcess = live || (cancelled && !collapsed);
+  // 换会话/换回合：收起的状态不跟着走。
+  useEffect(() => {
+    setCollapsed(false);
+  }, [currentID, block.key]);
   // 中止确认已经随 splitTurn 归进 stray（系统消息），这里只留真正的失败。
   const errors = assistants.filter((m) => m.error && !isCancelError(m.error));
 
@@ -285,8 +313,15 @@ export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter
         </div>
 
         <div className="w-full space-y-1">
-          {active ? (
-            <LiveProcess nodes={process} blockKey={block.key} tools={tools} system={stray.length} />
+          {showProcess ? (
+            <LiveProcess
+              nodes={process}
+              blockKey={block.key}
+              tools={tools}
+              system={stray.length}
+              // 只有手动展开的那一回合能收：运行中的回合没有「收起」这回事。
+              onCollapse={live ? undefined : () => setCollapsed(true)}
+            />
           ) : process.length ? (
             <ThinkButton block={block} steps={steps} tools={tools} system={stray.length} />
           ) : stray.length ? (
@@ -295,7 +330,7 @@ export const TurnBlock = memo(function TurnBlock({ block, running, isLast, enter
             </div>
           ) : null}
           {answer.map((n, i) => (
-            <PartView key={n.key} part={n.part} live={active && i === answer.length - 1} />
+            <PartView key={n.key} part={n.part} live={live && i === answer.length - 1} />
           ))}
           {errors.map((m) => (
             <ErrorBox key={m.id} text={m.error || ""} />
@@ -401,7 +436,7 @@ export function ProcessTimeline({ nodes, live }: { nodes: TurnNode[]; live: bool
 //
 // 行的渲染归 ProcessRows，和右侧链路面板共用一份：对话里这一列裁掉的只是输出行数和
 // 过长正文，右侧那一列给完整的一份 —— 内容和顺序因此是同一套，不是两种讲法。
-function LiveProcess({ nodes, blockKey, tools, system }: { nodes: TurnNode[]; blockKey: string; tools: number; system: number }) {
+function LiveProcess({ nodes, blockKey, tools, system, onCollapse }: { nodes: TurnNode[]; blockKey: string; tools: number; system: number; onCollapse?: () => void }) {
   const t = useStore((s) => s.t);
   const openChain = useStore((s) => s.openChain);
   const chainOpen = useStore((s) => s.panel === "chain" && s.chainTurn === blockKey);
@@ -439,6 +474,17 @@ function LiveProcess({ nodes, blockKey, tools, system }: { nodes: TurnNode[]; bl
           <span className="shrink-0">{t("reasoning.title")}</span>
           <span className="min-w-0 flex-1 truncate text-right">{t("process.tools", { n: tools })}</span>
         </button>
+        {onCollapse ? (
+          <button
+            type="button"
+            onClick={onCollapse}
+            title={t("common.collapse")}
+            aria-label={t("common.collapse")}
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-faint transition-colors hover:bg-raised hover:text-fg"
+          >
+            <ChevronUp size={11} />
+          </button>
+        ) : null}
         <SystemChip blockKey={blockKey} count={system} />
       </div>
       <div

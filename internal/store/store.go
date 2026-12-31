@@ -47,6 +47,16 @@ type Store interface {
 	SetSessionView(ctx context.Context, sessionID string, pinned, archived *bool) (SessionView, error)
 	ListSessionViews(ctx context.Context, projectID string) ([]SessionView, error)
 
+	GetUserByName(ctx context.Context, username string) (User, error)
+	GetUserByID(ctx context.Context, id string) (User, error)
+	CreateUser(ctx context.Context, u User) error
+	UpdateUserAvatar(ctx context.Context, id, avatar string) (User, error)
+	UpdateUserNickname(ctx context.Context, id, nickname string) (User, error)
+	CreateUserSession(ctx context.Context, sess UserSession) error
+	UserForSession(ctx context.Context, token string) (User, UserSession, error)
+	DeleteUserSession(ctx context.Context, token string) error
+	PruneUserSessions(ctx context.Context) error
+
 	// AppendEvent durably writes an event and applies its projection. The event
 	// Seq must be unique per session.
 	AppendEvent(ctx context.Context, sessionID string, ev core.Event) error

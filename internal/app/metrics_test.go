@@ -117,13 +117,21 @@ done:
 // than only with the process gauges it always had.
 func TestMetricsEndpointServesTheCounters(t *testing.T) {
 	cfg := fakeCfg(t)
+	// 账号体系上线后，有库的服务器一律要求凭据（哪怕配置里没有 token），所以这里
+	// 给一个 master token，把这条测试要验的「指标端点本身」与「谁能进来」分开。
+	cfg.Server.Token = "metrics-token"
 	a := newTestApp(t, cfg)
 	a.Metrics.Turn("build", 2*time.Second, nil)
 	a.Metrics.ToolCall("read", 5*time.Millisecond, nil)
 
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
-	resp, err := srv.Client().Get(srv.URL + "/metrics")
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.Server.Token)
+	resp, err := srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

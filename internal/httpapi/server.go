@@ -157,8 +157,19 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/update/check", s.updateCheck)
 	m.HandleFunc("POST /api/update/apply", s.updateApply)
 	// A browser posts a policy report with no header of its own to put a token in, so
-	// this is the one /api/ route the auth middleware is told to walk past. See csp.go.
+	// The CSP intake is the one /api/ route the auth middleware is told to walk past.
+	// See csp.go.
 	m.HandleFunc("POST /api/csp-report", s.cspReport)
+	// 账号体系：用户名注册/登录，登录后签发一个月有效的会话 token。token 走既有
+	// 的 Bearer / X-Copher-Token / ?token= 三处入口，与 master token 并行。
+	m.HandleFunc("POST /api/auth/register", s.register)
+	m.HandleFunc("POST /api/auth/login", s.login)
+	m.HandleFunc("POST /api/auth/logout", s.logout)
+	m.HandleFunc("GET /api/auth/me", s.me)
+	// 头像：仅用户名登录的会话可改（master token 没有账号可改）。
+	m.HandleFunc("POST /api/auth/avatar", s.setAvatar)
+	// 昵称：同上，仅用户名登录的会话可改。空串表示回退到用户名显示。
+	m.HandleFunc("POST /api/auth/nickname", s.setNickname)
 	// 页面自己报的异常现场（例如"这次切会话花了 3.2s"）。需要 token：它是给本机
 	// 这一份 UI 用的，不是给外部探针用的。
 	m.HandleFunc("POST /api/client-log", s.clientLog)
@@ -315,13 +326,22 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 
 func (s *Server) auth(next http.Handler) http.Handler {
 	token := strings.TrimSpace(s.d.Cfg.Server.Token)
-	if token == "" && len(s.d.Cfg.Server.Keys) == 0 {
+	// A server with accounts but no master token must still be guarded: the
+	// whole point of registering is that a visitor without a session is refused.
+	// The old "no credential configured means open" branch stays only for the
+	// server that configures neither, which is a loopback test server.
+	accounts := s.d.Store != nil
+	if token == "" && len(s.d.Cfg.Server.Keys) == 0 && !accounts {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The CSP intake is exempt for the reason given at its registration: the
-		// reporter is a browser obeying a header, and it has no credential to offer.
+		// The CSP intake, the health probe and the login endpoints themselves (plus
+		// /api/auth/me, which only reports whether a credential is valid) are exempt
+		// for the reason given at their registrations: the reporter and the gate
+		// have no credential to offer yet.
 		if r.URL.Path == "/healthz" || r.URL.Path == "/api/csp-report" ||
+			r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/auth/register" ||
+			r.URL.Path == "/api/auth/me" ||
 			r.Method == http.MethodOptions || s.publicAsset(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
@@ -338,7 +358,10 @@ func (s *Server) auth(next http.Handler) http.Handler {
 		// a tenant with a scope, and the difference is decided right here rather than
 		// in each handler, because a handler that forgets to ask is the bug that leaks
 		// one project's sessions into another's.
-		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1 {
+		// A configured master token matches a non-empty credential. An empty server
+		// token (accounts-only mode) must not match an empty request: ConstantTime-
+		// Compare("", "") is 1, which would turn every anonymous visitor into the owner.
+		if token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1 {
 			s.next(next, w, r, scope{})
 			return
 		}
@@ -356,6 +379,13 @@ func (s *Server) auth(next http.Handler) http.Handler {
 				return
 			}
 			s.next(next, w, r, scope{project: strings.TrimSpace(k.Project)})
+			return
+		}
+		// A browser login: the token is a row in user_sessions, good for a month.
+		// It reaches everything the master token reaches; a session has no tenant
+		// scope because accounts here are single-owner.
+		if u, exp, ok := s.userForSession(r.Context(), got); ok {
+			next.ServeHTTP(w, withUserAuth(r, u, got, exp))
 			return
 		}
 		w.Header().Set("WWW-Authenticate", "Bearer")

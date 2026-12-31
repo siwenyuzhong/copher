@@ -27,6 +27,7 @@ export function ConfirmPopover({
   width = 224,
   placement = "auto",
   className,
+  boxRef: externalBoxRef,
 }: {
   anchorRef?: RefObject<HTMLElement | null>;
   anchorEl?: HTMLElement | null;
@@ -42,6 +43,11 @@ export function ConfirmPopover({
   /** auto：优先锚点下方、放不下翻上方；top：强制贴锚点上方（菜单向上翻时跟着走）。 */
   placement?: "auto" | "top";
   className?: string;
+  /** 外部持有的浮层根元素 ref：让触发它的菜单浮层（AnchoredPopover 的 keepOpenRefs）
+   *  能把这一层认作「自己」。不传则确认浮层内部的点击会被菜单的外点关闭判成
+   *  「点在外面」，菜单一关、跟着挂在它 JSX 里的本组件也一起卸载，确认按钮的
+   *  click 落空 —— 点了没反应。 */
+  boxRef?: RefObject<HTMLDivElement | null>;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -101,7 +107,12 @@ export function ConfirmPopover({
 
   return createPortal(
     <div
-      ref={boxRef}
+      ref={(el) => {
+        // 内部定位用 boxRef；外部传了 boxRef 就同步给它，触发它的菜单浮层靠它把
+        // 这一层认作「自己」。
+        boxRef.current = el;
+        if (externalBoxRef) externalBoxRef.current = el;
+      }}
       // 给 portal 出来的浮层留一个可识别标记：那些在 document 上监听 mousedown、
       // "点到 row 外面就关菜单"的地方据此跳过浮层内部的点击，否则确认按钮会在
       // mousedown 阶段被卸载，click 到不了 onConfirm（点了没反应）。
