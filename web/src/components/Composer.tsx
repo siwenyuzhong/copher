@@ -359,7 +359,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
     } else {
       document.documentElement.style.removeProperty("--composer-float-h");
     }
-  }, [text, attachments.length, quote, running, delivery, floating]);
+  }, [text, attachments.length, quote, running, floating]);
 
   function insertFollowup() {
     if (!runningBackground || text.trim()) return;
@@ -958,7 +958,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
                 <span
                   aria-hidden
                   className={cn(
-                    "pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-accent-soft transition-transform duration-200 ease-out motion-reduce:transition-none",
+                    "pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-accent-soft transition-transform duration-100 ease-out motion-reduce:transition-none",
                     delivery === "steer" ? "translate-x-full" : "translate-x-0",
                   )}
                 />
@@ -969,7 +969,7 @@ export function Composer({ onFloatingChange }: { onFloatingChange?: (v: boolean)
                     role="tab"
                     aria-selected={delivery === d}
                     className={cn(
-                      "relative z-10 flex h-full w-10 items-center justify-center transition-colors duration-200",
+                      "relative z-10 flex h-full w-10 items-center justify-center",
                       delivery === d ? "text-accent" : "text-muted hover:text-fg",
                     )}
                   >
