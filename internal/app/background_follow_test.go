@@ -26,8 +26,6 @@ func TestBackgroundFollowPromptNamesEveryTask(t *testing.T) {
 			t.Fatalf("the directive does not name %q: %q", want, directive)
 		}
 	}
-	// The directive is a wake-up, not something the person typed; without that
-	// line the model can read it as a request to explain the task list.
 	if !strings.Contains(directive, "不是用户新说的话") {
 		t.Fatalf("the directive reads like a user message: %q", directive)
 	}
@@ -36,8 +34,6 @@ func TestBackgroundFollowPromptNamesEveryTask(t *testing.T) {
 	}
 }
 
-// Only a task that has actually ended is worth a follow-up. A running task and an
-// empty snapshot are both what a mid-flight listing looks like.
 func TestBackgroundFollowIgnoresTasksThatHaveNotEnded(t *testing.T) {
 	f := newBackgroundFollow(nil, nil)
 	defer f.close()
@@ -81,19 +77,21 @@ func newFollowSession(t *testing.T) (*App, string, *session.Actor) {
 	return a, meta.ID, act
 }
 
-// waitForFollowBubbles returns the automatic "后台任务已结束" messages the session
-// has, waiting for the first one to appear.
+func followBubbles(act *session.Actor) []string {
+	var bubbles []string
+	for _, m := range act.Messages() {
+		if m.Role == core.RoleUser && strings.Contains(m.Text(), "后台任务已结束") {
+			bubbles = append(bubbles, m.Text())
+		}
+	}
+	return bubbles
+}
+
 func waitForFollowBubbles(t *testing.T, act *session.Actor) []string {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		var bubbles []string
-		for _, m := range act.Messages() {
-			if m.Role == core.RoleUser && strings.Contains(m.Text(), "后台任务已结束") {
-				bubbles = append(bubbles, m.Text())
-			}
-		}
-		if len(bubbles) > 0 {
+		if bubbles := followBubbles(act); len(bubbles) > 0 {
 			return bubbles
 		}
 		if time.Now().After(deadline) {
@@ -103,32 +101,80 @@ func waitForFollowBubbles(t *testing.T, act *session.Actor) []string {
 	}
 }
 
-// The whole point of the follow-up: a session that has gone idle beside a
-// finished background task gets a new turn on its own, with the task named in the
-// transcript the person reads.
-func TestBackgroundFollowWakesQuietSession(t *testing.T) {
-	a, sessionID, act := newFollowSession(t)
-	f := newBackgroundFollow(a.Sessions, a.Log)
-	f.note(sessionID, shell.BackgroundInfo{ID: "bg7", Label: "mygo build", State: "finished"})
-	// deliver is what the debounce timer runs; calling it directly keeps the test
-	// from sleeping through the delay it exists to enforce in production.
-	f.deliver(sessionID)
+func testMessage(role, text string) *core.Message {
+	return &core.Message{Role: role, Parts: []*core.Part{{Type: core.PartText, Text: text}}}
+}
 
-	bubbles := waitForFollowBubbles(t, act)
-	if !strings.Contains(bubbles[0], "bg7") {
-		t.Fatalf("bubble = %q, want it to name the task", bubbles[0])
+func TestTurnConcludedDistinguishesHandoffFromAnswer(t *testing.T) {
+	handoff := []*core.Message{
+		testMessage(core.RoleUser, "打包"),
+		testMessage(core.RoleAssistant, "已经在后台执行打包，完成后会报告结果。"),
+	}
+	if turnConcluded(handoff) {
+		t.Fatal("a 后台执行 hand-off must not count as a conclusion")
+	}
+	if !isHandoffTurn(handoff) {
+		t.Fatal("a 后台执行 hand-off must be recognized as a hand-off")
+	}
+	concluded := append(handoff, testMessage(core.RoleAssistant, "打包成功，DMG 已生成：copher-1.10.17.dmg"))
+	if !turnConcluded(concluded) {
+		t.Fatal("a real build result must count as a conclusion")
+	}
+	if isHandoffTurn(concluded) {
+		t.Fatal("a build result must not be treated as a hand-off")
 	}
 }
 
-// Tasks that finish together, or while the same turn is running, must be asked
-// about in one message. One bubble per task is the "排队" stack a burst of
-// background commands used to leave in the conversation.
-func TestBackgroundFollowAsksAboutTasksInOneMessage(t *testing.T) {
+// A session whose last answer already gave a conclusion must not get another
+// "后台任务已结束…请读取输出并给出结论" bubble when the task ends.
+func TestBackgroundFollowSkipsWhenAlreadyConcluded(t *testing.T) {
 	a, sessionID, act := newFollowSession(t)
+	ctx := context.Background()
+	if err := act.Prompt(ctx, core.Prompt{Text: "打包"}); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := act.WaitIdle(wctx); err != nil {
+		t.Fatal(err)
+	}
+	// The fake provider's final answer is a normal text reply, i.e. a conclusion.
+	if !turnConcluded(act.Messages()) {
+		t.Fatal("the fake provider's reply should count as a conclusion")
+	}
 	f := newBackgroundFollow(a.Sessions, a.Log)
+	defer f.close()
+	f.note(sessionID, shell.BackgroundInfo{ID: "bg5", Label: "mygo build", State: "finished"})
+
+	time.Sleep(300 * time.Millisecond)
+	if bubbles := followBubbles(act); len(bubbles) != 0 {
+		t.Fatalf("an already-concluded task still got a follow-up: %q", bubbles)
+	}
+}
+
+// A "后台执行" hand-off with no conclusion is exactly when the follow-up is
+// wanted, and one bubble should cover every task collected for that session.
+func TestBackgroundFollowWakesHandoffSession(t *testing.T) {
+	a, sessionID, act := newFollowSession(t)
+	ctx := context.Background()
+	// Drive a hand-off turn through the real actor: the engine's synthetic
+	// hand-off line is what the transcript's last assistant answer looks like.
+	if err := act.Prompt(ctx, core.Prompt{Text: "本回合还没有执行任何工具，只输出了文字说明。后台执行，稍后报告结果。"}); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := act.WaitIdle(wctx); err != nil {
+		t.Fatal(err)
+	}
+	if !isHandoffTurn(act.Messages()) {
+		t.Fatalf("expected a hand-off answer, got: %q", act.Messages()[len(act.Messages())-1].Text())
+	}
+
+	f := newBackgroundFollow(a.Sessions, a.Log)
+	defer f.close()
 	f.note(sessionID, shell.BackgroundInfo{ID: "bg2", Label: "mygo build", State: "finished"})
 	f.note(sessionID, shell.BackgroundInfo{ID: "bg3", Label: "make test", State: "failed"})
-	f.deliver(sessionID)
 
 	bubbles := waitForFollowBubbles(t, act)
 	if len(bubbles) != 1 {

@@ -26,6 +26,12 @@ func TestAutoCompactionKeepsRecentTail(t *testing.T) {
 	// context, so an overflowing session is one whose turns do not fit in it, not
 	// one whose numbers were chosen to be impossible.
 	cfg.Compaction = config.Compaction{Auto: true, Keep: 900, Buffer: 1000}
+	// The fake provider echoes the 400-rune pad as a long prose reply with no
+	// tool calls. The progress guard's plan gate would add a correction step and
+	// a second assistant reply to every turn, which is unrelated to the recent
+	// tail semantics this test checks.
+	off := false
+	cfg.Limits.ProgressGuard = &off
 	for n, ag := range cfg.Agents {
 		if ag.Model == "" {
 			ag.Model = cfg.Model

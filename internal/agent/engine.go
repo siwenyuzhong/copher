@@ -492,6 +492,13 @@ func (e *Engine) Run(ctx context.Context, h core.Host, p core.Prompt) (err error
 	// of ending on an error the person has to retry by hand.
 	empties := 0
 	const maxEmptyRetry = 2
+	// reasoningOnlyRetry tells the next request to turn thinking off for one step.
+	// A model that spent its whole output budget on the thinking channel and then
+	// stopped without answering will keep doing it on a plain re-ask: the nudge
+	// itself is processed as more thinking. Clearing Effort for the re-ask moves
+	// the model into its answer channel, and is cleared once the step acts or
+	// answers so the next step keeps its configured thinking settings.
+	reasoningOnlyRetry := false
 	// A stream that degenerates into repeating one sentence is cut mid-flight by
 	// consume (see loopwatch.go). The correction gets a small budget, then the
 	// turn is withdrawn to its deliverables instead of burning the whole output
@@ -746,6 +753,14 @@ turn:
 			conclude("输出反复陷入重复循环，已改为只做收尾交付。")
 		}
 		req := e.buildRequest(agentCfg, system, model, msgs, tools, limit, outCap, pin)
+		if reasoningOnlyRetry {
+			// The previous step produced only reasoning and stopped: keep its
+			// budget for the visible answer this time. Always-thinking gateways
+			// that refuse the off switch still get the retry through
+			// recoverStream / the pinned tool choice below.
+			req.Reasoning = false
+			req.ReasoningEffort = "off"
+		}
 		// Re-assert the interface language at the request boundary: a long turn
 		// sends many requests, and models that mix languages in their reasoning
 		// drift back to English on later steps unless the choice stays last in
@@ -800,6 +815,12 @@ turn:
 				outCap = 0
 				outCapRefused = true
 				req = e.buildRequest(agentCfg, system, model, msgs, sendTools(), limit, outCap, pin)
+				continue
+			}
+			// An "always thinking" gateway refuses the off switch outright; drop
+			// it for this retry so the nudge still reaches the model.
+			if reasoningOnlyRetry && refusesThinkingOff(err) {
+				_, req.Reasoning, req.ReasoningEffort = e.requestTuning(model)
 				continue
 			}
 			remedied, advisory := e.recoverStream(ctx, h, model, err, &sizeFolds, &rateWaits)
@@ -1051,7 +1072,8 @@ turn:
 				maxTruncResume: maxTruncResume, maxEmptyRetry: maxEmptyRetry,
 				truncs: &truncs, empties: &empties, wrap: &wrap,
 				verifyRounds: &verifyRounds, reviewRounds: &reviewRounds,
-				room: room, rebind: rebind, conclude: conclude, injectSteers: func() int {
+				conclude: conclude, onReasoningRetry: func() { reasoningOnlyRetry = true },
+				room: room, rebind: rebind, injectSteers: func() int {
 					return e.injectSteers(ctx, h, agentName, model)
 				},
 			}).handle()
@@ -1064,6 +1086,9 @@ turn:
 				return aerr
 			}
 		}
+		// The step either acted or answered: the one-shot thinking-off re-ask is
+		// spent, so later steps keep the model's configured thinking settings.
+		reasoningOnlyRetry = false
 		ran, err := e.runTools(ctx, h, asst, calls, toolMap, ub)
 		if err != nil {
 			return stoppedByTheUser(stoppedByTheClock(err))

@@ -72,6 +72,8 @@ type answerState struct {
 	rebind       func()
 	conclude     func(string)
 	injectSteers func() int
+	// onReasoningRetry arms the next request to turn thinking off for one step.
+	onReasoningRetry func()
 }
 
 func (a *answerState) handle() (answerAction, error) {
@@ -124,6 +126,9 @@ func (a *answerState) handle() (answerAction, error) {
 		// text nor calls.
 		if room(1) && *a.empties < a.maxEmptyRetry {
 			*a.empties++
+			if hasReasoning(asst) && a.onReasoningRetry != nil {
+				a.onReasoningRetry()
+			}
 			nudge, notice := emptyReplyNudge(asst)
 			h.AppendMessage(&core.Message{
 				ID: id.New("msg"), SessionID: h.ID(), Role: core.RoleSynthetic,
@@ -138,10 +143,18 @@ func (a *answerState) handle() (answerAction, error) {
 			})
 			return answerContinue, nil
 		}
-		err := errors.New("model returned an empty response")
-		if hasReasoning(asst) {
-			err = errors.New("model returned only reasoning, with no answer or tool call")
+		if hasReasoning(asst) && a.conclude != nil {
+			// A model that keeps thinking without answering cannot be argued into
+			// answering by another nudge. End the turn through the normal conclusion
+			// ladder (tools narrowed, then prose-only) so the user gets a delivered
+			// result instead of a failed turn on every "继续".
+			a.conclude("模型连续只输出思考、没有给出回答或调用工具。")
+			asst.Parts = append(asst.Parts, &core.Part{ID: newPartID(), Type: core.PartText, State: core.StateDone,
+				Text: "（模型连续只输出思考，没有给出回答或调用工具，已按已有进展收尾。）"})
+			h.UpdateMessage(asst)
+			return answerBreak, nil
 		}
+		err := errors.New("model returned an empty response")
 		if *a.empties > 0 {
 			err = fmt.Errorf("%w (%d retries)", err, *a.empties)
 		}

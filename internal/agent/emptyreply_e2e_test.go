@@ -30,6 +30,8 @@ type blankProvider struct {
 	// whitespace is the truly empty reply; real text is the model that thinks
 	// through the whole reply and then stops without answering or calling.
 	reason string
+	// efforts records the reasoning effort of each non-titling request.
+	efforts []string
 }
 
 func (p *blankProvider) ID() string { return "blank" }
@@ -43,6 +45,8 @@ func (p *blankProvider) Stream(ctx context.Context, req provider.Request) (provi
 	p.mu.Lock()
 	p.calls++
 	n := p.calls
+	efforts := append(p.efforts, req.ReasoningEffort)
+	p.efforts = efforts
 	p.mu.Unlock()
 	if n <= p.blanks {
 		thought := p.reason
@@ -215,22 +219,30 @@ func TestAReasoningOnlyReplyIsAskedToAct(t *testing.T) {
 	if p.calls != 2 {
 		t.Errorf("inference calls = %d, want 2 (the thought-only reply and the re-ask)", p.calls)
 	}
+	if len(p.efforts) != 2 || p.efforts[1] != "off" {
+		t.Errorf("the re-ask must turn thinking off, got efforts %v", p.efforts)
+	}
 }
 
-// When every retry ends the same way, the turn reports the real shape of the
-// failure instead of calling it empty.
-func TestAModelThatOnlyThinksStillReports(t *testing.T) {
+// When every retry ends the same way, the turn concludes with whatever it has
+// instead of failing and leaving the person to type "继续" into the same trap.
+func TestAModelThatOnlyThinksIsConcluded(t *testing.T) {
 	h, p := blankHarness(t, 9, "never reached")
 	p.reason = "想了很久，什么也没做。"
-	_, fail, _ := blankRun(t, h, "看看服务器磁盘")
-	if !strings.Contains(fail, "only reasoning") {
-		t.Fatalf("turn failure = %q, want it to name the reasoning-only reply", fail)
+	a, fail, notices := blankRun(t, h, "看看服务器磁盘")
+	if fail != "" {
+		t.Fatalf("a reasoning-only model must conclude, not fail the turn: %s", fail)
 	}
-	if !strings.Contains(fail, "2 retries") {
-		t.Errorf("the error does not count the retries: %q", fail)
+	joined := strings.Join(notices, " | ")
+	if !strings.Contains(joined, "已进入收尾") {
+		t.Errorf("the turn never entered its conclusion ladder: %q", joined)
 	}
-	if p.calls != 3 {
-		t.Errorf("inference calls = %d, want 3 (the reply plus two re-asks)", p.calls)
+	if len(p.efforts) != 3 || p.efforts[1] != "off" || p.efforts[2] != "off" {
+		t.Errorf("both re-asks must turn thinking off, got efforts %v", p.efforts)
+	}
+	text, errs, _ := answerText(a)
+	if !strings.Contains(text, "连续只输出思考") || len(errs) > 0 {
+		t.Errorf("expected a clean conclusion note and no error, got text %q errs %v", text, errs)
 	}
 }
 
