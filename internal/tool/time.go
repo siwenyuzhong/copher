@@ -97,6 +97,7 @@ func (Sleep) Execute(ctx context.Context, env *Env, in json.RawMessage) (Result,
 		go func() {
 			_ = b.Wait(context.WithoutCancel(ctx), 0)
 			emitBackgroundUpdate(env, b)
+			backgroundFinished(env, b)
 			if env.Notify != nil {
 				title := "后台等待已结束：" + b.Command
 				env.Notify(core.EvNotice, map[string]any{

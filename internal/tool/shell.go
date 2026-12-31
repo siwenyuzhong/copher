@@ -398,6 +398,10 @@ func shellInBackground(ctx context.Context, env *Env, a shellInput, exe string, 
 		// conversation, not to the turn that happened to start it.
 		_ = b.Wait(context.WithoutCancel(ctx), 0)
 		emitBackgroundUpdate(env, b)
+		// After the update, never before: the listing a person and the next turn
+		// read must already say the task is finished, so a follow-up that starts
+		// here cannot find it still marked running.
+		backgroundFinished(env, b)
 		level, status := "info", "finished"
 		switch b.Kind() {
 		case shell.ExitTimeout:

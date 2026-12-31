@@ -106,6 +106,11 @@ type App struct {
 	Terminals *shell.Terminals
 	// Background holds the detached commands a turn started and walked away from.
 	Background *shell.Backgrounds
+	// BackgroundFollow turns a detached task's end into the next turn, the one
+	// that reads the output and reports a conclusion. It is nil only when the
+	// app has no session manager to hand a prompt to, which never happens for a
+	// built App.
+	BackgroundFollow *backgroundFollow
 	// Sandbox holds the containers model-written commands run in. It is not nil when
 	// the configuration turns them off: the tools ask it, and a manager that says no
 	// is the same answer as no manager at all.
@@ -353,6 +358,12 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		a.Sandbox.CloseSession(scope)
 	})
 	a.Sessions = mgr
+	// A detached command outlives the turn that started it and ends while the
+	// conversation is quiet. The notice says so, but only this follow-up makes the
+	// agent read the output and answer — otherwise the person waits forever for a
+	// conclusion nobody was going to write.
+	a.BackgroundFollow = newBackgroundFollow(mgr, log)
+	engine.SetBackgroundDone(a.BackgroundFollow.note)
 	// The push manager rides on the session manager so the actor can notify mobile
 	// devices at the moment a permission request is raised. Nil is fine: the actor
 	// checks for it and skips.
@@ -600,6 +611,11 @@ func (a *App) Close() {
 		// Retention is the other loop that outlives the call that started it, and it
 		// goes the same way: stop, then wait for the pass that was already deleting.
 		a.stopRetention()
+		// A follow-up timer that fires while the sessions are closing would try to
+		// queue a prompt on a session that no longer accepts one.
+		if a.BackgroundFollow != nil {
+			a.BackgroundFollow.close()
+		}
 		if a.Sessions != nil {
 			a.Sessions.Close()
 		}

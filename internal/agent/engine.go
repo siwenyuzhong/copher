@@ -110,6 +110,10 @@ type Engine struct {
 	// pop it as a notice. nil leaves only the in-transcript notice, which is what
 	// a test engine or an embedding without ambient state wants.
 	noticeSink func(title, input, result string, failed bool)
+	// backgroundDone receives a detached task's final state. The session layer
+	// wires it so a conversation that went quiet beside a running build gets the
+	// follow-up turn that reads the output and reports the result.
+	backgroundDone func(sessionID string, info shell.BackgroundInfo)
 }
 
 // New constructs an engine.
@@ -176,6 +180,13 @@ func (e *Engine) subagentHook(ctx context.Context, parent core.Session, event, a
 // the desktop notice popup. nil keeps the result in the transcript only.
 func (e *Engine) SetNoticeSink(fn func(title, input, result string, failed bool)) {
 	e.noticeSink = fn
+}
+
+// SetBackgroundDone wires what happens when a detached command or background
+// wait ends. nil keeps the transcript notice and the task list as the only
+// traces, which is what an embedding without a session queue wants.
+func (e *Engine) SetBackgroundDone(fn func(sessionID string, info shell.BackgroundInfo)) {
+	e.backgroundDone = fn
 }
 
 // SetLSP wires language-server formatting and diagnostics.
@@ -1520,7 +1531,7 @@ func refusesThinkingOff(err error) bool {
 // compact folds the older prefix of the conversation into a rolling summary. It
 // reports whether anything was actually folded, so a caller that is retrying a
 // refused request can tell a no-op from a success.
-func (e *Engine) compact(ctx context.Context, h core.Host, model string) (bool, error) {
+func (e *Engine) compact(ctx context.Context, h core.Host, model string) (folded bool, foldErr error) {
 	// The fold is measured against the session's own window: the summarizer may
 	// run on a cheaper model, but the request that follows is the turn's, and its
 	// window is what a client's gauge divides by.
@@ -1574,6 +1585,21 @@ func (e *Engine) compact(ctx context.Context, h core.Host, model string) (bool, 
 		"sessionID": h.ID(), "messages": len(src), "kept": len(msgs) - cut,
 		"tokens": provider.EstimateTokens(transcript),
 	})
+	// completed is the only event that clears the client's compaction spinner
+	// (Actor.trackCompaction), and every failure below — a provider refusal, a
+	// stalled stream, an empty summary — returns past this defer. Emitting it on
+	// those paths too is what keeps a failed fold from pinning the banner forever.
+	foldEnded := false
+	defer func() {
+		if foldEnded {
+			return
+		}
+		data := map[string]any{"sessionID": h.ID(), "failed": true}
+		if foldErr != nil {
+			data["error"] = foldErr.Error()
+		}
+		h.Save(core.EvCompactionCompleted, data)
+	}()
 	compAgent := e.cfg.Agents["compaction"]
 	system := compAgent.Prompt
 	if system == "" {
@@ -1643,10 +1669,60 @@ func (e *Engine) compact(ctx context.Context, h core.Host, model string) (bool, 
 
 	var b, reasoning strings.Builder
 	var usage *provider.Usage
+	// The summary used to read Recv directly, without the idle guard the turn's
+	// consume has. A provider that accepts the request and then goes silent — the
+	// "always spinning" report — blocked the fold forever; one goroutine owns
+	// Recv here so the select below can bound it with the configured idle
+	// timeout and the turn context.
+	type recv struct {
+		d   provider.Delta
+		err error
+	}
+	recvCh := make(chan recv)
+	recvDone := make(chan struct{})
+	defer close(recvDone)
+	go func() {
+		for {
+			d, err := st.Recv()
+			select {
+			case recvCh <- recv{d: d, err: err}:
+			case <-recvDone:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	idle := e.streamIdleTimeout()
+	var idleTimer *time.Timer
+	if idle > 0 {
+		idleTimer = time.NewTimer(idle)
+		defer idleTimer.Stop()
+	}
+loop:
 	for {
-		d, err := st.Recv()
+		var (
+			d   provider.Delta
+			err error
+		)
+		if idle > 0 {
+			idleTimer.Reset(idle)
+			select {
+			case r := <-recvCh:
+				d, err = r.d, r.err
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-idleTimer.C:
+				_ = st.Close()
+				return false, fmt.Errorf("compaction stream went idle for %s; the provider may be stalled or the model is taking too long to summarize — try a faster model or narrow the conversation", idle)
+			}
+		} else {
+			r := <-recvCh
+			d, err = r.d, r.err
+		}
 		if err == io.EOF {
-			break
+			break loop
 		}
 		if err != nil {
 			return false, err
@@ -1666,10 +1742,9 @@ func (e *Engine) compact(ctx context.Context, h core.Host, model string) (bool, 
 				usage = d.Usage
 			}
 		case provider.DeltaDone:
-			goto done
+			break loop
 		}
 	}
-done:
 	summary := strings.TrimSpace(b.String())
 	if summary == "" {
 		summary = strings.TrimSpace(reasoning.String())
@@ -1732,6 +1807,7 @@ done:
 		"sessionID": h.ID(), "summaryOf": len(src), "tokens": provider.EstimateTokens(summary),
 		"contextTokens": occ, "window": e.modelWindow(sessionModel),
 	})
+	foldEnded = true
 	if e.hooks != nil && e.hooks.Enabled() {
 		_ = e.hooks.Run(ctx, hooks.PostCompact, hooks.Payload{
 			SessionID: h.ID(), Workdir: h.Workdir(), Input: summary, Output: summary,

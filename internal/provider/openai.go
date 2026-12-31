@@ -24,6 +24,13 @@ type OpenAI struct {
 	client         *http.Client
 }
 
+// isDeepSeekRef reports whether a model ref names a DeepSeek model. Their
+// compatible layer does not document enable_thinking, and gateways in front of
+// it vary between ignoring the key and rejecting the whole request.
+func isDeepSeekRef(model string) bool {
+	return strings.Contains(strings.ToLower(model), "deepseek")
+}
+
 // NewOpenAI builds an OpenAI-compatible provider.
 func NewOpenAI(id string, pc config.Provider, client *http.Client) *OpenAI {
 	base := strings.TrimRight(pc.BaseURL, "/")
@@ -138,7 +145,15 @@ func (o *OpenAI) Stream(ctx context.Context, req Request) (Stream, error) {
 			// is the binary switch. reasoning_effort is deliberately not
 			// sent: strict gateways reject values they do not know, and the
 			// binary switch already does the job here.
-			body["enable_thinking"] = false
+			//
+			// DeepSeek's compatible layer does not use enable_thinking, and a
+			// gateway in front of it may answer the key with a 400. The fold
+			// treats that refusal as fatal, so the switch is omitted for
+			// DeepSeek refs; a model that keeps thinking still reaches the
+			// summary through the reasoning-channel fallback.
+			if !isDeepSeekRef(req.Model) {
+				body["enable_thinking"] = false
+			}
 		default:
 			// Opt-in thinking toggle for DashScope-style compatible
 			// endpoints (qwen3 family); requires streaming, which we

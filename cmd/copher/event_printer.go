@@ -153,6 +153,12 @@ func (p *eventPrinter) handleEvent(ctx context.Context, a *session.Actor, ev cor
 		// The reading the window is left with is the point of the run, and the one
 		// thing a headless client cannot work out for itself.
 		m := asMap(ev.Data)
+		if failed, _ := m["failed"].(bool); failed {
+			// A fold that did not land closes its banner with this event too; the
+			// reason itself was already printed as a warning notice.
+			fmt.Fprint(os.Stderr, "[compaction] failed\n")
+			break
+		}
 		occ, _ := m["contextTokens"].(int)
 		win, _ := m["window"].(int)
 		if occ > 0 && win > 0 {

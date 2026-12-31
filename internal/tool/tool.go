@@ -52,9 +52,15 @@ type Env struct {
 	SpawnAll  func(ctx context.Context, tasks []core.SubagentTask, opts core.SpawnOptions) ([]core.SpawnOutcome, error)
 	// CallID is the parent's tool call being executed, which tags the progress a
 	// subagent streams back. The engine copies Env per call to fill it.
-	CallID    string
-	Notify    func(typ string, data any)
-	LoadSkill func(name string) (string, bool)
+	CallID string
+	Notify func(typ string, data any)
+	// BackgroundDone runs once when a detached command or background wait has
+	// stopped being running — finished, failed, timed out or killed. The notice a
+	// person sees is already filed by then; this hook is what lets the host turn
+	// "it ended" into the next turn that reads the output and reports a conclusion.
+	// nil leaves the notice as the only thing that happens.
+	BackgroundDone func(info shell.BackgroundInfo)
+	LoadSkill      func(name string) (string, bool)
 	// Tasks is the session todo list store, nil when the session cannot persist one.
 	Tasks TaskStore
 	// Jobs is the schedule a turn can add work to. nil when the runtime has no

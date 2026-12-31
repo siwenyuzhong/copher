@@ -1715,6 +1715,16 @@ func (m *fullModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// waiting for some later request to report one: the window a compaction
 		// just opened is the whole point of the bar that just finished. A duplicate
 		// from the second watcher re-reads the same number and changes nothing.
+		if msg.failed {
+			// The fold failed before any summary landed. Closing the row with the
+			// success wording would tell the user the opposite of what happened;
+			// the reason itself arrived as a notice.
+			if m.compactBlock >= 0 {
+				m.finishCompactRow(dimStyle.Render("⚙ 上下文压缩失败"))
+			}
+			m.compacting = false
+			return m, nil
+		}
 		if msg.occ > 0 {
 			m.usage.ContextTokens = msg.occ
 		}

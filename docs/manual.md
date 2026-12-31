@@ -2419,7 +2419,7 @@ data: {"seq":12,"type":"message.part.delta","time":"...","data":{...}}
 | `inbox.steered` | 是 | 提示词插进正在进行的回合 |
 | `inbox.injected` | 是 | 插话已被读入当前回合 |
 | `inbox.consumed` | 是 | 队头交给某个回合，不再属于队列 |
-| `compaction.started` / `compaction.completed` | 是 | 压缩：started 带 `messages`/`kept`/`tokens`，completed 带 `tokens`（摘要规模）、`contextTokens`（折叠后窗口占用）与 `window`（该模型的上下文窗口） |
+| `compaction.started` / `compaction.completed` | 是 | 压缩：started 带 `messages`/`kept`/`tokens`，completed 带 `tokens`（摘要规模）、`contextTokens`（折叠后窗口占用）与 `window`（该模型的上下文窗口）。折叠失败（拒答、空摘要、流挂起超时）同样发 `compaction.completed`，此时带 `failed: true` 与 `error`，因为客户端只凭这一条关闭压缩横幅 |
 | `message.part.delta` | 否 | 文本增量 |
 | `tool.delta` | 否 | 工具状态变化：`state` 取 `streaming`（参数在流）/ `running`（这一条的波已经起）/ `done` / `error`。**没有 `queued`**：排队状态随 `message.updated` 的快照下发，见「已实现」里的「并发与排队」一条 |
 | `session.notice` | 否 | 提示信息 |

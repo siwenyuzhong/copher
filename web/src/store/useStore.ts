@@ -1083,6 +1083,13 @@ export const useStore = create<AppState>((set, get) => {
           break;
         }
         case "compaction.completed": {
+          if (d.failed) {
+            // 压缩失败也会发 completed（否则横幅永远转圈），但它不是一次成功：
+            // 不能把“已压缩 N 条消息”报给用户，原因已由后端的 notice 说明。
+            compaction = { active: false, last: compaction.last };
+            notices.push({ level: "warn", text: get().t("usage.compactionFailed") });
+            break;
+          }
           compaction = {
             active: false,
             last: {

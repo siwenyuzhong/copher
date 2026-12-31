@@ -96,6 +96,17 @@ func emitBackgroundUpdate(env *Env, b *shell.Background) {
 	})
 }
 
+// backgroundFinished hands a task's final state to the host's follow-up hook. It
+// is separate from emitBackgroundUpdate because a person watching the desktop
+// already gets the notice while the conversation itself has gone quiet: nothing
+// in a finished task starts the turn that reads its output.
+func backgroundFinished(env *Env, b *shell.Background) {
+	if env.BackgroundDone == nil || b == nil {
+		return
+	}
+	env.BackgroundDone(b.Info())
+}
+
 // own reports whether a command belongs to this conversation. Reading another
 // session's log or killing its server is not a stronger claim than naming its id.
 func backgroundOwn(env *Env, id string) (*shell.Background, error) {

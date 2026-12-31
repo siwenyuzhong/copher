@@ -19,6 +19,7 @@ import (
 	"copher/internal/hooks"
 	"copher/internal/id"
 	"copher/internal/policy"
+	"copher/internal/shell"
 	"copher/internal/tool"
 	"copher/internal/undo"
 	"copher/internal/workflow"
@@ -155,6 +156,14 @@ func (e *Engine) EnvFor(h core.Host) *tool.Env {
 			}
 			return e.spawnAll(sctx, h.Meta(), tasks, opts, e.cfg.Limits.MaxParallelTools)
 		},
+	}
+	// A background task outlives the turn that started it, so the callback cannot
+	// close over h: the host may be done by the time the command exits. The
+	// session id is the durable fact the follow-up needs.
+	if e.backgroundDone != nil {
+		sid := h.ID()
+		done := e.backgroundDone
+		env.BackgroundDone = func(info shell.BackgroundInfo) { done(sid, info) }
 	}
 	// A host that can hear a steer hands its wake channel to the tools that act
 	// on one; the engine dispatches the rest under the tool's declared mode.

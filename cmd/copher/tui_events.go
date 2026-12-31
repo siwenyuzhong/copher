@@ -90,9 +90,11 @@ type formMsg struct {
 // n and kept are the message counts the start event reports; occ and window are
 // what the context holds afterwards and the model's window on the completion, so
 // the footer gauge can be corrected on the spot instead of waiting for a request
-// that may not come until the next turn.
+// that may not come until the next turn. failed marks a completion that closes a
+// fold which did not land: the bar has to stop, but there is no summary to show.
 type compactMsg struct {
 	active bool
+	failed bool
 	tokens int
 	n      int
 	kept   int
@@ -116,6 +118,7 @@ func compactMsgFromEvent(data any, active bool, sid string) compactMsg {
 	}
 	msg.occ, _ = d["contextTokens"].(int)
 	msg.window, _ = d["window"].(int)
+	msg.failed, _ = d["failed"].(bool)
 	return msg
 }
 
