@@ -1112,19 +1112,41 @@ func (s *Server) fsResolve(w http.ResponseWriter, r *http.Request) {
 // parent directory, a directory is opened. The command is fixed per platform and
 // the path arrives resolved through fsTarget, so this opens the file manager on a
 // path the conversation named — never a program or argument the browser chose.
+//
+// 一个例外是「工作区目录分类」：分类头右击要定位到那个目录，而分类常落在 serve 的
+// 项目根之外（另一个仓库）。reveal 不读文件内容，只把已有目录交给本机文件管理器，
+// 所以显式带了绝对路径 + ?dir=1 时越过 fsTarget 的项目根白名单：仍然是绝对路径、
+// 仍然必须真实存在（不存在的目录给 404，不落任何东西），只是不再要求它属于某个
+// 会话或项目。相对路径与 `~` 永远走原边界 —— 那种越界请求仍然被拒。
 func (s *Server) fsReveal(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p, _, err := s.fsTarget(r.Context(), q.Get("path"), q.Get("sid"), q.Get("root"))
-	if err != nil {
-		s.fsRefused(w, p, err)
-		return
+	raw := strings.TrimSpace(q.Get("path"))
+	var p string
+	if q.Get("dir") == "1" && filepath.IsAbs(raw) {
+		abs, err := filepath.Abs(raw)
+		if err != nil {
+			s.bad(w, err.Error())
+			return
+		}
+		p = filepath.Clean(abs)
+	} else {
+		var err error
+		p, _, err = s.fsTarget(r.Context(), raw, q.Get("sid"), q.Get("root"))
+		if err != nil {
+			s.fsRefused(w, p, err)
+			return
+		}
 	}
-	if _, err := os.Stat(p); err != nil {
+	if st, err := os.Stat(p); err != nil {
 		if os.IsNotExist(err) {
 			s.fsMissing(w, p)
 			return
 		}
 		s.fail(w, err)
+		return
+	} else if q.Get("dir") == "1" && !st.IsDir() {
+		// 分类定位只给目录，给了文件不弹文件管理器也不报错。
+		s.bad(w, "path is not a directory")
 		return
 	}
 	var cmd *exec.Cmd

@@ -952,6 +952,8 @@ function ChatTitleBar() {
     <div data-tauri-drag-region className="flex h-8 min-w-0 flex-1 items-center gap-2 pl-2">
       {/* 标题按剩余宽度截断：状态标签与谱系按钮都是 shrink-0，长标题不截断就会把它们
           顶到 B、C 两区的分界线外。min-w-0 让"可收缩"传到标题这一层。 */}
+      {/* 标题要能选中复制：这一颗在 globals.css 里被声明成非拖动区
+          （--app-region: no-drag + user-select: text），选中文字才算数。 */}
       <span className="topbar-title-text truncate min-w-0 text-[13px] font-medium text-fg" title={current?.title || undefined}>
         {current?.title || (drafting ? t("session.newDraft") : t("session.untitled"))}
       </span>

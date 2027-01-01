@@ -665,6 +665,20 @@ html[data-mygo] .topbar-safe .topbar-sidebar-toggle {
 html[data-mygo][data-sidebar-closed] .topbar-safe .topbar-sidebar-toggle {
   left: calc(var(--mygo-titlebar-inset-left, 78px) + 8px);
 }
+/* B 区顶栏的任务标题要能选中复制：顶栏整条是窗口拖动区，按下标题拖就成了拖窗口
+   —— 标题正贴着窗口顶栏，看上去就像「一选字窗口大小就变了」，字根本选不出来。
+   把标题这颗元素声明成非拖动区，并显式恢复文本可选（拖动区上浏览器默认禁止选字）。
+   两条壳在这里一起收口：Tauri 的 isDragRegion 遇到带 data-tauri-drag-region 的
+   元素才起拖，mygo 的 bridge 读 --app-region，非 drag 就不发拖窗指令。
+   no-drag 只给标题这一颗：整条槽位都禁拖的话，标题与状态标签之间的空隙就拖不动窗了。
+   注意只影响 B 区（.topbar-chat-slot），C 区面板标题保持原样。 */
+.topbar-chat-slot .topbar-title-text {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  --app-region: no-drag;
+}
+
 /* B/C 区标题与 A 区收起按钮同一水平：标题 portal 进顶栏后，槽位是 flex
    items-center（中心 y 与按钮一致），13px 文字在默认 1.6 行高下中心偏低，
    用 leading-none 让文字居中于槽位即可对齐。只影响 MyGo，不动 Tauri/浏览器。 */

@@ -35,7 +35,7 @@ export const zh = {
   "auth.logoutConfirm": "退出后将返回登录页，当前登录状态会被清除。确定退出吗？",
   "auth.accountMenu": "账号",
   "auth.avatarSettings": "头像设置",
-  "auth.userSettings": "用户设置",
+  "auth.userSettings": "用户",
   "auth.settings": "设置",
   "auth.nickname": "用户昵称",
   "auth.nicknamePlaceholder": "留空则显示用户名",

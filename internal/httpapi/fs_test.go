@@ -328,6 +328,42 @@ func TestFSRevealHoldsTheSameBoundary(t *testing.T) {
 	}
 }
 
+// 分类头右击定位目录：分类常落在 serve 的项目根之外的另一个仓库，所以 reveal 对
+// 「显式绝对路径 + dir=1」不查项目根白名单。这里只覆盖它不该放行的部分——相对路径、
+// 不存在的目录、给了文件——否则测试会真的弹出一个 Finder 窗口。
+func TestFSRevealDirAllowsOutsideWorkspace(t *testing.T) {
+	a := newOutsideAPI(t)
+	home := os.Getenv("HOME")
+	outside := filepath.Join(home, "other-workspace")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(outside, "note.md")
+	if err := os.WriteFile(file, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 相对路径即使带 dir=1 也走原边界：不能被这个口子变成越界访问。
+	// `../other-workspace` 直接越界（400）；`./other-workspace` 只是项目根下不存在的名字（404，
+	// 与不带 dir=1 时同一行为）——两者都不是 200，也不会被当成外部目录放行。
+	for _, path := range []string{"../other-workspace", "./other-workspace"} {
+		code, _ := a.call(http.MethodPost, "/api/fs/reveal?path="+q(path)+"&dir=1", a.owner, nil)
+		if code == http.StatusOK {
+			t.Fatalf("%q was revealed with dir=1", path)
+		}
+	}
+	// 不存在的绝对目录：404，且不落任何东西。
+	code, body := a.call(http.MethodPost, "/api/fs/reveal?path="+q(filepath.Join(outside, "nope"))+"&dir=1", a.owner, nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("a missing directory should be 404, got %d: %s", code, body)
+	}
+	// dir=1 只给目录：给了文件是 400。
+	code, body = a.call(http.MethodPost, "/api/fs/reveal?path="+q(file)+"&dir=1", a.owner, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("a file with dir=1 should be 400, got %d: %s", code, body)
+	}
+}
+
 // newOutsideAPI is the fixture with room on both sides of the boundary: HOME is the temp
 // directory the fixture sets, and the project root is a directory nested inside it, so a
 // sibling of the project is reachable by `~` and refused by the roots.

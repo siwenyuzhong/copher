@@ -37,6 +37,7 @@ import { useGatewayUp } from "./freetokens";
 import { api } from "@/lib/api";
 import { ambientOpenTasks, canPickWorkspaceDir, isDesktopNative, onTasksRefresh, onWakeWatchdog, signalTaskDeleted, signalTasksRefresh } from "@/lib/desktop";
 import { fmtWhen } from "@/lib/format";
+import { revealPath } from "@/lib/fs";
 import { AMBIENT_WAKE_GROUP, JOB_SCHEDULED_GROUP, ARCHIVED, CURRENT_TASKS, HISTORY_START, WORKSPACES_START, TEMP_SESSIONS, buildSidebarGroups } from "@/lib/sessionGroups";
 import type { ShownGroup } from "@/lib/sessionGroups";
 import { COLLAPSED_KEY, readJSON, useStore } from "@/store/useStore";
@@ -426,6 +427,21 @@ export function Sidebar() {
     </div>
   );
 
+  // 分类头能不能「定位到文件夹」：只有真正落在磁盘上的工作区目录分类才可以。
+  // 当前任务 / 置顶 / 归档 / 唤醒 / 定时任务 / 临时会话这些不是目录分类，点了没有意义；
+  // 搜索把它们摊平成一摞，也不属于任何目录。
+  const canRevealDir = (g: ShownGroup): boolean =>
+    !!g.dir &&
+    g.key !== CURRENT_TASKS &&
+    g.key !== "pinned" &&
+    g.key !== ARCHIVED &&
+    g.key !== AMBIENT_WAKE_GROUP &&
+    g.key !== JOB_SCHEDULED_GROUP &&
+    g.key !== TEMP_SESSIONS &&
+    g.key !== WORKSPACES_START &&
+    g.key !== HISTORY_START &&
+    g.key !== "search";
+
   // 单个分类（含「当前任务」）的完整渲染。抽成函数是因为它现在要在两个地方画：
   // 「当前任务」挂在滚动区外的固定块里，其余分类留在滚动容器内。两边必须是同一份
   // 结构——头部、折叠、删除确认、会话行——否则固定出来的那一组会先和别处长得不一样。
@@ -437,6 +453,12 @@ export function Sidebar() {
         <div data-group={g.key} className="group relative mb-2">
           <div
             onClick={() => toggleGroup(g.key)}
+            onContextMenu={(e) => {
+              // 右击分类名定位到文件夹：目录分类才挂这条，其余分类保持浏览器原生菜单。
+              if (!canRevealDir(g)) return;
+              e.preventDefault();
+              void revealPath(g.dir, undefined, true);
+            }}
             title={g.title || undefined}
             className={cn(
               "flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 transition-colors hover:bg-raised/60 hover:text-fg",
