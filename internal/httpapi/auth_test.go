@@ -255,6 +255,44 @@ func TestAuthSetAvatarRefusesTextAndOversize(t *testing.T) {
 	}
 }
 
+func TestAuthChangePasswordSwapsTheCredential(t *testing.T) {
+	_, c, base, _ := authServer(t)
+	_, out := postJSON(t, c, base+"/api/auth/register",
+		map[string]string{"username": "ivy", "password": "oldpass1"})
+	token, _ := out["token"].(string)
+	if token == "" {
+		t.Fatal("register returned no token")
+	}
+	change := func(current, next string) int {
+		req, _ := http.NewRequest(http.MethodPost, base+"/api/auth/password",
+			strings.NewReader(`{"currentPassword":"`+current+`","newPassword":"`+next+`"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	// The current password is the gate: a wrong one changes nothing.
+	if code := change("guess-guess", "newpass1"); code != http.StatusUnauthorized {
+		t.Fatalf("wrong current password answered %d, want 401", code)
+	}
+	if code := change("oldpass1", "newpass1"); code != http.StatusOK {
+		t.Fatalf("change password answered %d, want 200", code)
+	}
+	// The old credential must be dead and the new one live from now on.
+	if code, _ := postJSON(t, c, base+"/api/auth/login",
+		map[string]string{"username": "ivy", "password": "oldpass1"}); code != http.StatusUnauthorized {
+		t.Fatalf("old password still logs in: %d, want 401", code)
+	}
+	if code, _ := postJSON(t, c, base+"/api/auth/login",
+		map[string]string{"username": "ivy", "password": "newpass1"}); code != http.StatusOK {
+		t.Fatalf("new password answered %d, want 200", code)
+	}
+}
+
 func TestAuthLogoutRevokesTheSession(t *testing.T) {
 	_, c, base, _ := authServer(t)
 	_, out := postJSON(t, c, base+"/api/auth/register",

@@ -452,7 +452,11 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 			return mgr.Prompt(ctx, sessionID, core.Prompt{Text: text, Delivery: "queue"})
 		},
 		Save:  st.SaveSentryEvent,
-		List:  st.ListSentryEvents,
+		List: func(ctx context.Context, projectID string, limit int) ([]core.SentryEvent, error) {
+			// 哨兵面板不做用户隔离过滤（bot 巡的是全部会话），这里传空让存储层
+			// 返回该租户的全部记录；事件行本身带 user_id，写入口径见 Runner。
+			return st.ListSentryEvents(ctx, projectID, "", limit)
+		},
 		Round: st.SentrySessionRound,
 		Interrupt: func(ctx context.Context, sessionID string) error {
 			act, err := mgr.Get(ctx, sessionID)

@@ -73,7 +73,7 @@ func TestDeletingASessionWhileItsTurnWindsDownLeavesItDeleted(t *testing.T) {
 		if _, err := e.st.GetSession(ctx, sid); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("the tail of the deleted turn brought the session back: %v", err)
 		}
-		list, _, err := e.mgr.List(ctx, "", 50, "")
+		list, _, err := e.mgr.List(ctx, "", "", 50, "")
 		if err != nil {
 			t.Fatal(err)
 		}

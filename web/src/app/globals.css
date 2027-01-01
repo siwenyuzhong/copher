@@ -1521,6 +1521,18 @@ html[data-desktop-native] .sidebar-top {
     transform: translate(-50%, -50%);
   }
 }
+/* 用户设置弹窗比通用浮层宽一档：里面是「头像 + 用户名 + 昵称 + 三个密码框」，
+   420px 时密码框和昵称框显得局促。仍然只铺 B 区（定位不变）：B 区窄于 560
+   就退到 B 区宽减 24px，窄屏（没有 B 区这一列）退到视口宽减 32px，不会压到
+   A 区上去。 */
+.profile-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+@media (min-width: 768px) {
+  .profile-dialog {
+    width: min(560px, calc(var(--chat-col-w, 560px) - 24px));
+  }
+}
 .anim-fade {
   animation: fade 0.2s ease both;
 }

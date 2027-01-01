@@ -65,10 +65,41 @@ func newBackgroundFollow(mgr *session.Manager, log *slog.Logger) *backgroundFoll
 	}
 }
 
+// packagingSignals decide whether a finished task still owes the person a
+// conclusion. Only a build or package job counts: its result is what the
+// person is actually waiting for. A plain command or a background sleep ends
+// inside the turn that started it, and asking "请给出结论" for one is the
+// extra bubble that kept appearing under a finished answer.
+var packagingSignals = []string{"打包", "编译", "xcodebuild", "dmg"}
+
+// isPackagingTask reports whether a detached task is a build/package job.
+func isPackagingTask(info shell.BackgroundInfo) bool {
+	if info.Kind == shell.TaskWait {
+		return false
+	}
+	cmd := strings.ToLower(strings.TrimSpace(info.Label))
+	if cmd == "" {
+		return false
+	}
+	if strings.Contains(cmd, "build") {
+		return true
+	}
+	for _, sig := range packagingSignals {
+		if strings.Contains(cmd, sig) {
+			return true
+		}
+	}
+	return false
+}
+
 // note records one task's final state and starts watching its session for the
-// turn that will either conclude it or leave it hanging.
+// turn that will either conclude it or leave it hanging. Non-packaging tasks
+// are ignored outright: their output belongs to the turn that started them.
 func (f *backgroundFollow) note(sessionID string, info shell.BackgroundInfo) {
 	if sessionID == "" || info.ID == "" || info.State == "" || info.State == shell.BgRunning {
+		return
+	}
+	if !isPackagingTask(info) {
 		return
 	}
 	f.mu.Lock()

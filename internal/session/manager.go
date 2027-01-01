@@ -52,6 +52,10 @@ type CreateInput struct {
 	// SkillLine marks the new session as a background skill's execution line; its
 	// prompts are machine text whose @ids are documentation, not new requests.
 	SkillLine bool `json:"skillLine,omitempty"`
+	// UserID is the account the session belongs to. Empty means no account behind
+	// the credential (master token, scheduled job): the session stays visible to
+	// every account, matching the ownerless rows from before isolation.
+	UserID string `json:"-"`
 }
 
 // Manager owns session actors and their persistence lifecycle.
@@ -386,6 +390,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (core.Session, err
 	meta := core.Session{
 		ID:          id.New("ses"),
 		ProjectID:   project,
+		UserID:      strings.TrimSpace(in.UserID),
 		GroupID:     strings.TrimSpace(in.GroupID),
 		Location:    loc,
 		SandboxRoot: in.SandboxRoot,
@@ -618,9 +623,10 @@ func (m *Manager) Get(ctx context.Context, sid string) (*Actor, error) {
 	return v.(*Actor), nil
 }
 
-// List returns a page of sessions.
-func (m *Manager) List(ctx context.Context, projectID string, limit int, cursor string) ([]core.Session, string, error) {
-	return m.store.ListSessions(ctx, projectID, limit, cursor)
+// List returns a page of sessions. A userID scopes the page to that account's
+// rows plus the ownerless ones; empty lists everything (admin, scheduler).
+func (m *Manager) List(ctx context.Context, projectID, userID string, limit int, cursor string) ([]core.Session, string, error) {
+	return m.store.ListSessionsUser(ctx, projectID, userID, limit, cursor)
 }
 
 // Delete stops a session and removes its persisted data.

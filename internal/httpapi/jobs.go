@@ -39,6 +39,11 @@ func derefInt(p *int) int {
 }
 
 // ownJob reads one job and refuses a request aimed at another tenant's schedule.
+// On top of the tenant rule sits the user rule: a logged-in account only touches
+// jobs it created, and the account named admin sees them all. A master token or
+// a tenant key carries no account and keeps the old visibility, as does a row
+// that predates the user_id column (empty owner) — those were nobody's and
+// therefore everybody's.
 func (s *Server) ownJob(w http.ResponseWriter, r *http.Request) (core.Job, bool) {
 	if s.d.Jobs == nil {
 		s.bad(w, "the scheduler is not available")
@@ -55,16 +60,57 @@ func (s *Server) ownJob(w http.ResponseWriter, r *http.Request) (core.Job, bool)
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
 		return core.Job{}, false
 	}
+	if !s.canSeeJob(r, j) {
+		// Same answer as the tenant miss: a foreign user's job id is not confirmed
+		// to exist.
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+		return core.Job{}, false
+	}
 	return j, true
+}
+
+// canSeeJob reports whether this request's account may see one job. See ownJob
+// for the whole rule; this half is the user dimension only.
+func (s *Server) canSeeJob(r *http.Request, j core.Job) bool {
+	if j.UserID == "" {
+		return true // a job from before isolation, or a master token's: nobody's row
+	}
+	u, ok := userFromRequest(r)
+	if !ok {
+		return true // no account behind the credential (master token / key): old behaviour
+	}
+	return u.Username == "admin" || u.ID == j.UserID
+}
+
+// jobOwnerID is the account a new job is attributed to, empty when the request
+// has no account behind it.
+func jobOwnerID(r *http.Request) string {
+	if u, ok := userFromRequest(r); ok {
+		return u.ID
+	}
+	return ""
 }
 
 // listJobs reads the schedule straight from the store, so it answers even where
 // nothing is firing: a schedule is a thing you can look at, not only a thing that runs.
+// Jobs are filtered to the account's own rows unless the account is admin; rows
+// without an owner are common property and stay in every list.
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	jobs, err := s.d.Store.ListJobs(r.Context(), s.tenant(r))
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	u, hasUser := userFromRequest(r)
+	isAdmin := hasUser && u.Username == "admin"
+	if hasUser && !isAdmin {
+		own := make([]core.Job, 0, len(jobs))
+		for _, j := range jobs {
+			if j.UserID == "" || j.UserID == u.ID {
+				own = append(own, j)
+			}
+		}
+		jobs = own
 	}
 	if jobs == nil {
 		jobs = []core.Job{}
@@ -120,6 +166,7 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		Model:     in.Model,
 		Workdir:   in.Workdir,
 		ProjectID: project,
+		UserID:    jobOwnerID(r),
 		CatchUp:   in.CatchUp,
 		MaxMissed: derefInt(in.MaxMissed),
 	}, time.Now())

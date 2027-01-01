@@ -58,6 +58,7 @@ export function Sidebar() {
   const setAvatar = useStore((s) => s.setAvatar);
   const logoutUser = useStore((s) => s.logoutUser);
   const setNickname = useStore((s) => s.setNickname);
+  const changePassword = useStore((s) => s.changePassword);
   const sessions = useStore((s) => s.sessions);
   const views = useStore((s) => s.views);
   const workdir = useStore((s) => s.workdir);
@@ -140,6 +141,13 @@ export function Sidebar() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [nickDraft, setNickDraft] = useState("");
   const [nickBusy, setNickBusy] = useState(false);
+  // 用户设置里的用户名是只读的（它就是登录名），改的是密码。三个框与错误行
+  // 只在弹窗打开时存在；关闭后下次打开是空的，密码不留在界面上。
+  const [pwCurrent, setPwCurrent] = useState("");
+  const [pwNew, setPwNew] = useState("");
+  const [pwConfirm, setPwConfirm] = useState("");
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwError, setPwError] = useState("");
   // 桌面壳判定放在 state 里：服务端预渲染时读不到 __TAURI__，两边首帧不一样会让
   // hydration 对不上。挂载后再定，弹窗里 desktop 专用的入口随之出现。
   const [desktop, setDesktop] = useState(false);
@@ -158,6 +166,39 @@ export function Sidebar() {
       toast(String(e?.message || e), "error");
     } finally {
       setNickBusy(false);
+    }
+  }
+  async function savePassword() {
+    if (pwBusy) return;
+    // 先在本地拦下两种「不用问服务端」的错误：太短、两次不一致。
+    if (pwNew.length < 6) {
+      setPwError(t("auth.passwordTooShort"));
+      return;
+    }
+    if (pwNew !== pwConfirm) {
+      setPwError(t("auth.passwordMismatch"));
+      return;
+    }
+    setPwBusy(true);
+    setPwError("");
+    try {
+      await changePassword(pwCurrent, pwNew);
+      setPwCurrent("");
+      setPwNew("");
+      setPwConfirm("");
+      toast(t("auth.passwordChanged"), "success");
+    } catch (e: any) {
+      // 服务端把原因写成英文；这里翻成人话，别的错误原样显示，不假装看懂。
+      const raw = String(e?.message || e);
+      setPwError(
+        /current password is incorrect/i.test(raw)
+          ? t("auth.passwordWrong")
+          : /must be at least/i.test(raw)
+            ? t("auth.passwordTooShort")
+            : raw,
+      );
+    } finally {
+      setPwBusy(false);
     }
   }
   const gatewayUp = useGatewayUp(isDesktopNative());
@@ -942,15 +983,19 @@ export function Sidebar() {
               >
                 <div className="flex flex-col p-1">
                   {/* 这一层只摆三项，同级：用户设置 / 更多 / 退出。
-                      用户设置弹窗里只剩改昵称、换头像；原来塞在它下面的那整组面板入口
-                      挪到「更多」的二级菜单里，点击时浮在 A、B 区之上，不再被用户设置
-                      弹窗挡住。 */}
+                      用户设置弹窗里是换头像、改昵称和改密码；原来塞在它下面那整组
+                      面板入口挪到「更多」的二级菜单里，点击时浮在 A、B 区之上，
+                      不再被用户设置弹窗挡住。 */}
                   <button
                     type="button"
                     onClick={() => {
                       setAvatarMenuOpen(false);
                       setMoreMenuOpen(false);
                       setNickDraft(authUser.nickname || "");
+                      setPwCurrent("");
+                      setPwNew("");
+                      setPwConfirm("");
+                      setPwError("");
                       setProfileOpen(true);
                     }}
                     className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-fg transition-colors hover:bg-raised"
@@ -1132,7 +1177,7 @@ export function Sidebar() {
         </div>
       ) : null}
 
-      {/* 用户设置弹窗：只做两件事 —— 换头像、改昵称。原来接在下面的那整组入口
+      {/* 用户设置弹窗：换头像、改昵称、改密码；用户名只读显示。原来接在下面的那整组入口
           （Skills、工具、MCP、审计、文件、VCS、终端、浏览器、远程、Flow 以及
           声音/语言/网关/设置）已经挪回头像菜单的「更多」二级菜单，这里是纯设置层。
           横向居中于 B 区（.profile-modal，见 globals.css），不是整窗居中；
@@ -1150,7 +1195,7 @@ export function Sidebar() {
             onClick={(e) => e.stopPropagation()}
           >
           <div
-            className="anim-rise flex max-h-[calc(100vh-48px)] w-[min(420px,calc(100vw-32px))] flex-col overflow-hidden rounded-panel border border-line bg-surface shadow-pop"
+            className="anim-rise profile-dialog flex max-h-[calc(100vh-48px)] flex-col overflow-hidden rounded-panel border border-line bg-surface shadow-pop"
           >
             <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
               <UserRound size={14} className="text-accent" />
@@ -1184,6 +1229,19 @@ export function Sidebar() {
                   {avatarBusy ? t("auth.avatarUploading") : t("auth.avatarSettings")}
                 </button>
               </div>
+              {/* 登录名是只读身份，不是可以改的昵称：和昵称一样「标签在上、框在下」
+                  摆成同一个表单项，放在昵称上面，一眼看到「我是用哪个账号登进来的」，
+                  改密码时也确认得了改的是谁。框只读，用户名注册后不可改。 */}
+              <label className="mb-1 block text-[11.5px] text-faint">{t("auth.loginName")}</label>
+              <input
+                type="text"
+                value={authUser.username}
+                readOnly
+                aria-readonly="true"
+                title={authUser.username}
+                onFocus={(e) => e.currentTarget.select()}
+                className="mb-3 h-9 w-full cursor-default rounded-lg border border-line bg-raised px-3 text-[13px] text-fg outline-none"
+              />
               <label className="mb-1 block text-[11.5px] text-faint">{t("auth.nickname")}</label>
               <input
                 type="text"
@@ -1207,6 +1265,70 @@ export function Sidebar() {
                 >
                   {nickBusy ? t("auth.saving") : t("auth.save")}
                 </button>
+              </div>
+
+              {/* 改密码：三个框，错误就地显示。成功后清空输入并留一个 toast；
+                  当前会话不退出——改的是登录页要敲的那个密码。 */}
+              <div className="mt-4 border-t border-line pt-3">
+                <div className="mb-1.5 text-[12px] font-medium text-fg">{t("auth.changePassword")}</div>
+                <input
+                  type="password"
+                  value={pwCurrent}
+                  onChange={(e) => {
+                    setPwCurrent(e.target.value);
+                    if (pwError) setPwError("");
+                  }}
+                  placeholder={t("auth.currentPassword")}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="current-password"
+                  className="mb-2 h-9 w-full rounded-lg border border-line bg-canvas px-3 text-[13px] text-fg outline-none transition-colors focus:border-accent"
+                />
+                <input
+                  type="password"
+                  value={pwNew}
+                  onChange={(e) => {
+                    setPwNew(e.target.value);
+                    if (pwError) setPwError("");
+                  }}
+                  placeholder={t("auth.newPassword")}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="new-password"
+                  className="mb-2 h-9 w-full rounded-lg border border-line bg-canvas px-3 text-[13px] text-fg outline-none transition-colors focus:border-accent"
+                />
+                <input
+                  type="password"
+                  value={pwConfirm}
+                  onChange={(e) => {
+                    setPwConfirm(e.target.value);
+                    if (pwError) setPwError("");
+                  }}
+                  placeholder={t("auth.confirmPassword")}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="new-password"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !pwBusy) void savePassword();
+                  }}
+                  className="h-9 w-full rounded-lg border border-line bg-canvas px-3 text-[13px] text-fg outline-none transition-colors focus:border-accent"
+                />
+                {pwError ? (
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-err">{pwError}</p>
+                ) : null}
+                <div className="mt-3 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={pwBusy || !pwCurrent || !pwNew || !pwConfirm}
+                    onClick={() => void savePassword()}
+                    className="h-8 rounded-lg bg-accent px-3 text-[12.5px] font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-40"
+                  >
+                    {pwBusy ? t("auth.saving") : t("auth.changePassword")}
+                  </button>
+                </div>
               </div>
             </div>
           </div>

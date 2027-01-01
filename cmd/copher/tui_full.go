@@ -2911,7 +2911,7 @@ Keys:
 	case "/session", "/sessions":
 		if rest != "" {
 			// accept a session id (or unique prefix) directly
-			list, _, err := m.app.Sessions.List(context.Background(), "", 50, "")
+			list, _, err := m.app.Sessions.List(context.Background(), "", "", 50, "")
 			if err != nil {
 				m.push(errStyle.Render("error: " + err.Error()))
 				return "done"
@@ -3305,7 +3305,7 @@ func oneLine(s string, width int) string {
 }
 
 func (m *fullModel) openSessionPicker() {
-	list, _, err := m.app.Sessions.List(context.Background(), "", 50, "")
+	list, _, err := m.app.Sessions.List(context.Background(), "", "", 50, "")
 	if err != nil {
 		m.push(errStyle.Render("error: " + err.Error()))
 		return

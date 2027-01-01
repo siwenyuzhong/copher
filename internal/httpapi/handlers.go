@@ -29,7 +29,13 @@ import (
 func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 	project := s.tenant(r)
 	limit := queryInt(r, "limit", 50)
-	list, next, err := s.d.Sessions.List(r.Context(), project, limit, r.URL.Query().Get("cursor"))
+	// 任务按用户隔离：登录账号只见自己的会话与无主的历史会话；admin 与
+	// 无账号的凭据（master token / key）看全部。ownerless 即空 user_id。
+	userID := ""
+	if u, ok := userFromRequest(r); ok && u.Username != "admin" {
+		userID = u.ID
+	}
+	list, next, err := s.d.Sessions.List(r.Context(), project, userID, limit, r.URL.Query().Get("cursor"))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -89,6 +95,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			s.bad(w, "unknown model "+in.Model)
 			return
 		}
+	}
+	// 任务按用户隔离：新建会话记下创建者账号，之后只被该账号与 admin 看到。
+	if u, ok := userFromRequest(r); ok {
+		in.UserID = u.ID
 	}
 	meta, err := s.d.Sessions.Create(r.Context(), in)
 	if err != nil {

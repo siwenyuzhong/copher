@@ -72,7 +72,8 @@ func (d *QuestDriver) EnsureSession(ctx context.Context, spec *quest.Spec) (stri
 	}
 	cursor := ""
 	for {
-		page, next, err := d.app.Sessions.List(ctx, d.app.Cfg.Project, 200, cursor)
+		// quest 循环是系统侧调用：看全部会话。
+		page, next, err := d.app.Sessions.List(ctx, d.app.Cfg.Project, "", 200, cursor)
 		if err != nil {
 			return "", err
 		}

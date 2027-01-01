@@ -170,6 +170,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/auth/avatar", s.setAvatar)
 	// 昵称：同上，仅用户名登录的会话可改。空串表示回退到用户名显示。
 	m.HandleFunc("POST /api/auth/nickname", s.setNickname)
+	// 密码：仅用户名登录的会话可改，要带当前密码验证。
+	m.HandleFunc("POST /api/auth/password", s.changePassword)
 	// 页面自己报的异常现场（例如"这次切会话花了 3.2s"）。需要 token：它是给本机
 	// 这一份 UI 用的，不是给外部探针用的。
 	m.HandleFunc("POST /api/client-log", s.clientLog)

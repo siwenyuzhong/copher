@@ -176,6 +176,51 @@ func (s *Server) setNickname(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
 }
 
+// changePassword replaces the logged-in account's password. The body carries
+// the current password — checked here, because this is the boundary that
+// writes the row — and the new one. Other open sessions stay signed in: the
+// person is changing what gets typed at the login screen, not signing out.
+//
+// The account behind the request's credential has no password hash on it
+// (UserForSession never selects one), so the row is read again by username
+// before the current password can be compared.
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	u, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "this session has no account; sign in with a username to change its password"})
+		return
+	}
+	var in struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if !s.decode(w, r, &in) {
+		return
+	}
+	stored, err := s.d.Store.GetUserByName(r.Context(), u.Username)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !checkPassword(stored.PasswordHash, in.CurrentPassword) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "current password is incorrect"})
+		return
+	}
+	if err := validPassword(in.NewPassword); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if in.NewPassword == in.CurrentPassword {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "new password must differ from the current one"})
+		return
+	}
+	if err := s.d.Store.UpdateUserPassword(r.Context(), u.ID, hashPassword(in.NewPassword)); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // logout deletes the session that authenticated this request.
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if s.d.Store != nil {

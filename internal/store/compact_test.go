@@ -64,8 +64,14 @@ func TestCompactShrinksFile(t *testing.T) {
 		t.Fatalf("DELETE shrank the file from %d to %d without VACUUM", before.Size(), afterDelete.Size())
 	}
 
-	if err := st.Compact(ctx); err != nil {
+	stats, err := st.Compact(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	// The freed byte count is what the settings page shows next to the button:
+	// it must actually reflect the pages the rebuild gave back.
+	if stats.Freed <= 0 {
+		t.Fatalf("Compact reported no freed space: %+v", stats)
 	}
 	afterVacuum, err := os.Stat(path)
 	if err != nil {

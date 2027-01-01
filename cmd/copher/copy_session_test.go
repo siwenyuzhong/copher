@@ -183,7 +183,7 @@ func TestSessionPickerDeleteArmsConfirmsAndDeletes(t *testing.T) {
 			t.Fatal("the deleted session is still offered")
 		}
 	}
-	list, _, err := m.app.Sessions.List(context.Background(), "", 50, "")
+	list, _, err := m.app.Sessions.List(context.Background(), "", "", 50, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestSessionPickerRefusesCurrentSession(t *testing.T) {
 	if m.status.text == "" || !strings.Contains(m.status.text, "当前会话不可删除") {
 		t.Fatalf("the refusal vanished: %q", m.status.text)
 	}
-	list, _, err := m.app.Sessions.List(context.Background(), "", 50, "")
+	list, _, err := m.app.Sessions.List(context.Background(), "", "", 50, "")
 	if err != nil {
 		t.Fatal(err)
 	}

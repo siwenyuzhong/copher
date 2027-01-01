@@ -22,6 +22,20 @@ import { api as adminApi } from "./freetokens/api";
 import { AgentSettings } from "./AgentSettings";
 import { FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, fontStack, useStore, type Theme } from "@/store/useStore";
 
+// fmtBytes 把人读不懂的字节数说成一个量级：这是「释放了多少」的一句话，
+// 一位小数够用，不需要精确到字节。
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return `${v.toFixed(1)} ${units[i]}`;
+}
+
 // 设置面板集中放「这个界面怎么显示」与「这个界面连的是谁」两类信息；
 // 桌面端额外提供 Agent 参数编辑（写回本机 copher.json）。
 export function SettingsPanel() {
@@ -105,12 +119,22 @@ export function SettingsPanel() {
   // 所以用行内二次确认。点击后由后端先判断有无运行中任务，再执行原地 VACUUM。
   const [compactConfirming, setCompactConfirming] = useState(false);
   const [compactRunning, setCompactRunning] = useState(false);
+  // 最近一次清理释放了多少（null = 还没清理过）。数字留在按钮旁边，而不是只
+  // 闪一个 toast：人点完想知道「到底清掉了什么」，再回设置页也还看得到。
+  const [compactFreed, setCompactFreed] = useState<number | null>(null);
   const runCompact = async () => {
     setCompactRunning(true);
     setCompactConfirming(false);
     try {
-      await api("/api/maintenance/compact", { method: "POST" });
-      toast(t("settings.compactDone"), "success");
+      const res = await api<{ ok: boolean; freed?: number }>("/api/maintenance/compact", { method: "POST" });
+      const freed = Math.max(0, Number(res?.freed) || 0);
+      setCompactFreed(freed);
+      toast(
+        freed > 0
+          ? t("settings.compactDone").replace("{size}", fmtBytes(freed))
+          : t("settings.compactNothing"),
+        "success",
+      );
     } catch (e) {
       const msg = e instanceof Error ? e.message : "";
       toast(msg.includes("任务") ? t("settings.compactBusy") : t("settings.compactFailed"), "error");
@@ -397,7 +421,7 @@ export function SettingsPanel() {
                 <button
                   onClick={() => void runCompact()}
                   disabled={compactRunning}
-                  className={cn(btnPrimary, "px-2 py-1 text-[11px]")}
+                  className={cn(btn, "bg-err px-2 py-1 text-[11px] text-white hover:bg-err/90 active:scale-[0.98] disabled:opacity-50")}
                 >
                   {compactRunning ? t("settings.compactRunning") : t("settings.compactBtn")}
                 </button>
@@ -419,6 +443,13 @@ export function SettingsPanel() {
               </button>
             )}
           </div>
+          {/* 释放量留在这里，不只在 toast 里闪一下：清理是低频动作，人下次
+              回到设置页还应该看得到上一次的结果。 */}
+          {compactFreed !== null ? (
+            <div className="text-[10.5px] text-muted">
+              {t("settings.compactLast").replace("{size}", fmtBytes(compactFreed))}
+            </div>
+          ) : null}
         </div>
       </Group>
 

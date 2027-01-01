@@ -27,6 +27,7 @@ function diagnosis(bootError: string): "auth" | "network" {
 
 export function TokenGate() {
   const t = useStore((s) => s.t);
+  const tagline = useStore((s) => s.tagline);
   const lang = useStore((s) => s.lang);
   const submit = useStore((s) => s.submitToken);
   const registerUser = useStore((s) => s.registerUser);
@@ -148,7 +149,9 @@ export function TokenGate() {
               第一屏，顶上摆的是品牌标识。 */}
           <img src="/icon.svg" alt="Copher" className="h-12 w-12 shrink-0 rounded-2xl" />
           <h1 className="text-[26px] font-semibold leading-tight tracking-tight">Copher</h1>
-          <p className="text-[12.5px] text-faint">{t("app.subtitle")}</p>
+          {/* 副标题就是品牌标语：设置页填过什么这里就显示什么，留空回落到默认
+              那句（与欢迎页、开屏同一份文案）。登录页是第一个屏幕，别写死旧文案。 */}
+          <p className="text-[12.5px] text-faint">{tagline.trim() || t("welcome.tagline")}</p>
         </div>
 
 

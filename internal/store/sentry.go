@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"copher/internal/core"
@@ -29,26 +30,35 @@ func (s *SQLite) SaveSentryEvent(ctx context.Context, e core.SentryEvent) error 
 		return fmt.Errorf("store: encoding sentry tasks: %w", err)
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO sentry_events(id, project_id, session_id, session_title, kind, open_tasks, text, round, created_at)
-		 VALUES(?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO sentry_events(id, project_id, session_id, session_title, kind, open_tasks, text, round, created_at, user_id)
+		 VALUES(?,?,?,?,?,?,?,?,?,?)`,
 		e.ID, e.ProjectID, e.SessionID, e.SessionTitle, e.Kind, string(open), e.Text, e.Round,
-		secOf(e.CreatedAt))
+		secOf(e.CreatedAt), e.UserID)
 	return err
 }
 
 // ListSentryEvents returns the trail newest first. An empty projectID lists every
 // tenant, matching ListAudit; a limit <= 0 means the caller takes everything this
 // build will draw.
-func (s *SQLite) ListSentryEvents(ctx context.Context, projectID string, limit int) ([]core.SentryEvent, error) {
+func (s *SQLite) ListSentryEvents(ctx context.Context, projectID, userID string, limit int) ([]core.SentryEvent, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	query := `SELECT id, project_id, session_id, session_title, kind, open_tasks, text, round, created_at
 	          FROM sentry_events`
 	args := []any{}
+	where := []string{}
 	if projectID != "" {
-		query += ` WHERE project_id=?`
+		where = append(where, `project_id=?`)
 		args = append(args, projectID)
+	}
+	// 任务按用户隔离：登录账号只看自己会话的哨兵记录与无主记录。
+	if userID != "" {
+		where = append(where, `(user_id=? OR user_id='')`)
+		args = append(args, userID)
+	}
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, " AND ")
 	}
 	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)

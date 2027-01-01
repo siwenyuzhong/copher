@@ -21,6 +21,9 @@ type Store interface {
 	SaveSession(ctx context.Context, s core.Session) error
 	GetSession(ctx context.Context, id string) (core.Session, error)
 	ListSessions(ctx context.Context, projectID string, limit int, cursor string) ([]core.Session, string, error)
+	// ListSessionsUser is the account-scoped variant: one account's rows plus the
+	// ownerless ones from before isolation. An empty userID behaves as ListSessions.
+	ListSessionsUser(ctx context.Context, projectID, userID string, limit int, cursor string) ([]core.Session, string, error)
 	// ListChildSessions names the sessions delegated by one parent. They are kept
 	// out of ListSessions on purpose (see the comment there), so this is the way
 	// to reach them from the record rather than only from the live registry,
@@ -52,6 +55,7 @@ type Store interface {
 	CreateUser(ctx context.Context, u User) error
 	UpdateUserAvatar(ctx context.Context, id, avatar string) (User, error)
 	UpdateUserNickname(ctx context.Context, id, nickname string) (User, error)
+	UpdateUserPassword(ctx context.Context, id, passwordHash string) error
 	CreateUserSession(ctx context.Context, sess UserSession) error
 	UserForSession(ctx context.Context, token string) (User, UserSession, error)
 	DeleteUserSession(ctx context.Context, token string) error
@@ -97,8 +101,9 @@ type Store interface {
 	// system so the file actually shrinks. DELETE alone only marks pages free for
 	// reuse; with auto_vacuum off the file never gets smaller without this. VACUUM
 	// needs an exclusive lock and roughly one database-size of temporary space, so
-	// callers must run it only when no turn is open.
-	Compact(ctx context.Context) error
+	// callers must run it only when no turn is open. The returned stats say how
+	// many bytes the rebuild gave back.
+	Compact(ctx context.Context) (CompactStats, error)
 
 	SaveAudit(ctx context.Context, a core.Audit) error
 	// SetAuditOutcome attaches what a command returned to the row its decision was
@@ -172,7 +177,7 @@ type Store interface {
 	// SentrySessionRound reads back the nudges already spent on one session, which
 	// is how a bot that keeps finding the same list stays bounded across restarts.
 	SaveSentryEvent(ctx context.Context, e core.SentryEvent) error
-	ListSentryEvents(ctx context.Context, projectID string, limit int) ([]core.SentryEvent, error)
+	ListSentryEvents(ctx context.Context, projectID, userID string, limit int) ([]core.SentryEvent, error)
 	DeleteSentryEvent(ctx context.Context, projectID, id string) error
 	SentrySessionRound(ctx context.Context, sessionID string) (int, time.Time, error)
 

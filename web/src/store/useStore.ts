@@ -285,6 +285,8 @@ interface AppState {
   loginUser: (username: string, password: string) => Promise<void>;
   setAvatar: (avatar: string) => Promise<void>;
   setNickname: (nickname: string) => Promise<void>;
+  // 改密码要带当前密码：服务端用它挡掉拿到会话但不知道旧密码的人。
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logoutUser: () => Promise<void>;
   clearToken: () => void;
   // 手机端远程连接：设好 base + token 后重新 boot。桌面端不用。
@@ -1782,6 +1784,18 @@ export const useStore = create<AppState>((set, get) => {
         );
         if (res.user) set({ authUser: res.user });
         else set({ authUser: get().authUser ? { ...get().authUser!, nickname } : null });
+      } catch (e: any) {
+        set({ bootError: String(e?.message || e) });
+        throw e;
+      }
+    },
+
+    async changePassword(currentPassword: string, newPassword: string) {
+      try {
+        await api("/api/auth/password", {
+          method: "POST",
+          body: { currentPassword, newPassword },
+        });
       } catch (e: any) {
         set({ bootError: String(e?.message || e) });
         throw e;

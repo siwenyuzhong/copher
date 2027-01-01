@@ -450,7 +450,8 @@ func (s *Server) resourcesList(ctx context.Context, params json.RawMessage) (any
 		return nil
 	})
 	if s.deps.Sessions != nil {
-		sessions, _, err := s.deps.Sessions.List(ctx, s.deps.Cfg.Project, 50, "")
+		// MCP 与 quest 是系统侧调用：看全部会话（与 master token 同口径）。
+		sessions, _, err := s.deps.Sessions.List(ctx, s.deps.Cfg.Project, "", 50, "")
 		if err == nil {
 			for _, sess := range sessions {
 				list = append(list, map[string]any{

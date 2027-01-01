@@ -398,6 +398,7 @@ func (r *Runner) inspect(ctx context.Context, s core.Session, now time.Time, cfg
 	ev := core.SentryEvent{
 		ID:           id.New("snt"),
 		ProjectID:    s.ProjectID,
+		UserID:       s.UserID,
 		SessionID:    s.ID,
 		SessionTitle: s.Title,
 		Open:         open,

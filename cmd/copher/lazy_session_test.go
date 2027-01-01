@@ -28,7 +28,7 @@ func TestSessionIsCreatedByFirstPrompt(t *testing.T) {
 	defer a.Close()
 	ctx := context.Background()
 	count := func() int {
-		list, _, err := a.Sessions.List(ctx, "", 100, "")
+		list, _, err := a.Sessions.List(ctx, "", "", 100, "")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -311,6 +311,9 @@ type Usage struct {
 type Session struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectID"`
+	// UserID is the account that opened the session. Empty means it predates user
+	// isolation: those rows stay visible to every account, as they always were.
+	UserID string `json:"userID,omitempty"`
 	// GroupID changes history grouping without changing the ProjectID permission tenant.
 	GroupID  string `json:"groupID,omitempty"`
 	Location string `json:"location"`
@@ -750,6 +753,9 @@ type SentryEvent struct {
 	ProjectID    string `json:"projectID"`
 	SessionID    string `json:"sessionID"`
 	SessionTitle string `json:"sessionTitle,omitempty"`
+	// UserID mirrors the session's owner, so the trail can be filtered by account
+	// like the sessions it points at. Empty for rows from before isolation.
+	UserID string `json:"userID,omitempty"`
 	// Kind is one of the Sentry* constants.
 	Kind string `json:"kind"`
 	// Open is the unfinished list as it stood when the event was written, so the
@@ -783,8 +789,12 @@ type Job struct {
 	// configured default, a bound one keeps whatever it is already using.
 	Model string `json:"model,omitempty"`
 	// ProjectID is the job's tenant: sessions created by a firing inherit it.
-	ProjectID string    `json:"projectID,omitempty"`
-	Workdir   string    `json:"workdir,omitempty"`
+	ProjectID string `json:"projectID,omitempty"`
+	// UserID is the account that created the job. Empty means it predates user
+	// isolation (or was made by a master token, which owns no account): those
+	// rows stay visible to everyone, as they always were.
+	UserID  string `json:"userID,omitempty"`
+	Workdir string `json:"workdir,omitempty"`
 	Enabled   bool      `json:"enabled"`
 	NextRun   time.Time `json:"nextRun"`
 	LastRun   time.Time `json:"lastRun,omitempty"`

@@ -178,7 +178,7 @@ func TestBackgroundFollowWakesHandoffSession(t *testing.T) {
 	f := newBackgroundFollow(a.Sessions, a.Log)
 	defer f.close()
 	f.note(sessionID, shell.BackgroundInfo{ID: "bg2", Label: "mygo build", State: "finished"})
-	f.note(sessionID, shell.BackgroundInfo{ID: "bg3", Label: "make test", State: "failed"})
+	f.note(sessionID, shell.BackgroundInfo{ID: "bg3", Label: "make build", State: "failed"})
 
 	bubbles := waitForFollowBubbles(t, act)
 	if len(bubbles) != 1 {
@@ -187,6 +187,45 @@ func TestBackgroundFollowWakesHandoffSession(t *testing.T) {
 	for _, want := range []string{"bg2", "bg3"} {
 		if !strings.Contains(bubbles[0], want) {
 			t.Fatalf("bubble = %q, want it to name %q", bubbles[0], want)
+		}
+	}
+}
+
+// 只有打包/构建类后台任务结束才该被追问结论；sleep(timeout/killed) 和普通
+// 命令的结束属于启动它们的那一轮，不该再产生「后台任务已结束」气泡。
+func TestBackgroundFollowIgnoresNonPackagingTasks(t *testing.T) {
+	f := newBackgroundFollow(nil, nil)
+	defer f.close()
+	f.note("ses_1", shell.BackgroundInfo{ID: "bg1", Kind: shell.TaskWait, Label: "sleep 180.0s", State: "timeout"})
+	f.note("ses_1", shell.BackgroundInfo{ID: "bg2", Kind: shell.TaskWait, Label: "sleep 900.0s", State: "killed"})
+	f.note("ses_1", shell.BackgroundInfo{ID: "bg3", Kind: shell.TaskWait, Label: "sleep 60.0s", State: "killed"})
+	f.note("ses_1", shell.BackgroundInfo{ID: "bg4", Label: "cat notes.txt", State: "finished"})
+	f.note("ses_1", shell.BackgroundInfo{ID: "bg5", Label: "grep -r TODO internal", State: "finished"})
+
+	f.mu.Lock()
+	pending := len(f.pending)
+	f.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("a non-packaging task was queued for a follow-up: %d session(s)", pending)
+	}
+}
+
+func TestIsPackagingTask(t *testing.T) {
+	cases := []struct {
+		in   shell.BackgroundInfo
+		want bool
+	}{
+		{shell.BackgroundInfo{Kind: shell.TaskWait, Label: "sleep 180.0s"}, false},
+		{shell.BackgroundInfo{Label: "cat notes.txt"}, false},
+		{shell.BackgroundInfo{Label: "go test ./..."}, false},
+		{shell.BackgroundInfo{Label: "npm run build"}, true},
+		{shell.BackgroundInfo{Label: "./build-mygo.sh sidecar darwin/arm64"}, true},
+		{shell.BackgroundInfo{Label: "mygo build -platform darwin/arm64"}, true},
+		{shell.BackgroundInfo{Label: "xcodebuild -scheme Copher"}, true},
+	}
+	for _, c := range cases {
+		if got := isPackagingTask(c.in); got != c.want {
+			t.Fatalf("isPackagingTask(%q, kind=%q) = %v, want %v", c.in.Label, c.in.Kind, got, c.want)
 		}
 	}
 }

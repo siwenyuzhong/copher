@@ -146,6 +146,20 @@ func (s *SQLite) UpdateUserNickname(ctx context.Context, id, nickname string) (U
 	return s.GetUserByID(ctx, id)
 }
 
+// UpdateUserPassword writes one account's password hash. The caller has
+// already checked the current password and hashed the new one; the store
+// never sees a plaintext password and does not verify anything itself.
+func (s *SQLite) UpdateUserPassword(ctx context.Context, id, passwordHash string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE users SET password_hash=? WHERE id=?`, passwordHash, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // GetUserByID reads one account by its primary key, which is what a session
 // resolves and what an avatar update returns.
 func (s *SQLite) GetUserByID(ctx context.Context, id string) (User, error) {

@@ -161,13 +161,17 @@ function MainApp() {
     // MyGo 壳换了 sidecar 端口时，WebView 的 localStorage 是新 origin、空的；
     // 先从壳自己的状态文件把品牌标语等偏好回填，再让 syncPrefs 读它们。
     void restoreMyGoPrefs().then((prefs) => {
-      if (!prefs) return;
-      if (typeof prefs.tagline === "string" && localStorage.getItem("copher_tagline") === null) {
-        localStorage.setItem("copher_tagline", JSON.stringify(prefs.tagline));
+      if (prefs) {
+        if (typeof prefs.tagline === "string" && localStorage.getItem("copher_tagline") === null) {
+          localStorage.setItem("copher_tagline", JSON.stringify(prefs.tagline));
+        }
+        if (typeof prefs.theme === "string" && localStorage.getItem("copher_theme") === null) {
+          localStorage.setItem("copher_theme", JSON.stringify(prefs.theme));
+        }
       }
-      if (typeof prefs.theme === "string" && localStorage.getItem("copher_theme") === null) {
-        localStorage.setItem("copher_theme", JSON.stringify(prefs.theme));
-      }
+      // syncPrefs 与有没有壳无关：标语、主题这些偏好的真值在本地存储里，store 初值
+      // 只是 SSR 用的空串/默认值。浏览器里 prefs 为 null（上面 if 直接跳过）也必须
+      // 回读一次，否则设置页填过的品牌标语永远回落到默认文案。
       syncPrefs();
     });
     // 地址里的 token 只在模块初始化时被 api.ts 收进 localStorage，抹掉地址栏要等

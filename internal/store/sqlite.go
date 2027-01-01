@@ -263,7 +263,8 @@ func (s *SQLite) migrate() error {
 			open_tasks    TEXT NOT NULL DEFAULT '[]',
 			text          TEXT NOT NULL DEFAULT '',
 			round         INTEGER NOT NULL DEFAULT 0,
-			created_at    INTEGER NOT NULL DEFAULT 0
+			created_at    INTEGER NOT NULL DEFAULT 0,
+			user_id       TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_sentry_events_created ON sentry_events(created_at DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_sentry_events_session ON sentry_events(session_id, created_at DESC)`,
@@ -297,6 +298,15 @@ func (s *SQLite) migrate() error {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
+	// 任务按用户隔离：会话的创建者账号，与 data 里的 userID 同值单列存放，
+	// 让列表查询能在 SQL 里过滤。老会话无归属（空串），对所有账号保持可见。
+	if err := s.ensureColumn("sessions", "user_id", `user_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
+	// 哨兵记录跟随会话归属：老记录无主（空串），对所有账号保持可见。
+	if err := s.ensureColumn("sentry_events", "user_id", `user_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
 	// Columns the earliest rounds of jobs did not have. A CREATE TABLE IF NOT
 	// EXISTS above is a no-op against an existing database, so a job stored before
 	// these existed needs them added rather than re-created — see ensureColumn.
@@ -304,6 +314,8 @@ func (s *SQLite) migrate() error {
 		{"catch_up", `catch_up TEXT NOT NULL DEFAULT ''`},
 		{"max_missed", `max_missed INTEGER NOT NULL DEFAULT 0`},
 		{"model", `model TEXT NOT NULL DEFAULT ''`},
+		// 任务按用户隔离：创建者账号。老任务没有归属（空串），对所有登录用户保持可见。
+		{"user_id", `user_id TEXT NOT NULL DEFAULT ''`},
 	} {
 		if err := s.ensureColumn("jobs", col.name, col.ddl); err != nil {
 			return err
@@ -551,15 +563,16 @@ func (s *SQLite) SaveSession(ctx context.Context, sess core.Session) error {
 		return err
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO sessions(id, project_id, parent_id, status, updated_at, data)
-		 VALUES(?,?,?,?,?,?)
+		`INSERT INTO sessions(id, project_id, parent_id, status, updated_at, data, user_id)
+		 VALUES(?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   project_id=excluded.project_id,
 		   parent_id=excluded.parent_id,
 		   status=excluded.status,
 		   updated_at=excluded.updated_at,
-		   data=excluded.data`,
-		sess.ID, sess.ProjectID, sess.ParentID, sess.Status, sess.UpdatedAt.UnixNano(), data)
+		   data=excluded.data,
+		   user_id=CASE WHEN excluded.user_id<>'' THEN excluded.user_id ELSE sessions.user_id END`,
+		sess.ID, sess.ProjectID, sess.ParentID, sess.Status, sess.UpdatedAt.UnixNano(), data, sess.UserID)
 	return err
 }
 
@@ -582,6 +595,16 @@ func (s *SQLite) GetSession(ctx context.Context, id string) (core.Session, error
 
 // ListSessions returns sessions ordered by most recently updated.
 func (s *SQLite) ListSessions(ctx context.Context, projectID string, limit int, cursor string) ([]core.Session, string, error) {
+	return s.listSessionsUser(ctx, projectID, "", limit, cursor)
+}
+
+// ListSessionsUser is ListSessions scoped to one account: their own rows plus
+// the ownerless ones from before isolation. Empty userID lists everything.
+func (s *SQLite) ListSessionsUser(ctx context.Context, projectID, userID string, limit int, cursor string) ([]core.Session, string, error) {
+	return s.listSessionsUser(ctx, projectID, userID, limit, cursor)
+}
+
+func (s *SQLite) listSessionsUser(ctx context.Context, projectID, userID string, limit int, cursor string) ([]core.Session, string, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -601,6 +624,11 @@ func (s *SQLite) ListSessions(ctx context.Context, projectID string, limit int, 
 	if projectID != "" {
 		where += " AND project_id=?"
 		args = append(args, projectID)
+	}
+	if userID != "" {
+		// 任务按用户隔离：登录用户看到自己创建的会话与无主的历史会话。
+		where += " AND (user_id=? OR user_id='')"
+		args = append(args, userID)
 	}
 	if nano, cid, ok := id.ParseCursor(cursor); ok {
 		where += " AND (updated_at < ? OR (updated_at = ? AND id < ?))"
@@ -1210,32 +1238,63 @@ func (s *SQLite) VacuumInto(ctx context.Context, dest string) error {
 	return nil
 }
 
+// CompactStats reports what one in-place VACUUM did to the database file.
+// Before and After are page_count × page_size — the size SQLite itself sees —
+// so Freed is the space the rebuild handed back, not the WAL's transient
+// bytes (that file is truncated at the end and holds no database of its own).
+type CompactStats struct {
+	Before int64 `json:"before"`
+	After  int64 `json:"after"`
+	Freed  int64 `json:"freed"`
+}
+
 // Compact runs an in-place VACUUM so the database file itself shrinks. Unlike
 // VacuumInto it rewrites the live database, so it must hold a dedicated
 // connection: a pooled Exec could land on a connection with a lingering
 // statement and SQLite refuses VACUUM inside a transaction. The HTTP layer
 // checks that no turn is open before calling this; VACUUM takes an exclusive
 // lock and would otherwise stall every reader for the duration.
-func (s *SQLite) Compact(ctx context.Context) error {
+func (s *SQLite) Compact(ctx context.Context) (CompactStats, error) {
+	var stats CompactStats
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("compact: taking a connection: %w", err)
+		return stats, fmt.Errorf("compact: taking a connection: %w", err)
 	}
 	defer conn.Close()
+	// A size that cannot be read is not a reason to refuse the cleanup: count
+	// from zero instead, and the caller simply reports no freed bytes.
+	stats.Before, _ = databaseBytes(ctx, conn)
 	if _, err := conn.ExecContext(ctx, `VACUUM`); err != nil {
-		return fmt.Errorf("compact: VACUUM: %w", err)
+		return stats, fmt.Errorf("compact: VACUUM: %w", err)
 	}
 	// VACUUM in WAL mode writes the rebuilt database into the -wal file; the main
 	// file keeps its old size until a checkpoint copies the pages back. TRUNCATE
 	// both checkpoints and truncates the WAL, which is what actually makes the
 	// main file shrink on disk.
 	if _, err := conn.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		return fmt.Errorf("compact: wal_checkpoint: %w", err)
+		return stats, fmt.Errorf("compact: wal_checkpoint: %w", err)
 	}
-	return nil
+	stats.After, _ = databaseBytes(ctx, conn)
+	if stats.Before > stats.After {
+		stats.Freed = stats.Before - stats.After
+	}
+	return stats, nil
 }
 
-const jobColumns = `id, cron, prompt, session_id, mode, agent, model, project_id, workdir, enabled,
+// databaseBytes is page_count × page_size on one connection: the database the
+// connection is looking at, whether or not the file on disk has caught up.
+func databaseBytes(ctx context.Context, conn *sql.Conn) (int64, error) {
+	var pages, size int64
+	if err := conn.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); err != nil {
+		return 0, err
+	}
+	if err := conn.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&size); err != nil {
+		return 0, err
+	}
+	return pages * size, nil
+}
+
+const jobColumns = `id, cron, prompt, session_id, mode, agent, model, project_id, user_id, workdir, enabled,
 	next_run, last_run, last_result, lease_owner, lease_until, catch_up, max_missed, created_at`
 
 func scanJob(row interface{ Scan(...any) error }) (core.Job, error) {
@@ -1246,7 +1305,7 @@ func scanJob(row interface{ Scan(...any) error }) (core.Job, error) {
 		maxMissed        int
 		created          int64
 	)
-	err := row.Scan(&j.ID, &j.Cron, &j.Prompt, &j.SessionID, &j.Mode, &j.Agent, &j.Model, &j.ProjectID,
+	err := row.Scan(&j.ID, &j.Cron, &j.Prompt, &j.SessionID, &j.Mode, &j.Agent, &j.Model, &j.ProjectID, &j.UserID,
 		&j.Workdir, &enabled, &next, &last, &j.LastResult, &j.LeaseOwner, &leas,
 		&j.CatchUp, &maxMissed, &created)
 	j.Enabled = enabled != 0
@@ -1287,16 +1346,16 @@ func (s *SQLite) SaveJob(ctx context.Context, j core.Job) error {
 		enabled = 1
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO jobs(`+jobColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		`INSERT INTO jobs(`+jobColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		 cron=excluded.cron, prompt=excluded.prompt, session_id=excluded.session_id,
 		 mode=excluded.mode, agent=excluded.agent, model=excluded.model,
-		 project_id=excluded.project_id,
+		 project_id=excluded.project_id, user_id=excluded.user_id,
 		 workdir=excluded.workdir, enabled=excluded.enabled, next_run=excluded.next_run,
 		 last_run=excluded.last_run, last_result=excluded.last_result,
 		 lease_owner=excluded.lease_owner, lease_until=excluded.lease_until,
 		 catch_up=excluded.catch_up, max_missed=excluded.max_missed`,
-		j.ID, j.Cron, j.Prompt, j.SessionID, j.Mode, j.Agent, j.Model, j.ProjectID, j.Workdir,
+		j.ID, j.Cron, j.Prompt, j.SessionID, j.Mode, j.Agent, j.Model, j.ProjectID, j.UserID, j.Workdir,
 		enabled, secOf(j.NextRun), secOf(j.LastRun), j.LastResult, j.LeaseOwner,
 		secOf(j.LeaseUntil), j.CatchUp, j.MaxMissed, secOf(j.CreatedAt))
 	return err

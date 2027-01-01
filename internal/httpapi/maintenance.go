@@ -25,9 +25,12 @@ func (s *Server) compactDatabase(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": errCompactBusy.Error()})
 		return
 	}
-	if err := s.d.Store.Compact(r.Context()); err != nil {
+	stats, err := s.d.Store.Compact(r.Context())
+	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	// freed is what the rebuild gave back; the settings page shows it next to
+	// the button so "it ran" and "it helped" are the same sentence.
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "freed": stats.Freed})
 }
