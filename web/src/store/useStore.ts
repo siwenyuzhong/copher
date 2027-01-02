@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, eventStreamURL, getToken, setToken as persistToken, setUnauthorizedHandler, getBase, setBase, clearBase, apiURL, setApiLang, isManualToken, setManualToken } from "@/lib/api";
+import { api, eventStreamURL, getToken, setToken as persistToken, clearAccountPassword, setAccountPassword, setUnauthorizedHandler, getBase, setBase, clearBase, apiURL, setApiLang, isManualToken, setManualToken } from "@/lib/api";
 import { reduceEvent } from "@/lib/stream";
 import { detectLang, translate, LANG_KEY, type Key } from "@/lib/i18n";
 import { autoPreviewable } from "@/lib/filekind";
@@ -1460,6 +1460,7 @@ export const useStore = create<AppState>((set, get) => {
   function requireToken() {
     // 旧 token 的 SSE 会自动重连，先关掉再等重新认证。
     persistToken("");
+    clearAccountPassword();
     setManualToken(false);
     closeMobileSSE();
     closeStream();
@@ -1622,7 +1623,7 @@ export const useStore = create<AppState>((set, get) => {
           api<{ waiting: Waiting[] }>("/api/pending").catch(() => ({ waiting: [] as Waiting[] })),
           // 账号信息：username 登录时带 user（A 区底部要显示它），token 登录时为 null。
           // 老服务端没有这个端点，按 null 处理，不阻断 boot。
-          api<{ authenticated: boolean; accounts?: boolean; user?: { id: string; username: string; avatar?: string; nickname?: string } }>("/api/auth/me").catch(() => null),
+          api<{ authenticated: boolean; accounts?: boolean; currentPassword?: string; user?: { id: string; username: string; avatar?: string; nickname?: string } }>("/api/auth/me").catch(() => null),
         ]);
         // 账号体系下，只靠一枚 master token 不算登录：桌面壳过去把 master token
         // 塞进地址栏，页面一开门就是主人，登录页永远不出现。这里把"服务端有账号、
@@ -1630,10 +1631,14 @@ export const useStore = create<AppState>((set, get) => {
         // 用户在登录页主动选「改用 API Token 登录」时 tokenLoginIntent 为真，放行。
         if (me?.accounts && !me.authenticated && !tokenLoginIntent && !isManualToken()) {
           persistToken("");
+          clearAccountPassword();
           setManualToken(false);
           set({ authed: false, needsToken: true, authUser: null, authAccounts: true, bootError: "" });
           return;
         }
+        // 已有会话（含升级前登录、换浏览器或清过本地缓存的会话）由服务端带回当前密码，
+        // 补进本地缓存，用户设置里的「当前密码」才能默认填充。
+        if (me?.authenticated && me.currentPassword) setAccountPassword(getToken(), me.currentPassword);
         set({
           authUser: me?.authenticated && me.user ? me.user : null,
           authAccounts: !!me?.accounts,
@@ -1736,6 +1741,7 @@ export const useStore = create<AppState>((set, get) => {
         );
         if (!res.token) throw new Error("register did not return a session");
         accountError = "";
+        setAccountPassword(res.token, password);
         await get().submitToken(res.token, false);
         set({ authUser: res.user || get().authUser, authAccountError: "" });
       } catch (e: any) {
@@ -1753,6 +1759,7 @@ export const useStore = create<AppState>((set, get) => {
         );
         if (!res.token) throw new Error("login did not return a session");
         accountError = "";
+        setAccountPassword(res.token, password);
         await get().submitToken(res.token, false);
         set({ authUser: res.user || get().authUser, authAccountError: "" });
       } catch (e: any) {
@@ -1796,6 +1803,7 @@ export const useStore = create<AppState>((set, get) => {
           method: "POST",
           body: { currentPassword, newPassword },
         });
+        setAccountPassword(getToken(), newPassword);
       } catch (e: any) {
         set({ bootError: String(e?.message || e) });
         throw e;

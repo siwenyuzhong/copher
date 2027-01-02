@@ -58,6 +58,7 @@ type Store interface {
 	UpdateUserPassword(ctx context.Context, id, passwordHash string) error
 	CreateUserSession(ctx context.Context, sess UserSession) error
 	UserForSession(ctx context.Context, token string) (User, UserSession, error)
+	UpdateUserSessionPassword(ctx context.Context, token, password string) error
 	DeleteUserSession(ctx context.Context, token string) error
 	PruneUserSessions(ctx context.Context) error
 

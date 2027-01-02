@@ -436,6 +436,14 @@ var migrations = []migration{
 			return err
 		},
 	},
+	{
+		version: 3,
+		note:    "the current_password column on user_sessions",
+		apply: func(s *SQLite, tx *sql.Tx) error {
+			_, err := tx.Exec(`ALTER TABLE user_sessions ADD COLUMN current_password TEXT NOT NULL DEFAULT ''`)
+			return err
+		},
+	},
 }
 
 // migrateVersioned brings the database up to the newest step this build knows. It runs

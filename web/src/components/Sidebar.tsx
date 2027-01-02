@@ -34,7 +34,7 @@ import { ConfirmPopover } from "./ConfirmPopover";
 import { SessionRow } from "./sidebarSessionRow";
 import { PANELS, type IconType } from "./sidebarEntries";
 import { useGatewayUp } from "./freetokens";
-import { api } from "@/lib/api";
+import { api, getAccountPassword } from "@/lib/api";
 import { ambientOpenTasks, canPickWorkspaceDir, isDesktopNative, onTasksRefresh, onWakeWatchdog, signalTaskDeleted, signalTasksRefresh } from "@/lib/desktop";
 import { fmtWhen } from "@/lib/format";
 import { revealPath } from "@/lib/fs";
@@ -142,8 +142,8 @@ export function Sidebar() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [nickDraft, setNickDraft] = useState("");
   const [nickBusy, setNickBusy] = useState(false);
-  // 用户设置里的用户名是只读的（它就是登录名），改的是密码。三个框与错误行
-  // 只在弹窗打开时存在；关闭后下次打开是空的，密码不留在界面上。
+  // 用户设置里的用户名是只读的（它就是登录名），改的是密码。当前密码随账号登录态
+  // 默认填充且只读，新密码与确认框在关闭弹窗后清空，不留在界面上。
   const [pwCurrent, setPwCurrent] = useState("");
   const [pwNew, setPwNew] = useState("");
   const [pwConfirm, setPwConfirm] = useState("");
@@ -184,7 +184,7 @@ export function Sidebar() {
     setPwError("");
     try {
       await changePassword(pwCurrent, pwNew);
-      setPwCurrent("");
+      setPwCurrent(getAccountPassword());
       setPwNew("");
       setPwConfirm("");
       toast(t("auth.passwordChanged"), "success");
@@ -1014,7 +1014,7 @@ export function Sidebar() {
                       setAvatarMenuOpen(false);
                       setMoreMenuOpen(false);
                       setNickDraft(authUser.nickname || "");
-                      setPwCurrent("");
+                      setPwCurrent(getAccountPassword());
                       setPwNew("");
                       setPwConfirm("");
                       setPwError("");
@@ -1022,7 +1022,7 @@ export function Sidebar() {
                     }}
                     className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-fg transition-colors hover:bg-raised"
                   >
-                    <Settings size={13} className="shrink-0 text-muted" />
+                    <UserRound size={13} className="shrink-0 text-muted" />
                     {t("auth.userSettings")}
                   </button>
                   <button
@@ -1296,17 +1296,18 @@ export function Sidebar() {
                 <input
                   type="password"
                   value={pwCurrent}
-                  onChange={(e) => {
-                    setPwCurrent(e.target.value);
-                    if (pwError) setPwError("");
-                  }}
-                  placeholder={t("auth.currentPassword")}
+                  readOnly
+                  aria-readonly="true"
+                  placeholder={pwCurrent ? t("auth.currentPassword") : t("auth.currentPasswordFromSession")}
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
                   autoComplete="current-password"
-                  className="mb-2 h-9 w-full rounded-lg border border-line bg-canvas px-3 text-[13px] text-fg outline-none transition-colors focus:border-accent"
+                  className="mb-1 h-9 w-full cursor-default rounded-lg border border-line bg-raised px-3 text-[13px] text-fg outline-none"
                 />
+                {!pwCurrent ? (
+                  <p className="mb-2 text-[11px] leading-relaxed text-faint">{t("auth.currentPasswordHint")}</p>
+                ) : null}
                 <input
                   type="password"
                   value={pwNew}
@@ -1344,7 +1345,7 @@ export function Sidebar() {
                 <div className="mt-3 flex justify-end gap-2">
                   <button
                     type="button"
-                    disabled={pwBusy || !pwCurrent || !pwNew || !pwConfirm}
+                    disabled={pwBusy || !pwNew || !pwConfirm}
                     onClick={() => void savePassword()}
                     className="h-8 rounded-lg bg-accent px-3 text-[12.5px] font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-40"
                   >

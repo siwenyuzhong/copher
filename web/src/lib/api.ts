@@ -91,12 +91,44 @@ if (typeof location !== "undefined") {
 
 let onUnauthorized: (() => void) | null = null;
 
+// 用户名登录/注册成功后记下当前密码，按会话 token 关联：用户设置里的「当前密码」
+// 需要默认填充且不可编辑（服务端改密码要拿它做校验）。换会话或清 token 后自动失效。
+const ACCOUNT_PW_KEY = "copher_account_pw";
+export function setAccountPassword(t: string, password: string) {
+  const trimmed = t.trim();
+  if (typeof localStorage === "undefined" || !trimmed || !password) return;
+  localStorage.setItem(ACCOUNT_PW_KEY, JSON.stringify({ token: trimmed, password }));
+}
+export function getAccountPassword(): string {
+  if (typeof localStorage === "undefined") return "";
+  try {
+    const raw = localStorage.getItem(ACCOUNT_PW_KEY);
+    if (!raw) return "";
+    const saved = JSON.parse(raw);
+    return saved?.token && saved.token === token ? String(saved.password || "") : "";
+  } catch {
+    return "";
+  }
+}
+export function clearAccountPassword() {
+  if (typeof localStorage === "undefined") return;
+  localStorage.removeItem(ACCOUNT_PW_KEY);
+}
+
 export function getToken() {
   return token;
 }
 export function setToken(t: string) {
   token = t;
-  if (typeof localStorage !== "undefined") localStorage.setItem(TOKEN_KEY, t);
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(TOKEN_KEY, t);
+    try {
+      const saved = JSON.parse(localStorage.getItem(ACCOUNT_PW_KEY) || "null");
+      if (saved?.token !== t) localStorage.removeItem(ACCOUNT_PW_KEY);
+    } catch {
+      localStorage.removeItem(ACCOUNT_PW_KEY);
+    }
+  }
 }
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;

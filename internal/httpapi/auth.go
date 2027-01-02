@@ -83,7 +83,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.issueSession(w, r, u, now)
+	s.issueSession(w, r, u, in.Password, now)
 }
 
 // login exchanges a name and password for a one-month session token.
@@ -114,7 +114,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid username or password"})
 		return
 	}
-	s.issueSession(w, r, u, time.Now())
+	s.issueSession(w, r, u, in.Password, time.Now())
 }
 
 // setAvatar replaces the logged-in account's avatar. The body carries one field
@@ -202,21 +202,35 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	if !checkPassword(stored.PasswordHash, in.CurrentPassword) {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "current password is incorrect"})
-		return
+	// 旧会话（升级前登录、没有缓存登录密码）只能靠已认证会话本身证明身份；
+	// 有缓存密码的会话仍校验旧密码，挡掉拿到会话却不知道原密码的人。
+	token := sessionTokenFromRequest(r)
+	cached := ""
+	if token != "" && s.d.Store != nil {
+		if _, sess, err := s.d.Store.UserForSession(r.Context(), token); err == nil {
+			cached = sess.CurrentPassword
+		}
+	}
+	if cached != "" {
+		if !checkPassword(stored.PasswordHash, in.CurrentPassword) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "current password is incorrect"})
+			return
+		}
 	}
 	if err := validPassword(in.NewPassword); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if in.NewPassword == in.CurrentPassword {
+	if cached != "" && in.NewPassword == cached {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "new password must differ from the current one"})
 		return
 	}
 	if err := s.d.Store.UpdateUserPassword(r.Context(), u.ID, hashPassword(in.NewPassword)); err != nil {
 		s.fail(w, err)
 		return
+	}
+	if token != "" {
+		_ = s.d.Store.UpdateUserSessionPassword(r.Context(), token, in.NewPassword)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -240,12 +254,13 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 // being refused first. Answers with the profile, as the anonymous owner of a
 // master token, and whether this server has accounts at all.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	if u, exp, ok := s.userFromCredential(r); ok {
+	if u, sess, ok := s.userSessionFromCredential(r); ok {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"authenticated": true,
-			"accounts":      true,
-			"user":          u,
-			"expiresAt":     exp,
+			"authenticated":   true,
+			"accounts":        true,
+			"user":            u,
+			"expiresAt":       sess.ExpiresAt,
+			"currentPassword": sess.CurrentPassword,
 		})
 		return
 	}
@@ -258,7 +273,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // userFromCredential reads the same three places the auth middleware reads and
 // resolves a live session once. Shared by me and the middleware so a token that
 // works in one works in the other.
-func (s *Server) userFromCredential(r *http.Request) (store.User, time.Time, bool) {
+func (s *Server) userSessionFromCredential(r *http.Request) (store.User, store.UserSession, bool) {
 	got := ""
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		got = strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
@@ -267,18 +282,28 @@ func (s *Server) userFromCredential(r *http.Request) (store.User, time.Time, boo
 	} else {
 		got = r.URL.Query().Get("token")
 	}
-	if got == "" {
-		return store.User{}, time.Time{}, false
+	if got == "" || s.d.Store == nil {
+		return store.User{}, store.UserSession{}, false
 	}
-	return s.userForSession(r.Context(), got)
+	u, sess, err := s.d.Store.UserForSession(r.Context(), got)
+	if err != nil {
+		return store.User{}, store.UserSession{}, false
+	}
+	return u, sess, true
 }
 
-func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, u store.User, now time.Time) {
+func (s *Server) userFromCredential(r *http.Request) (store.User, time.Time, bool) {
+	u, sess, ok := s.userSessionFromCredential(r)
+	return u, sess.ExpiresAt, ok
+}
+
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, u store.User, password string, now time.Time) {
 	sess := store.UserSession{
-		Token:     newSessionToken(),
-		UserID:    u.ID,
-		CreatedAt: now,
-		ExpiresAt: now.Add(authSessionTTL),
+		Token:           newSessionToken(),
+		UserID:          u.ID,
+		CreatedAt:       now,
+		ExpiresAt:       now.Add(authSessionTTL),
+		CurrentPassword: password,
 	}
 	if err := s.d.Store.CreateUserSession(r.Context(), sess); err != nil {
 		s.fail(w, err)

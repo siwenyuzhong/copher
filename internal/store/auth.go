@@ -32,6 +32,9 @@ type UserSession struct {
 	UserID    string    `json:"userID"`
 	CreatedAt time.Time `json:"createdAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
+	// CurrentPassword is the password presented at login/register, so an already
+	// signed-in browser can prefill the read-only "current password" field.
+	CurrentPassword string `json:"-"`
 }
 
 // ErrInvalidUser is returned when two accounts would share one name. The
@@ -81,8 +84,8 @@ func (s *SQLite) GetUserByName(ctx context.Context, username string) (User, erro
 // first one out, and each row expires on its own clock.
 func (s *SQLite) CreateUserSession(ctx context.Context, sess UserSession) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO user_sessions(token, user_id, created_at, expires_at) VALUES(?,?,?,?)`,
-		sess.Token, sess.UserID, unixNano(sess.CreatedAt), unixNano(sess.ExpiresAt),
+		`INSERT INTO user_sessions(token, user_id, created_at, expires_at, current_password) VALUES(?,?,?,?,?)`,
+		sess.Token, sess.UserID, unixNano(sess.CreatedAt), unixNano(sess.ExpiresAt), sess.CurrentPassword,
 	)
 	return err
 }
@@ -100,12 +103,12 @@ func (s *SQLite) UserForSession(ctx context.Context, token string) (User, UserSe
 	)
 	err := s.db.QueryRowContext(ctx,
 		`SELECT u.id, u.username, COALESCE(u.avatar,''), COALESCE(u.nickname,''), u.created_at,
-		        s.token, s.user_id, s.created_at, s.expires_at
+		        s.token, s.user_id, s.created_at, s.expires_at, COALESCE(s.current_password,'')
 		   FROM user_sessions s JOIN users u ON u.id = s.user_id
 		  WHERE s.token=? AND s.expires_at > ?`,
 		token, unixNano(time.Now()),
 	).Scan(&u.ID, &u.Username, &u.Avatar, &u.Nickname, &nano,
-		&sess.Token, &sess.UserID, &createdAt, &expiresAt)
+		&sess.Token, &sess.UserID, &createdAt, &expiresAt, &sess.CurrentPassword)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, UserSession{}, ErrNotFound
 	}
@@ -186,6 +189,13 @@ func (s *SQLite) GetUserByID(ctx context.Context, id string) (User, error) {
 // gone is not an error: the caller's goal (this token no longer works) holds.
 func (s *SQLite) DeleteUserSession(ctx context.Context, token string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM user_sessions WHERE token=?`, token)
+	return err
+}
+
+// UpdateUserSessionPassword keeps the cached login password in step with a
+// successful password change, so the read-only field stays accurate on reload.
+func (s *SQLite) UpdateUserSessionPassword(ctx context.Context, token, password string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE user_sessions SET current_password=? WHERE token=?`, password, token)
 	return err
 }
 
